@@ -1,3 +1,5 @@
+mod ink;
+pub use ink::Ink;
 use anyhow::{anyhow, Result};
 use crate::panel::{monitor_at, pump_messages, Panel};
 use fontdue::Font;
