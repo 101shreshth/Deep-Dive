@@ -300,7 +300,7 @@ fn toggle_notch_mode(hwnd: Window) {
 fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, output_fresh: bool, cli_booting: bool) -> bool {
     let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
     // Always use the sleek compact pill for passive background CLI cold-starts when idle!
-    pref_compact || (cli_booting && !running && !listening && !output_fresh)
+    st.typing_active || !st.draft.is_empty() || pref_compact || (cli_booting && !running && !listening && !output_fresh)
 }
 
 /// The agent's status as the notch shows it. A reply written on the screen doesn't hold the notch open.
@@ -475,7 +475,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
                 if (lx - mic_cx).abs() <= 13.0 {
                     return NotchHit::Mic;
                 }
-                return NotchHit::TypeBox;
+                return if cfg!(windows) { NotchHit::TypeBox } else { NotchHit::ToggleMode };
             }
             return NotchHit::ToggleMode;
         }
@@ -577,7 +577,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             NotchHit::None => {}
         }
     } else {
-        if st.shared.config.read().floating_notch {
+        if cfg!(windows) {
             st.typing_active = true;
             st.expanded = true;
             st.last_tick = Instant::now();
@@ -605,21 +605,20 @@ pub(super) fn handle_notch_char(hwnd: Window, ch: char) {
             let text = st.draft.trim().to_string();
             st.draft.clear();
             st.typing_active = false;
-            if !text.is_empty() {
-                if let Some(commands) = buadive_core::app_command::parse(&text) {
-                    st.shared.hub.send_app_commands(&commands);
-                } else {
-                    let words = text.split_whitespace().count();
-                    let session = st.text_session;
-                    st.text_session = buadive_voice::next_session();
-                    st.shared.hub.send(
-                        buadive_core::SteerEvent::text_final(text, words).in_session(session),
-                    );
-                }
-            }
+            let hub = st.shared.hub.clone();
+            let session = st.text_session;
+            st.text_session = buadive_voice::next_session();
             st.last_tick = Instant::now();
             drop(guard);
             platform::deactivate_focus(hwnd);
+            if !text.is_empty() {
+                if let Some(commands) = buadive_core::app_command::parse(&text) {
+                    hub.send_app_commands(&commands);
+                } else {
+                    let words = text.split_whitespace().count();
+                    hub.send(buadive_core::SteerEvent::text_final(text, words).in_session(session));
+                }
+            }
             render_and_present(hwnd);
         }
         '\x08' => {

@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_ACTIVATE, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, GetForegroundWindow, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
     MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
     WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KILLFOCUS, WM_LBUTTONDOWN,
@@ -424,12 +424,7 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        WM_MOUSEACTIVATE => {
-            let activate = state_slot().lock().as_ref().is_some_and(|st| {
-                st.typing_active || (!st.expanded && st.shared.config.read().floating_notch)
-            });
-            LRESULT(if activate { MA_ACTIVATE } else { MA_NOACTIVATE } as isize)
-        }
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 handle_notch_char(hwnd, ch);
@@ -551,15 +546,26 @@ fn is_cursor_over_interactive(hwnd: HWND) -> bool {
     hit_test_expanded(st, pt.x, pt.y) != NotchHit::None
 }
 
+static PREVIOUS_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 pub(super) fn activate_focus(hwnd: HWND) {
     unsafe {
+        let previous = GetForegroundWindow();
+        if previous != hwnd {
+            PREVIOUS_WINDOW.store(previous.0 as isize, Ordering::Relaxed);
+        }
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(hwnd);
     }
 }
 
-pub(super) fn deactivate_focus(_hwnd: HWND) {
-    // Allow focus to return naturally when user submits or presses Esc.
+pub(super) fn deactivate_focus(hwnd: HWND) {
+    let previous = PREVIOUS_WINDOW.swap(0, Ordering::Relaxed);
+    unsafe {
+        if previous != 0 && GetForegroundWindow() == hwnd {
+            let _ = SetForegroundWindow(HWND(previous as *mut _));
+        }
+    }
 }
 
 pub(super) fn escape_down() -> bool {
