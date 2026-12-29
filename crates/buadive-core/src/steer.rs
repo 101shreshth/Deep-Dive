@@ -425,6 +425,45 @@ impl SteerEvent {
     }
 }
 
+/// A complete pointing question can consist entirely of words the recognizer
+/// normally ignores individually ("what", "does", "this", "mean").
+pub fn pointing_question(request: &str) -> bool {
+    let normalized = request
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words = format!(" {normalized} ");
+    [
+        "what does this",
+        "what is this",
+        "what's this",
+        "whats this",
+        "what does that",
+        "what is that",
+        "what's that",
+        "explain this",
+        "explain that",
+        "what am i pointing",
+        "what i'm pointing",
+        "what i am pointing",
+        "what am i hovering",
+        "what's under my",
+        "what is under my",
+        "under my cursor",
+        "under my mouse",
+        "where i'm pointing",
+        "where i am pointing",
+        "what does it mean here",
+        "tell me about this",
+        "read this",
+    ]
+    .iter()
+    .any(|phrase| words.contains(&format!(" {phrase} ")))
+}
+
 type PointReader = dyn Fn(&str) -> Option<(i32, i32, isize)> + Send + Sync;
 
 /// Coordinates real-time mid-flight steers and instant emergency abort across UI, Voice, UIA, and Agent.
@@ -708,4 +747,24 @@ fn pointer_is_bound_to_the_request_not_background_events_or_serialized_history()
     let question = rx.try_recv().unwrap();
     assert_eq!(question.pointer, Some((-300, 58, 7)));
     assert!(serde_json::to_value(question).unwrap().get("pointer").is_none());
+}
+
+#[test]
+fn casual_pointing_and_unrelated_requests() {
+    for text in [
+        "Yo what does this mean?",
+        "Hey, what's this?",
+        "What am I pointing at?",
+        "Explain this warning",
+    ] {
+        assert!(pointing_question(text), "{text}");
+    }
+    for text in [
+        "open settings",
+        "what's the weather",
+        "what is thistle",
+        "move the cursor",
+    ] {
+        assert!(!pointing_question(text), "{text}");
+    }
 }

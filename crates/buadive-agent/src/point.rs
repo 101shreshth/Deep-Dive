@@ -2,43 +2,6 @@
 use buadive_core::AppConfig;
 use buadive_uia::{Rect, UiNode, UiSnapshot, UiaEngine, WindowInfo};
 
-pub fn pointing_question(request: &str) -> bool {
-    let normalized = request
-        .to_ascii_lowercase()
-        .replace('’', "'")
-        .split(|c: char| !c.is_alphanumeric() && c != '\'')
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    let words = format!(" {normalized} ");
-    [
-        "what does this",
-        "what is this",
-        "what's this",
-        "whats this",
-        "what does that",
-        "what is that",
-        "what's that",
-        "explain this",
-        "explain that",
-        "what am i pointing",
-        "what i'm pointing",
-        "what i am pointing",
-        "what am i hovering",
-        "what's under my",
-        "what is under my",
-        "under my cursor",
-        "under my mouse",
-        "where i'm pointing",
-        "where i am pointing",
-        "what does it mean here",
-        "tell me about this",
-        "read this",
-    ]
-    .iter()
-    .any(|phrase| words.contains(&format!(" {phrase} ")))
-}
-
 fn allowed(window: &WindowInfo, cfg: &AppConfig, x: i32, y: i32) -> bool {
     !window.is_minimized
         && window.rect.contains_point(x, y)
@@ -123,26 +86,6 @@ pub(crate) async fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn casual_pointing_and_unrelated_requests() {
-        for text in [
-            "Yo what does this mean?",
-            "Hey, what's this?",
-            "What am I pointing at?",
-            "Explain this warning",
-        ] {
-            assert!(pointing_question(text), "{text}");
-        }
-        for text in [
-            "open settings",
-            "what's the weather",
-            "what is thistle",
-            "move the cursor",
-        ] {
-            assert!(!pointing_question(text), "{text}");
-        }
-    }
-
     #[test]
     fn narrowest_label_wins_and_password_inputs_block_the_parent_too() {
         let item = |name: &str, right| UiNode {

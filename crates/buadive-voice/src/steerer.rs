@@ -484,7 +484,7 @@ fn has_actionable_starter(words: &[String]) -> bool {
 
 pub fn has_actionable_text(raw: &str) -> bool {
     let words: Vec<String> = raw.split_whitespace().map(|s| s.to_string()).collect();
-    has_actionable_content(&words)
+    has_actionable_content(&words) || buadive_core::steer::pointing_question(raw)
 }
 
 /// Classifies an utterance or partial transcript into its Dive 2 steering signal.

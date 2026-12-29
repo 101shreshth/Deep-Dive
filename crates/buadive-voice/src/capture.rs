@@ -1593,6 +1593,9 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(is_filler_noise("Uh, can you"));
     assert!(is_filler_noise("And you know"));
     assert!(!is_filler_noise("Pause."));
+    assert!(!is_filler_noise("Yo what does this mean?"));
+    assert!(!is_filler_noise("What's this?"));
+    assert!(is_filler_noise("Yo, uh, what..."));
     assert!(!is_filler_noise("Open Google Docs"));
     assert!(is_filler_noise("Ну, эм"));
     assert!(!is_filler_noise("Да."));

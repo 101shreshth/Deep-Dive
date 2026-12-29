@@ -22,7 +22,7 @@ pub mod fixture;
 pub mod gate;
 pub mod harness;
 pub mod lens_flow;
-pub mod point;
+mod point;
 pub mod model_profile;
 pub mod numbers;
 pub mod observer;

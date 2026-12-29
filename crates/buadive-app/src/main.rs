@@ -433,7 +433,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
     let cfg = Arc::new(RwLock::new(AppConfig::load()));
     let pointer_config = Arc::clone(&cfg);
     let hub = SteeringHub::new().with_point_reader(move |text| {
-        if !buadive_agent::point::pointing_question(text) || !pointer_config.try_read()?.pointer_context {
+        if !buadive_core::steer::pointing_question(text) || !pointer_config.try_read()?.pointer_context {
             return None;
         }
         buadive_cursor::lens::user_pointer()
