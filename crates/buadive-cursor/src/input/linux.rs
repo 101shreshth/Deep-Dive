@@ -167,7 +167,7 @@ pub fn mouse_scroll(window: isize, (x, y): (i32, i32), direction: &str, ticks: i
     let count = ticks.clamp(1, 12);
     for i in 0..count {
         if !wayland::send(Event::Scroll(axis, sign))? {
-            DESKTOP.call(json!(["scroll", axis, sign]))?;
+            DESKTOP.call::<()>(json!(["scroll", axis, sign]))?;
         }
         if i + 1 < count {
             pause(8);
