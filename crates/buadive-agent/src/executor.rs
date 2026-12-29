@@ -947,6 +947,16 @@ impl ToolExecutor {
                     }
                 }
                 let explicit_xy = explicit_xy.or_else(|| number_hit.as_ref().map(|(_, c)| c.center()));
+                #[cfg(windows)]
+                if independent && matched_node.is_none() && !right && !double
+                    && id.is_none() && name.is_none() && args.get("number").is_none()
+                {
+                    if let (Some(snap), Some((x, y))) = (last_snap, explicit_xy) {
+                        // Only resolve within the observed window. verify_target below
+                        // must still confirm the control before any UIA action.
+                        matched_node = independent_target(&snap.nodes, x, y)?;
+                    }
+                }
                 // Resolve the agent cursor against live accessibility bounds. A virtual
                 // mouse device on the user's Wayland seat would move their pointer.
                 #[cfg(target_os = "linux")]
@@ -5152,7 +5162,7 @@ fn annotate_screen_parses_rect_arrays_inherits_top_color_and_blocks_wrong_monito
     assert!(parse_annotation_args(&oob, Some(&upper_win), Some(tr)).is_err());
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn independent_target(nodes: &[UiNode], x: i32, y: i32) -> Result<Option<&UiNode>> {
     use buadive_uia::UiAction;
     let mut candidates = nodes.iter().filter(|node| node.rect.contains_point(x, y)
@@ -5167,7 +5177,7 @@ fn independent_target(nodes: &[UiNode], x: i32, y: i32) -> Result<Option<&UiNode
 }
 
 #[test]
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn independent_click_respects_hit_bounds_and_protection() {
     let button = UiNode {
         id: "button".into(), actions: vec![buadive_uia::UiAction::Invoke],
