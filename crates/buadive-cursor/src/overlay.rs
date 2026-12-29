@@ -1,15 +1,10 @@
-use crate::panel::{escape_down, monitor_at, pump_messages, Panel};
+use crate::panel::{escape_down, pump_messages, Panel};
 use anyhow::Result;
 use buadive_core::SteeringHub;
-use fontdue::Font;
-use crate::typography::{inter, measure_text, draw_text as draw_text_premul};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
-const CANVAS_W: i32 = 340;
-const CANVAS_H: i32 = 120;
-const CURSOR_TIP_X: i32 = 40;
-const CURSOR_TIP_Y: i32 = 40;
+const TIP: i32 = 40;
 
 #[derive(Debug, Clone)]
 pub struct CursorState {
@@ -24,7 +19,6 @@ enum CursorCmd {
         x: i32,
         y: i32,
         duration_ms: u64,
-        label: String,
         ripple: bool,
     },
     Follow(i32, i32),
@@ -32,8 +26,7 @@ enum CursorCmd {
     Shutdown,
 }
 
-/// Skydive-style animated Win32 layered cursor overlay with pearl cursor,
-/// smooth curved glide, click ripple, floating action pill, and instant human-override stop.
+/// Click-through agent pointer. Status text belongs in the notch.
 #[derive(Clone)]
 pub struct CursorAnimator {
     tx: mpsc::Sender<CursorCmd>,
@@ -57,22 +50,18 @@ impl CursorAnimator {
     }
 
     /// Presentation runs independently. Never put animation on the input path.
-    pub fn glide_to(&self, x: i32, y: i32, duration_ms: u64, label: impl Into<String>, ripple: bool) -> bool {
+    pub fn glide_to(&self, x: i32, y: i32, duration_ms: u64, _label: impl Into<String>, ripple: bool) -> bool {
         if self.hub.is_cancelled() || is_escape_pressed() {
             self.hub.request_cancel();
             return false;
         }
-        let _ = self.tx.send(CursorCmd::GlideTo { x, y, duration_ms, label: label.into(), ripple });
+        let _ = self.tx.send(CursorCmd::GlideTo { x, y, duration_ms, ripple });
         true
     }
 
     /// Track submitted gesture samples. The renderer coalesces them at frame rate.
     pub fn follow(&self, x: i32, y: i32) {
         let _ = self.tx.send(CursorCmd::Follow(x, y));
-    }
-
-    pub fn set_label(&self, label: impl Into<String>) {
-        let _ = self.glide_to(96, 144, 165, label, false);
     }
 
     pub fn hide(&self) {
@@ -89,7 +78,6 @@ struct Motion {
     from: (f32, f32),
     to: (f32, f32),
     duration: f32,
-    label: String,
     ripple: bool,
     tracking: bool,
 }
@@ -116,7 +104,6 @@ fn run_overlay_loop(
     hub: SteeringHub,
     _human_override: bool,
 ) -> Result<()> {
-    let font = inter(true);
     let panel = Panel::new("BUADiveCursorOverlayClass", "BUADive Cursor")?;
     let mut motion: Option<Motion> = None;
     let mut visible = false;
@@ -137,7 +124,7 @@ fn run_overlay_loop(
                     match cmd {
                         CursorCmd::Shutdown => break 'worker,
                         CursorCmd::Hide => { motion = None; pending = None; }
-                        CursorCmd::GlideTo { x, y, duration_ms, label, ripple } => {
+                        CursorCmd::GlideTo { x, y, duration_ms, ripple } => {
                             let now = Instant::now();
                             let to = (x as f32, y as f32);
                             let from = motion.as_ref().map(|m| m.sample(now).0);
@@ -146,7 +133,7 @@ fn run_overlay_loop(
                             let from = from.unwrap_or((to.0 - 76., to.1 + 40.));
                             motion = Some(Motion { start: now, from, to,
                                 duration: duration_ms.clamp(85, 340) as f32,
-                                label, ripple, tracking: false });
+                                ripple, tracking: false });
                             pending = None;
                         }
                         CursorCmd::Follow(x, y) => pending = Some((x as f32, y as f32)),
@@ -174,8 +161,9 @@ fn run_overlay_loop(
                 m.tracking = true;
             }
             if alpha > 0. {
-                render_cursor_frame(&panel, pos.0.round() as i32, pos.1.round() as i32,
-                    &m.label, pulse, alpha, font);
+                if let Some(frame) = pointer_frame(pulse, (0., 0.)) {
+                    panel.present(pos.0.round() as i32 - TIP, pos.1.round() as i32 - TIP, &frame, alpha);
+                }
                 if !visible {
                     panel.set_visible(true);
                     visible = true;
@@ -195,132 +183,70 @@ fn run_overlay_loop(
 fn glide_reaches_target_before_pulse_and_fades_even_without_hide() {
     let start = Instant::now();
     let m = Motion { start, from: (10., 20.), to: (-600., 90.), duration: 180.,
-        label: "Test".into(), ripple: true, tracking: false };
+        ripple: true, tracking: false };
     assert_eq!(m.sample(start).0, m.from);
     assert_eq!(m.sample(start + Duration::from_millis(180)).0, m.to);
     assert!(m.sample(start + Duration::from_millis(250)).1 > 0.);
     assert_eq!(m.sample(start + Duration::from_millis(1100)).2, 0.);
 }
 
-fn render_cursor_frame(
-    panel: &Panel,
-    tip_x: i32,
-    tip_y: i32,
-    label: &str,
-    ripple_t: f32,
-    opacity: f32,
-    font: Option<&Font>,
-) {
-    let Some(mut pixmap) = Pixmap::new(CANVAS_W as u32, CANVAS_H as u32) else {
-        return;
-    };
-
-    let screen = monitor_at(tip_x, tip_y);
-    let left = screen.is_some_and(|(_, _, right, _)| tip_x > right - 278);
-    let above = screen.is_some_and(|(_, _, _, bottom)| tip_y > bottom - 58);
-    let tx = if left { CANVAS_W - CURSOR_TIP_X } else { CURSOR_TIP_X } as f32;
-    let ty = if above { CANVAS_H - CURSOR_TIP_Y } else { CURSOR_TIP_Y } as f32;
-
-    // 1. Expanding click ripple ring
-    if ripple_t > 0.01 {
-        let radius = 8.0 + ripple_t * 28.0;
-        let alpha = ((1.0 - ripple_t) * 0.85).clamp(0.0, 1.0);
-        if let Some(circle) = PathBuilder::from_circle(tx, ty, radius) {
-            let mut paint = Paint::default();
-            paint.set_color(Color::from_rgba(0.92, 0.92, 0.95, alpha).unwrap());
-            paint.anti_alias = true;
-            let stroke = Stroke {
-                width: 2.6 * (1.0 - ripple_t * 0.5),
-                ..Stroke::default()
-            };
-            pixmap.stroke_path(&circle, &paint, &stroke, Transform::identity(), None);
+/// The hot spot stays at the center of the overlay even during a press or a turn.
+fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
+    let mut frame = Pixmap::new((TIP * 2) as u32, (TIP * 2) as u32)?;
+    let (x, y) = (TIP as f32, TIP as f32);
+    let mut paint = Paint::default();
+    if pulse > 0. && pulse < 1. {
+        let radius = 5. + 29. * (1. - (1. - pulse).powi(2));
+        let circle = PathBuilder::from_circle(x, y, radius)?;
+        let fade = (1. - pulse).powi(2);
+        paint.set_color_rgba8(70, 130, 255, (75. * fade) as u8);
+        frame.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+        for (width, color) in [(4., (40, 90, 220, 125.)), (1.9, (176, 215, 255, 255.))] {
+            paint.set_color_rgba8(color.0, color.1, color.2, (color.3 * fade) as u8);
+            frame.stroke_path(&circle, &paint, &Stroke { width, ..Default::default() }, Transform::identity(), None);
         }
     }
 
-    // A fine contrasting edge keeps the pointer visible on light and dark surfaces.
-    let mut pb = PathBuilder::new();
-    pb.move_to(tx, ty + 2.);
-    pb.quad_to(tx, ty - 1., tx + 2.5, ty + 0.8);
-    pb.line_to(tx + 22., ty + 15.);
-    pb.quad_to(tx + 24., ty + 17., tx + 20.5, ty + 17.2);
-    pb.line_to(tx + 13., ty + 18.);
-    pb.quad_to(tx + 11., ty + 18., tx + 10., ty + 20.);
-    pb.line_to(tx + 5.5, ty + 26.);
-    pb.quad_to(tx + 3., ty + 29., tx + 2.8, ty + 25.);
-    pb.close();
-    if let Some(arrow) = pb.finish() {
-        let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(12, 12, 14, 235));
-        pixmap.stroke_path(&arrow, &paint, &Stroke { width: 3., ..Stroke::default() }, Transform::identity(), None);
-        paint.shader = tiny_skia::LinearGradient::new(
-            tiny_skia::Point::from_xy(tx, ty), tiny_skia::Point::from_xy(tx + 4., ty + 27.),
-            vec![tiny_skia::GradientStop::new(0., Color::WHITE),
-                 tiny_skia::GradientStop::new(0.49, Color::from_rgba8(249, 249, 250, 255)),
-                 tiny_skia::GradientStop::new(1., Color::from_rgba8(194, 196, 202, 255))],
-            tiny_skia::SpreadMode::Pad, Transform::identity()).unwrap();
-        pixmap.fill_path(&arrow, &paint, FillRule::Winding, Transform::identity(), None);
+    // Rounded BUA silhouette, tilted very slightly into the direction of travel.
+    let mut body = PathBuilder::new();
+    body.move_to(0., 0.);
+    body.cubic_to(-1.8, -1.2, -3., -0.3, -5., 1.4);
+    body.line_to(-21., 15.4);
+    body.cubic_to(-23.1, 17.3, -22., 19.7, -19., 19.5);
+    body.line_to(-11.8, 19.);
+    body.quad_to(-10.4, 18.9, -9.7, 20.2);
+    body.line_to(-6., 27.2);
+    body.cubic_to(-4.8, 29.7, -2., 29.3, -1.6, 26.4);
+    body.line_to(0.9, 3.);
+    body.quad_to(1.1, 0.8, 0., 0.);
+    let path = body.finish()?;
+    let press = (pulse * 2.6).min(1.) * std::f32::consts::PI;
+    let scale = 1. - 0.13 * press.sin();
+    let angle = (velocity.0 * 0.035).clamp(-0.16, 0.16);
+    let (s, c) = angle.sin_cos();
+    let pose = |dy| Transform::from_row(scale*c, scale*s, -scale*s, scale*c, x, y + dy);
+    for (width, dy, alpha) in [(7., 2., 22), (4., 1., 50), (2.4, 1., 85)] {
+        paint.set_color_rgba8(3, 9, 29, alpha);
+        frame.stroke_path(&path, &paint, &Stroke { width, ..Default::default() }, pose(dy), None);
     }
-
-    if !label.trim().is_empty() {
-        let font_size = 13.5;
-        let pill_text = crate::typography::fit(label, font_size, font, 230.);
-        let text_w = measure_text(&pill_text, font_size, font);
-        let pill_w = (text_w + 22.).ceil();
-        let pill_x = if left { tx - pill_w - 14. } else { tx + 22. };
-        let pill_y = if above { ty - 37. } else { ty + 16. };
-        let pill_h = 26.0;
-
-        if let Some(pill_path) = rounded_rect(pill_x, pill_y, pill_w, pill_h, 8.0) {
-            let mut bg = Paint::default();
-            bg.set_color(Color::from_rgba8(22, 22, 24, 255));
-            bg.anti_alias = true;
-            pixmap.fill_path(&pill_path, &bg, FillRule::Winding, Transform::identity(), None);
-
-            let mut rim = Paint::default();
-            rim.set_color(Color::from_rgba8(255, 255, 255, 58));
-            rim.anti_alias = true;
-            pixmap.stroke_path(
-                &pill_path,
-                &rim,
-                &Stroke {
-                    width: 1.2,
-                    ..Stroke::default()
-                },
-                Transform::identity(),
-                None,
-            );
-        }
-
-        if let Some(f) = font {
-            draw_text_premul(
-                &mut pixmap,
-                f,
-                &pill_text,
-                font_size,
-                (pill_x + 11.0).round() as i32,
-                (pill_y + 17.5) as i32,
-                (248, 248, 248),
-            );
-        }
+    paint.set_color_rgba8(245, 249, 255, 255);
+    frame.stroke_path(&path, &paint, &Stroke { width: 2.6, ..Default::default() }, pose(0.), None);
+    paint.shader = tiny_skia::LinearGradient::new(
+        tiny_skia::Point::from_xy(-4., 0.), tiny_skia::Point::from_xy(-8., 28.),
+        vec![tiny_skia::GradientStop::new(0., Color::from_rgba8(159, 202, 255, 255)),
+             tiny_skia::GradientStop::new(0.55, Color::from_rgba8(70, 132, 255, 255)),
+             tiny_skia::GradientStop::new(1., Color::from_rgba8(52, 91, 244, 255))],
+        tiny_skia::SpreadMode::Pad, Transform::identity())?;
+    frame.fill_path(&path, &paint, FillRule::Winding, pose(0.), None);
+    paint.set_color_rgba8(9, 18, 40, 250);
+    for x in [-7.1, -3.55] {
+        let mut eye = PathBuilder::new();
+        eye.move_to(x, 8.4);
+        eye.line_to(x, 10.8);
+        let stroke = Stroke { width: 2.15, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        frame.stroke_path(&eye.finish()?, &paint, &stroke, pose(0.), None);
     }
-
-    panel.present(tip_x - tx as i32, tip_y - ty as i32, &pixmap, opacity);
-}
-
-fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
-    let r = r.min(w * 0.5).min(h * 0.5);
-    let mut pb = PathBuilder::new();
-    pb.move_to(x + r, y);
-    pb.line_to(x + w - r, y);
-    pb.quad_to(x + w, y, x + w, y + r);
-    pb.line_to(x + w, y + h - r);
-    pb.quad_to(x + w, y + h, x + w - r, y + h);
-    pb.line_to(x + r, y + h);
-    pb.quad_to(x, y + h, x, y + h - r);
-    pb.line_to(x, y + r);
-    pb.quad_to(x, y, x + r, y);
-    pb.close();
-    pb.finish()
+    Some(frame)
 }
 
 fn is_escape_pressed() -> bool {
