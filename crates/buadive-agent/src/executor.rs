@@ -204,6 +204,16 @@ pub(crate) fn action_caption(tool: &str, args: &Value) -> String {
                 .unwrap_or("")
                 .trim(),
         ),
+        "annotate_screen" | "highlight" => {
+            let item = args["items"].get(0).unwrap_or(args);
+            let label = item["label"].as_str().unwrap_or("").trim();
+            match item["type"].as_str().unwrap_or("") {
+                "line" | "polyline" | "stroke" | "freehand" => return "Drawing on screen".into(),
+                "arrow" if label.is_empty() => return "Drawing an arrow".into(),
+                "circle" | "oval" | "ellipse" if !label.is_empty() => ("Circling", label),
+                _ => ("Highlighting", label),
+            }
+        }
         "scroll" => ("Scrolling", arg("direction")),
         "hotkey" | "press" | "press_key" | "keypress" | "key" => ("Pressing", arg("keys")),
         "click" | "select" | "toggle" => (action_label(tool), arg("name")),
