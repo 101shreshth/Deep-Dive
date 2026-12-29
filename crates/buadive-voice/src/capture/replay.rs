@@ -11,6 +11,7 @@ fn audio(phrase: &str) -> Result<Vec<f32>> {
         .ok_or_else(|| anyhow!("Set BUADIVE_PIPER_TEST_DIR to the installed Piper folder"))?;
     let mut child = Command::new(dir.join("piper/piper.exe"))
         .args(["--model", "en_US-lessac-low.onnx", "--output_raw"])
+        .args(["--noise_scale", "0", "--noise_w", "0"])
         .current_dir(dir)
         .creation_flags(0x08000000)
         .stdin(Stdio::piped())
