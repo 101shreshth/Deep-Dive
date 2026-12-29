@@ -118,11 +118,17 @@ unsafe extern "C" {
     static AVMediaTypeAudio: *const AnyObject;
 }
 
-/// Setting up a microphone without this makes macOS ask for it.
-pub(crate) fn microphone_allowed() -> bool {
+/// Whether macOS allows the microphone, or `None` before it has asked.
+pub fn microphone_access() -> Option<bool> {
+    const NOT_DETERMINED: isize = 0;
     const AUTHORIZED: isize = 3;
     let status: isize = unsafe { msg_send![class!(AVCaptureDevice), authorizationStatusForMediaType: AVMediaTypeAudio] };
-    status == AUTHORIZED
+    (status != NOT_DETERMINED).then_some(status == AUTHORIZED)
+}
+
+/// Setting up a microphone without this makes macOS ask for it.
+pub(crate) fn microphone_allowed() -> bool {
+    microphone_access() == Some(true)
 }
 
 /// Opens the macOS menu with Voice Isolation, which only the user can choose.
