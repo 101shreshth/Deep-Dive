@@ -33,6 +33,11 @@ impl Speaker {
                 let Some(spoken) = guard.begin_utterance(&text, 0) else {
                     continue;
                 };
+                // A new task may have replaced the reply during the disk checks.
+                if requests.has_changed().unwrap_or(true) {
+                    guard.cancel_on_barge_in();
+                    continue;
+                }
                 voice.monitor_feedback();
                 crate::notch::wake();
                 let (tx, rx) = mpsc::channel(6);

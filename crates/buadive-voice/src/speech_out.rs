@@ -122,8 +122,11 @@ impl SpeechFeedbackGuard {
         let mut g = self.state.lock();
         g.mode = mode;
         if mode == VoiceFeedbackMode::Silent {
+            if g.speaking {
+                g.echo_suppress_until = Some(Instant::now() + Duration::from_millis(260));
+            }
             g.speaking = false;
-            g.echo_suppress_until = None;
+            g.last_spoken_text.clear();
         }
     }
 
@@ -158,9 +161,11 @@ impl SpeechFeedbackGuard {
     pub fn cancel_on_barge_in(&self) -> bool {
         let mut g = self.state.lock();
         let was_speaking = g.speaking;
-        g.speaking = false;
-        g.echo_suppress_until = None;
         if was_speaking {
+            g.speaking = false;
+            g.last_spoken_text.clear();
+            // Cancelling audio does not purge sound already buffered by the device.
+            g.echo_suppress_until = Some(Instant::now() + Duration::from_millis(260));
             g.cancel_count += 1;
         }
         was_speaking
@@ -237,6 +242,9 @@ mod tests {
 
         assert!(guard.cancel_on_barge_in());
         assert!(!guard.is_speaking());
+        assert!(guard.suppress_commands());
+        assert!(!guard.cancel_on_barge_in());
+        assert!(guard.suppress_commands());
         assert!(!guard.is_likely_self_echo("opened youtube", false));
     }
 }
