@@ -110,6 +110,8 @@ struct NotchRows<'a> {
     tool_history: &'a [String],
     output: &'a str,
     show_compact_output: bool,
+    reading_aloud: bool,
+    monitoring: bool,
     output_page: usize,
     reply_lines: &'a [String],
     network_badge: Option<&'a str>,
@@ -550,8 +552,8 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
     );
     let lx = client_x as f32 / st.scale.max(0.5);
     let ly = client_y as f32 / st.scale.max(0.5);
-    // Always show / hit-test the Stop kill-switch button whenever a task is running OR mic is listening!
-    if live.running || listening {
+    let reading_aloud = st.shared.voice.speech_guard().is_speaking();
+    if live.running || listening || reading_aloud {
         let (sx0, sy0, sx1, sy1) = stop_icon_bounds(st.motion, compact);
         if lx >= sx0 && lx <= sx1 && ly >= sy0 && ly <= sy1 {
             return NotchHit::Stop;
@@ -580,7 +582,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         }
         if lx >= 0.0 && lx <= lw && ly >= 0.0 && ly <= total_h {
             if ly <= COMPACT_H as f32 {
-                let stop_active = live.running || listening;
+                let stop_active = live.running || listening || reading_aloud;
                 let mic_cx = if stop_active { lw - 46.0 } else { lw - 22.0 };
                 if (lx - mic_cx).abs() <= 13.0 {
                     return NotchHit::Mic;
@@ -687,6 +689,13 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
         }
         NotchHit::Stop => {
             let live = live_status(st);
+            // While reading a completed answer, stop audio only. Keep the answer
+            // and the user's listening mode in place.
+            if !live.running && st.shared.voice.speech_guard().cancel_on_barge_in() {
+                st.hovered_stop = false;
+                start_animation(hwnd, st);
+                return;
+            }
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.hub.request_cancel();
             st.shared.voice.speech_guard().cancel_on_barge_in();
@@ -962,6 +971,8 @@ fn tick_notch_animation(hwnd: Window) {
             output: &live.output_text,
             reply_lines: &st.reply_lines,
             output_page: st.output_page,
+            reading_aloud: st.shared.voice.speech_guard().is_speaking(),
+            monitoring: voice.monitoring,
             show_compact_output: compact && compact_output_visible,
             partial: voice.partial_transcript.trim(),
             network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
@@ -1102,6 +1113,8 @@ fn render_and_present(hwnd: Window) {
         output: &live.output_text,
         reply_lines: &st.reply_lines,
         output_page: st.output_page,
+        reading_aloud: st.shared.voice.speech_guard().is_speaking(),
+        monitoring: voice.monitoring,
         show_compact_output: compact && compact_output_visible,
         partial: voice.partial_transcript.trim(),
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
@@ -1187,6 +1200,10 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, &'a str,
             Activity::Idle => (CompactPhase::Thinking, "Working", String::new()),
         };
     }
+    if rows.reading_aloud {
+        let hint = if rows.listening || rows.monitoring { "Say “quiet” to stop" } else { "" };
+        return (CompactPhase::Speaking, "Reading aloud", hint.into());
+    }
     if rows.speaking {
         #[cfg(target_os = "linux")]
         let sub = rows.partial.to_string();
@@ -1210,7 +1227,7 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, &'a str,
     if !rows.output.trim().is_empty() {
         return (CompactPhase::Done, "Done", rows.output.trim().replace('\n', " "));
     }
-    (CompactPhase::Listening, "Muted", String::new())
+    (CompactPhase::Listening, if rows.monitoring { "Standby" } else { "Muted" }, String::new())
 }
 
 /// Smooth ping-pong cycle in `[0.0, 1.0]` driven by `keyframe::ease`.
@@ -1497,7 +1514,7 @@ fn paint_compact_notch(
     }
 
     // Skydive ComposerStopFill (#ECECEE) circular Stop button with ComposerStopGlyph (#202022)!
-    let stop_active = rows.running || rows.listening || rows.speaking;
+    let stop_active = rows.running || rows.listening || rows.speaking || rows.reading_aloud;
     let text_right = if stop_active {
         let stop_cx = lw - 20.0;
         let stop_cy = cy;
@@ -1824,7 +1841,7 @@ fn paint_notch(
     }
 
     // Always show monochrome Stop kill-switch button whenever active (running, listening, or speaking)!
-    let stop_active = rows.running || rows.listening || rows.speaking;
+    let stop_active = rows.running || rows.listening || rows.speaking || rows.reading_aloud;
     if stop_active {
         let stop_cx = lw - 22.0;
         let stop_cy = ROW1_Y0 + ROW1_H * 0.5;
@@ -1912,7 +1929,7 @@ fn paint_notch(
         let max_w = (right - text_x - 14.).max(30.) * scale;
         let size = 13.0 * scale;
         let shown = if !rows.listening && !rows.running {
-            "Muted".to_string()
+            if rows.monitoring { "Standby" } else { "Muted" }.to_string()
         } else if rows.speech.is_empty() {
             "Listening…".to_string()
         } else {
@@ -2160,6 +2177,8 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         output: "",
         reply_lines: &[],
         output_page: 0,
+        reading_aloud: false,
+        monitoring: false,
         show_compact_output: false,
         partial: "",
         network_badge: None,
@@ -2175,6 +2194,8 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
     assert!(p == CompactPhase::Listening && lbl == "Listening");
 
     assert_eq!(resolve_compact_phase(&NotchRows { listening: false, ..base }).1, "Muted");
+    assert_eq!(resolve_compact_phase(&NotchRows { listening: false, monitoring: true, ..base }).1, "Standby");
+    assert_eq!(resolve_compact_phase(&NotchRows { reading_aloud: true, ..base }).1, "Reading aloud");
     let retry = NotchRows {
         running: true,
         activity: Activity::Thinking,
@@ -2463,6 +2484,8 @@ pub fn preview(path: &str) -> Result<()> {
         output: "Drew the house in Paint with a red roof and two windows.",
         reply_lines: &[],
         output_page: 0,
+        reading_aloud: false,
+        monitoring: false,
         show_compact_output: false,
         partial: "",
         network_badge: None,
@@ -2528,6 +2551,10 @@ pub fn preview(path: &str) -> Result<()> {
     );
     debug_assert!(compact_output_lines(answer, regular, 1.5).len() > REPLY_PAGE_LINES);
     let compact_samples = [
+        ("reading", NotchRows {
+            compact: true, listening: false, running: false, speaking: false,
+            reading_aloud: true, monitoring: true, output: answer, show_compact_output: true, ..rows
+        }, compact_output_target_h(answer, true, regular, 1.5)),
         ("reply", NotchRows {
             compact: true, listening: false, running: false, speaking: false,
             output: answer, show_compact_output: true, ..rows

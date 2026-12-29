@@ -34,6 +34,7 @@ impl Speaker {
                     continue;
                 };
                 voice.monitor_feedback();
+                crate::notch::wake();
                 let (tx, rx) = mpsc::channel(6);
                 let active = guard.clone();
                 let device =
@@ -49,6 +50,7 @@ impl Speaker {
                     tracing::warn!("Local speech playback failed: {e:#}");
                 }
                 guard.finish_utterance();
+                crate::notch::wake();
             }
         });
         Self { pending, guard }
