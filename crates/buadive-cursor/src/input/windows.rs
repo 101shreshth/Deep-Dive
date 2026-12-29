@@ -833,9 +833,12 @@ pub fn draw_paced(
         // Browser canvases coalesce pointer moves into animation frames. Preserve
         // corners and endpoints instead of delivering a whole path in one frame.
         let sent = if browser {
-            packet.chunks(1).try_for_each(|sample| {
+            packet.chunks(1).enumerate().try_for_each(|(i, sample)| {
                 if cancelled() {return Err(anyhow!("Drawing cancelled"));}
                 send_inputs(sample)?;
+                if let (Some(c), Some(&(x, y))) = (cursor, dense.get(i + 1)) {
+                    c.follow(x, y);
+                }
                 std::thread::sleep(Duration::from_millis(12));
                 Ok::<(),anyhow::Error>(())
             })
