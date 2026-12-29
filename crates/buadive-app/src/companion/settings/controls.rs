@@ -242,6 +242,17 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
     );
     let other = section_card("Voice and memory", col().w_full().gap(10.)
             .children(cfg!(windows).then(|| toggle_row(
+                "Hold to talk",
+                "Hold the microphone shortcut to speak. Release to finish without stopping the task.",
+                s.cfg_snapshot.hotkeys.hold_to_talk,
+                "sw-hold-to-talk",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.hotkeys.hold_to_talk = !s.cfg_snapshot.hotkeys.hold_to_talk;
+                    s.commit_config(true);
+                },
+                k,
+            )))
+            .children(cfg!(windows).then(|| toggle_row(
                 "Unfiltered microphone",
                 "Skips the noise removal of the audio driver, which can cut the first sounds of words.",
                 s.cfg_snapshot.voice.raw_microphone,
