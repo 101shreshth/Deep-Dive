@@ -1,12 +1,13 @@
 //! Microphone input with the sound this Mac is playing removed, using Apple's voice processing.
 use crate::resampler::Resampler16k;
 use anyhow::{Context, Result};
+use block2::RcBlock;
 use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{get_default_device_id, get_device_id_from_name};
 use coreaudio::audio_unit::render_callback::{self, data};
 use coreaudio::audio_unit::{AudioUnit, Element, IOType, SampleFormat, Scope, StreamFormat};
 use coreaudio::sys;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::{class, msg_send};
 use std::sync::mpsc;
 
@@ -130,6 +131,33 @@ pub fn microphone_access() -> Option<bool> {
 /// Setting up a microphone without this makes macOS ask for it.
 pub(crate) fn microphone_allowed() -> bool {
     microphone_access() == Some(true)
+}
+
+/// Asks for the microphone if macOS has not asked yet, and waits for the answer. Opening the
+/// microphone asks too, but then `microphone_access` keeps saying `None` until the app restarts.
+pub(crate) fn ask_for_microphone() {
+    if microphone_access().is_some() || !explains_microphone() {
+        return;
+    }
+    let (tx, answered) = mpsc::channel();
+    let done = RcBlock::new(move |_allowed: Bool| {
+        let _ = tx.send(());
+    });
+    unsafe {
+        let _: () = msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*done];
+    }
+    let _ = answered.recv();
+}
+
+/// AVFoundation may only ask for an app that says why. The bare binary doesn't, so there opening
+/// the microphone asks on behalf of the terminal.
+fn explains_microphone() -> bool {
+    unsafe {
+        let key: *const AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"NSMicrophoneUsageDescription".as_ptr()];
+        let bundle: *const AnyObject = msg_send![class!(NSBundle), mainBundle];
+        let reason: *const AnyObject = msg_send![bundle, objectForInfoDictionaryKey: key];
+        !reason.is_null()
+    }
 }
 
 /// Whether an audio device records sound. Unlike opening it, this never makes macOS ask for access.

@@ -705,6 +705,8 @@ fn run_continuous_listening(
     #[cfg(target_os = "linux")] user_activated: &mut bool,
     #[cfg(target_os = "macos")] quiet_mic: &mut Option<crate::echo::QuietMic>,
 ) -> Result<ListenExit> {
+    #[cfg(target_os = "macos")]
+    crate::echo::ask_for_microphone();
     let device = select_input_device(selected_device.as_deref())?;
     let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
     #[cfg(target_os = "macos")]
