@@ -1271,18 +1271,34 @@ impl ToolExecutor {
                             value_set = self.uia.set_value(&node.id, text).await?.used_pattern;
                         }
                         if !value_set {
+                            let fg_hwnd = foreground_window_rect().map(|(fg, ..)| fg);
+                            let preserve_caret = should_preserve_caret_without_click(
+                                clear,
+                                node.has_focus,
+                                window,
+                                fg_hwnd,
+                            );
                             if window != 0 {
                                 let _ = focus_window_by_hwnd(window);
                             }
-                            let focused = self.uia.focus(&node.id).await;
-                            #[cfg(target_os = "linux")]
-                            check_cancel()?;
-                            if independent {
-                                anyhow::ensure!(focused?.used_pattern, "Unable to focus the requested field");
-                            } else {
-                                let _ = mouse_click(window, cx, cy, false, false);
+                            if !preserve_caret {
+                                let focused = self.uia.focus(&node.id).await;
+                                #[cfg(target_os = "linux")]
+                                check_cancel()?;
+                                if independent {
+                                    anyhow::ensure!(focused?.used_pattern, "Unable to focus the requested field");
+                                } else {
+                                    let _ = mouse_click(window, cx, cy, false, false);
+                                }
+                                tokio::time::sleep(Duration::from_millis(20)).await;
+                                if should_move_caret_to_end(
+                                    clear,
+                                    preserve_caret,
+                                    node.value.as_deref(),
+                                ) {
+                                    let _ = send_hotkey(MOVE_TO_END);
+                                }
                             }
-                            tokio::time::sleep(Duration::from_millis(25)).await;
                         }
                     }
                 } else if id.is_some() || name.is_some() {
@@ -2748,9 +2764,11 @@ impl ToolExecutor {
                 let (onset_ms, settle_cap_ms, poll_ms) = match tool {
                     "open_url" | "open_app" | "open_path" => (750, 380, 24),
                     "window_control" | "focus_window" => (180, 140, 20),
+                    "drag" | "draw_strokes" if cfg.realtime_mode => (45, 75, 16),
                     "drag" | "draw_strokes" => (60, 100, 18),
                     "wait" if wait_until_change => (refresh_budget, 240, 50),
-                    "wait" => (refresh_budget.clamp(220, 1000), refresh_budget, 36),
+                    "wait" => (refresh_budget.clamp(60, 600), refresh_budget.min(220), 24),
+                    _ if cfg.realtime_mode => (45, 85, 14),
                     _ => (75, 135, 18),
                 };
                 let hub_for_cv = cancel_hub.clone();
@@ -2841,7 +2859,7 @@ impl ToolExecutor {
                 "open_url" | "open_path" if cv_already_settled => 350,
                 "open_url" | "open_path" => 1100,
                 "click" | "select" if is_yt_sort_tab => 700,
-                "wait" if wait_until_change || cv_already_settled => 0,
+                "wait" if wait_until_change || cv_already_settled || refresh_budget <= 300 => 0,
                 "wait" => refresh_budget.min(600),
                 _ => 0,
             };
@@ -3447,6 +3465,28 @@ fn site_tab_title_aliases(key: &str) -> &'static [&'static str] {
 
 const PASTE: &str = if cfg!(target_os = "macos") { "cmd+v" } else { "ctrl+v" };
 const SELECT_ALL: &str = if cfg!(target_os = "macos") { "cmd+a" } else { "ctrl+a" };
+const MOVE_TO_END: &str = if cfg!(target_os = "macos") { "cmd+down" } else { "ctrl+end" };
+
+/// Preserves an already-focused field's caret when appending (`clear == false`) so
+/// multi-line editors (T3 Code, WhatsApp, Slack, Docs) never get center-clicked mid-paragraph.
+pub(crate) fn should_preserve_caret_without_click(
+    clear: bool,
+    node_focused: bool,
+    window: isize,
+    fg_window: Option<isize>,
+) -> bool {
+    !clear && node_focused && (window == 0 || fg_window == Some(window))
+}
+
+/// Moves the caret to the end of existing text after clicking to focus a non-empty field
+/// for an append (`clear == false`), avoiding mid-sentence insertion.
+pub(crate) fn should_move_caret_to_end(
+    clear: bool,
+    preserved_caret: bool,
+    existing_value: Option<&str>,
+) -> bool {
+    !clear && !preserved_caret && existing_value.is_some_and(|v| !v.trim().is_empty())
+}
 
 fn best_browser_window(windows: Vec<WindowInfo>) -> Option<WindowInfo> {
     windows.into_iter().filter(|w| {
@@ -5522,4 +5562,21 @@ fn open_app_reuse_keys_cover_short_aliases_and_plain_names() {
         ..Default::default()
     };
     assert!(!window_matches_app(&essay, &["esr".to_string()]));
+}
+
+#[test]
+fn append_type_text_preserves_focused_caret_and_moves_to_end_when_refocusing() {
+    // Already-focused field in the foreground window: skip center click so caret stays put.
+    assert!(should_preserve_caret_without_click(false, true, 42, Some(42)));
+    assert!(should_preserve_caret_without_click(false, true, 0, None));
+    // Clear=true, unfocused field, or different foreground window must focus/click normally.
+    assert!(!should_preserve_caret_without_click(true, true, 42, Some(42)));
+    assert!(!should_preserve_caret_without_click(false, false, 42, Some(42)));
+    assert!(!should_preserve_caret_without_click(false, true, 42, Some(99)));
+    // When clicking to refocus a non-empty edit box for append, move caret to end first.
+    assert!(should_move_caret_to_end(false, false, Some("Existing draft")));
+    assert!(!should_move_caret_to_end(false, true, Some("Existing draft")));
+    assert!(!should_move_caret_to_end(true, false, Some("Existing draft")));
+    assert!(!should_move_caret_to_end(false, false, Some("   ")));
+    assert!(!should_move_caret_to_end(false, false, None));
 }
