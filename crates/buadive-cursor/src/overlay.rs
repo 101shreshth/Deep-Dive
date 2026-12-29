@@ -50,12 +50,24 @@ impl CursorAnimator {
     }
 
     /// Presentation runs independently. Never put animation on the input path.
-    pub fn glide_to(&self, x: i32, y: i32, duration_ms: u64, _label: impl Into<String>, ripple: bool) -> bool {
+    pub fn glide_to(
+        &self,
+        x: i32,
+        y: i32,
+        duration_ms: u64,
+        _label: impl Into<String>,
+        ripple: bool,
+    ) -> bool {
         if self.hub.is_cancelled() || is_escape_pressed() {
             self.hub.request_cancel();
             return false;
         }
-        let _ = self.tx.send(CursorCmd::GlideTo { x, y, duration_ms, ripple });
+        let _ = self.tx.send(CursorCmd::GlideTo {
+            x,
+            y,
+            duration_ms,
+            ripple,
+        });
         true
     }
 
@@ -100,20 +112,31 @@ impl Motion {
         let (dx, dy) = (self.to.0 - self.from.0, self.to.1 - self.from.1);
         // Cubic Hermite interpolation carries momentum through a change of target.
         // The perpendicular offset and its slope both vanish at each end.
-        let u = t*t*(3. - 2.*t);
-        let du = 6.*t*(1.-t) / self.duration;
-        let carry = t*(1.-t).powi(2) * self.duration;
-        let dc = (1.-t)*(1.-3.*t);
-        let arc = if self.tracking { 0. } else { 16. * 0.07f32.min(42. / dx.hypot(dy).max(1.)) };
-        let bend = arc*t*t*(1.-t).powi(2);
-        let db = 2.*arc*t*(1.-t)*(1.-2.*t) / self.duration;
+        let u = t * t * (3. - 2. * t);
+        let du = 6. * t * (1. - t) / self.duration;
+        let carry = t * (1. - t).powi(2) * self.duration;
+        let dc = (1. - t) * (1. - 3. * t);
+        let arc = if self.tracking {
+            0.
+        } else {
+            16. * 0.07f32.min(42. / dx.hypot(dy).max(1.))
+        };
+        let bend = arc * t * t * (1. - t).powi(2);
+        let db = 2. * arc * t * (1. - t) * (1. - 2. * t) / self.duration;
         let (vx, vy) = self.velocity;
         let arrival = ms - self.duration;
-        let fade_in = self.initial_alpha + (1.-self.initial_alpha)*(ms / 65.).min(1.);
+        let fade_in = self.initial_alpha + (1. - self.initial_alpha) * (ms / 65.).min(1.);
         Sample {
-            pos: (self.from.0 + dx*u + vx*carry - dy*bend, self.from.1 + dy*u + vy*carry + dx*bend),
-            velocity: (dx*du + vx*dc - dy*db, dy*du + vy*dc + dx*db),
-            pulse: if self.ripple { (arrival / 310.).clamp(0., 1.) } else { 0. },
+            pos: (
+                self.from.0 + dx * u + vx * carry - dy * bend,
+                self.from.1 + dy * u + vy * carry + dx * bend,
+            ),
+            velocity: (dx * du + vx * dc - dy * db, dy * du + vy * dc + dx * db),
+            pulse: if self.ripple {
+                (arrival / 310.).clamp(0., 1.)
+            } else {
+                0.
+            },
             alpha: fade_in * ((630. - arrival) / 175.).clamp(0., 1.),
         }
     }
@@ -133,20 +156,35 @@ impl PointerMotion {
 
     fn retarget(&mut self, now: Instant, to: Point, ms: u64, ripple: bool, tracking: bool) {
         let current = self.motion.as_ref().map(|m| m.sample(now));
-        let previous = self.last.filter(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
-        let from = current.as_ref().filter(|s| s.alpha > 0.).map(|s| s.pos)
-            .or_else(|| previous.map(|(pt, _)| pt)).unwrap_or(to);
+        let previous = self
+            .last
+            .filter(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
+        let from = current
+            .as_ref()
+            .filter(|s| s.alpha > 0.)
+            .map(|s| s.pos)
+            .or_else(|| previous.map(|(pt, _)| pt))
+            .unwrap_or(to);
         let distance = (to.0 - from.0).hypot(to.1 - from.1);
-        let duration = if distance < 1. { 1. } else if tracking { 29. } else {
+        let duration = if distance < 1. {
+            1.
+        } else if tracking {
+            29.
+        } else {
             let base = ms.clamp(75, 340) as f32;
-            (base * (0.54 + distance.sqrt()/47.).min(1.32)).clamp(62., 360.)
+            (base * (0.54 + distance.sqrt() / 47.).min(1.32)).clamp(62., 360.)
         };
-        let (vx, vy) = current.as_ref().map_or((0.,0.), |s| s.velocity);
+        let (vx, vy) = current.as_ref().map_or((0., 0.), |s| s.velocity);
         // Limit overshoot when an abrupt reversal is very close to the old target.
         let gain = (distance * 1.6 / (duration * vx.hypot(vy)).max(0.001)).min(1.);
         self.motion = Some(Motion {
-            start: now, from, to, duration, ripple, tracking,
-            velocity: (vx*gain, vy*gain),
+            start: now,
+            from,
+            to,
+            duration,
+            ripple,
+            tracking,
+            velocity: (vx * gain, vy * gain),
             initial_alpha: current.map_or(0., |s| s.alpha),
         });
     }
@@ -164,7 +202,12 @@ impl PointerMotion {
         }
         self.last = Some((sample.pos, now));
         let frame = pointer_frame(sample.pulse, sample.velocity)?;
-        Some((sample.pos.0.round() as i32 - TIP, sample.pos.1.round() as i32 - TIP, frame, sample.alpha))
+        Some((
+            sample.pos.0.round() as i32 - TIP,
+            sample.pos.1.round() as i32 - TIP,
+            frame,
+            sample.alpha,
+        ))
     }
 }
 
@@ -182,15 +225,25 @@ fn run_overlay_loop(
         pump_messages();
         let timeout = if pointer.motion.is_some() || pending.is_some() {
             next_frame.saturating_duration_since(Instant::now())
-        } else { Duration::from_millis(100) };
+        } else {
+            Duration::from_millis(100)
+        };
         match rx.recv_timeout(timeout) {
             Err(mpsc::RecvTimeoutError::Disconnected) | Ok(CursorCmd::Shutdown) => break,
             Ok(first) => {
                 for cmd in std::iter::once(first).chain(rx.try_iter().take(256)) {
                     match cmd {
                         CursorCmd::Shutdown => break 'worker,
-                        CursorCmd::Hide => { pointer.hide(); pending = None; }
-                        CursorCmd::GlideTo { x, y, duration_ms, ripple } => {
+                        CursorCmd::Hide => {
+                            pointer.hide();
+                            pending = None;
+                        }
+                        CursorCmd::GlideTo {
+                            x,
+                            y,
+                            duration_ms,
+                            ripple,
+                        } => {
                             pointer.target(Instant::now(), x, y, duration_ms, ripple);
                             pending = None;
                         }
@@ -200,11 +253,18 @@ fn run_overlay_loop(
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if visible && is_escape_pressed() { hub.request_cancel(); }
+        if visible && is_escape_pressed() {
+            hub.request_cancel();
+        }
         let now = Instant::now();
-        if hub.is_cancelled() { pointer = PointerMotion::default(); pending = None; }
+        if hub.is_cancelled() {
+            pointer = PointerMotion::default();
+            pending = None;
+        }
         if pointer.motion.is_some() || pending.is_some() {
-            if now < next_frame { continue; }
+            if now < next_frame {
+                continue;
+            }
             if let Some(target) = pending.take() {
                 pointer.retarget(now, target, 0, false, true);
             }
@@ -228,8 +288,16 @@ fn run_overlay_loop(
 #[test]
 fn glide_reaches_target_before_pulse_and_fades_even_without_hide() {
     let start = Instant::now();
-    let m = Motion { start, from: (10., 20.), to: (-600., 90.), duration: 180.,
-        ripple: true, tracking: false, velocity: (0.,0.), initial_alpha: 1. };
+    let m = Motion {
+        start,
+        from: (10., 20.),
+        to: (-600., 90.),
+        duration: 180.,
+        ripple: true,
+        tracking: false,
+        velocity: (0., 0.),
+        initial_alpha: 1.,
+    };
     assert_eq!(m.sample(start).pos, m.from);
     assert_eq!(m.sample(start + Duration::from_millis(180)).pos, m.to);
     assert!(m.sample(start + Duration::from_millis(250)).pulse > 0.);
@@ -246,10 +314,25 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
         let circle = PathBuilder::from_circle(x, y, radius)?;
         let fade = (1. - pulse).powi(2);
         paint.set_color_rgba8(70, 130, 255, (75. * fade) as u8);
-        frame.fill_path(&circle, &paint, FillRule::Winding, Transform::identity(), None);
+        frame.fill_path(
+            &circle,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         for (width, color) in [(4., (40, 90, 220, 125.)), (1.9, (176, 215, 255, 255.))] {
             paint.set_color_rgba8(color.0, color.1, color.2, (color.3 * fade) as u8);
-            frame.stroke_path(&circle, &paint, &Stroke { width, ..Default::default() }, Transform::identity(), None);
+            frame.stroke_path(
+                &circle,
+                &paint,
+                &Stroke {
+                    width,
+                    ..Default::default()
+                },
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -270,26 +353,53 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
     let scale = 1. - 0.13 * press.sin();
     let angle = (velocity.0 * 0.035).clamp(-0.16, 0.16);
     let (s, c) = angle.sin_cos();
-    let pose = |dy| Transform::from_row(scale*c, scale*s, -scale*s, scale*c, x, y + dy);
+    let pose = |dy| Transform::from_row(scale * c, scale * s, -scale * s, scale * c, x, y + dy);
     for (width, dy, alpha) in [(7., 2., 22), (4., 1., 50), (2.4, 1., 85)] {
         paint.set_color_rgba8(3, 9, 29, alpha);
-        frame.stroke_path(&path, &paint, &Stroke { width, ..Default::default() }, pose(dy), None);
+        frame.stroke_path(
+            &path,
+            &paint,
+            &Stroke {
+                width,
+                ..Default::default()
+            },
+            pose(dy),
+            None,
+        );
     }
     paint.set_color_rgba8(245, 249, 255, 255);
-    frame.stroke_path(&path, &paint, &Stroke { width: 2.6, ..Default::default() }, pose(0.), None);
+    frame.stroke_path(
+        &path,
+        &paint,
+        &Stroke {
+            width: 2.6,
+            ..Default::default()
+        },
+        pose(0.),
+        None,
+    );
     paint.shader = tiny_skia::LinearGradient::new(
-        tiny_skia::Point::from_xy(-4., 0.), tiny_skia::Point::from_xy(-8., 28.),
-        vec![tiny_skia::GradientStop::new(0., Color::from_rgba8(159, 202, 255, 255)),
-             tiny_skia::GradientStop::new(0.55, Color::from_rgba8(70, 132, 255, 255)),
-             tiny_skia::GradientStop::new(1., Color::from_rgba8(52, 91, 244, 255))],
-        tiny_skia::SpreadMode::Pad, Transform::identity())?;
+        tiny_skia::Point::from_xy(-4., 0.),
+        tiny_skia::Point::from_xy(-8., 28.),
+        vec![
+            tiny_skia::GradientStop::new(0., Color::from_rgba8(159, 202, 255, 255)),
+            tiny_skia::GradientStop::new(0.55, Color::from_rgba8(70, 132, 255, 255)),
+            tiny_skia::GradientStop::new(1., Color::from_rgba8(52, 91, 244, 255)),
+        ],
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    )?;
     frame.fill_path(&path, &paint, FillRule::Winding, pose(0.), None);
     paint.set_color_rgba8(9, 18, 40, 250);
     for x in [-7.1, -3.55] {
         let mut eye = PathBuilder::new();
         eye.move_to(x, 8.4);
         eye.line_to(x, 10.8);
-        let stroke = Stroke { width: 2.15, line_cap: tiny_skia::LineCap::Round, ..Default::default() };
+        let stroke = Stroke {
+            width: 2.15,
+            line_cap: tiny_skia::LineCap::Round,
+            ..Default::default()
+        };
         frame.stroke_path(&eye.finish()?, &paint, &stroke, pose(0.), None);
     }
     Some(frame)
@@ -297,4 +407,27 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
 
 fn is_escape_pressed() -> bool {
     !crate::input::is_synthetic_escape_active() && escape_down()
+}
+
+#[test]
+fn pointer_preserves_position_and_momentum_when_redirected() {
+    let mut p = PointerMotion::default();
+    let start = Instant::now();
+    p.target(start, 50, 80, 180, true);
+    assert_eq!(p.motion.as_ref().unwrap().from, (50., 80.));
+    let at = |ms| start + Duration::from_millis(ms);
+    p.target(at(100), 320, 200, 180, false);
+    let before = p.motion.as_ref().unwrap().sample(at(155));
+    p.target(at(155), -730, 400, 180, true);
+    let after = p.motion.as_ref().unwrap().sample(at(155));
+    assert_eq!(before.pos, after.pos);
+    assert_eq!(before.velocity, after.velocity);
+    assert!(p.frame(at(540)).is_some());
+    assert!(p.frame(at(1500)).is_none());
+    p.target(at(1700), 240, 200, 100, false);
+    assert_eq!(p.motion.as_ref().unwrap().from, (-730., 400.));
+    p.hide();
+    assert!(p.frame(at(1800)).is_none());
+    p.target(at(9000), 80, 40, 0, false);
+    assert_eq!(p.motion.as_ref().unwrap().from, (80., 40.));
 }
