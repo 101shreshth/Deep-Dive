@@ -14,6 +14,8 @@ mod platform;
 #[cfg(target_os = "linux")]
 #[path = "engine/linux.rs"]
 mod platform;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
 
 use platform::Backend;
 pub use platform::enumerate_visible_windows;
