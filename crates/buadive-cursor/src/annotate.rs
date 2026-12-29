@@ -617,6 +617,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn callout_text_has_even_padding_and_no_color_marker() {
+        let font = inter(true);
+        let render = |color: &str| {
+            let item = AnnotationItem::Label {
+                x: 200, y: 120, text: "Compact mode".into(), color: Some(color.into()),
+            };
+            let label = callout(&item, font).unwrap();
+            assert_eq!(label.width, measure_text(&label.text, 14., font).ceil() as i32 + 24);
+            render_annotations(&[item], font).unwrap().2
+        };
+        assert_eq!(render("blue").data(), render("green").data());
+    }
+
+    #[test]
     fn arrow_label_stays_behind_the_tail_and_circles_use_the_same_row() {
         let arrow = AnnotationItem::Arrow { from_x: 480, from_y: 320, to_x: 560, to_y: 230,
             label: Some("Edit".into()), color: None };
