@@ -5,6 +5,7 @@ use coreaudio::audio_unit::audio_format::LinearPcmFlags;
 use coreaudio::audio_unit::macos_helpers::{get_default_device_id, get_device_id_from_name};
 use coreaudio::audio_unit::render_callback::{self, data};
 use coreaudio::audio_unit::{AudioUnit, Element, IOType, SampleFormat, Scope, StreamFormat};
+use coreaudio::sys;
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 use std::sync::mpsc;
@@ -129,6 +130,18 @@ pub fn microphone_access() -> Option<bool> {
 /// Setting up a microphone without this makes macOS ask for it.
 pub(crate) fn microphone_allowed() -> bool {
     microphone_access() == Some(true)
+}
+
+/// Whether an audio device records sound. Unlike opening it, this never makes macOS ask for access.
+pub(crate) fn has_input(device: sys::AudioDeviceID) -> bool {
+    let streams = sys::AudioObjectPropertyAddress {
+        mSelector: sys::kAudioDevicePropertyStreams,
+        mScope: sys::kAudioObjectPropertyScopeInput,
+        mElement: sys::kAudioObjectPropertyElementMaster,
+    };
+    let mut size = 0u32;
+    let status = unsafe { sys::AudioObjectGetPropertyDataSize(device, &streams, 0, std::ptr::null(), &mut size) };
+    status == 0 && size > 0
 }
 
 /// Opens the macOS menu with Voice Isolation, which only the user can choose.
