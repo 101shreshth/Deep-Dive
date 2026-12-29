@@ -319,7 +319,7 @@ fn start_animation(hwnd: Window, st: &mut NotchWindowState) {
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
-        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+        st.mic_until = on.then(|| Instant::now() + Duration::from_millis(1400));
         if on {
             // DIVE2 §1: Trigger concurrent UIA, readiness, and network preparation on mic activation!
             st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
@@ -651,6 +651,7 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.hub.request_cancel();
             st.shared.voice.stop_listening();
+            st.mic_until = None;
             st.shared.harness.lens.clear();
             st.expanded_row = None;
             st.hovered_stop = false;
@@ -1082,7 +1083,7 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
-        present(hwnd, &frame, st.scale, if st.motion.open.value < 0.01 { 0.0 } else { st.motion.lift.value });
+        present(hwnd, &frame, st.scale, st.motion.lift.value);
     }
 }
 
