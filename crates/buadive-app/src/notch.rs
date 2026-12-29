@@ -2234,7 +2234,13 @@ pub fn preview(path: &str) -> Result<()> {
 
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
+    paint_idle_drop(3.0).ok_or_else(|| anyhow!("Idle droplet render failed"))?
+        .save_png(format!("{stem}-idle.png"))?;
     let compact_samples = [
+        ("typing", NotchRows {
+            compact: true, floating: true, typing_active: true, listening: false,
+            speech: "", output: "", draft: "Open my calendar", ..rows
+        }, 0.0),
         (
             "compact-speaking",
             NotchRows {
