@@ -2331,6 +2331,38 @@ mod tests {
     }
 
     #[test]
+    fn wake_and_pointer_settings_are_independent_of_reading_aloud() {
+        let mut state = CompanionState::preview_demo();
+        state.tab = ActiveTab::Models;
+        state.settings_page = 1;
+        state.cfg_snapshot.voice.always_listening = true;
+        let mut rt = preview_runtime(state, (1140., 1000.), 1.);
+        rt.frame(0.);
+        rt.click("sw-wake");
+        assert!(rt.state.cfg_snapshot.voice.wake_on_hey_dive);
+        assert!(!rt.state.cfg_snapshot.voice.always_listening);
+        rt.frame(0.3);
+        rt.click("sw-pointer-context");
+        assert!(!rt.state.cfg_snapshot.pointer_context);
+        rt.frame(0.3);
+        rt.click("sw-always-listen");
+        assert!(rt.state.cfg_snapshot.voice.always_listening);
+        assert!(!rt.state.cfg_snapshot.voice.wake_on_hey_dive);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
+            assert!(rt.find("install-piper").is_some());
+            rt.update(|s, _| s.speech_pack = SpeechPack::Ready);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Conversational);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Silent);
+        }
+    }
+
+    #[test]
     fn voice_tab_shows_model_names_with_languages_and_retires_moonshine_to_legacy_dropdown() {
         let mut state = CompanionState::preview_demo();
         state.tab = ActiveTab::Models;
