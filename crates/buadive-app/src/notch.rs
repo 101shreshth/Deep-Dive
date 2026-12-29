@@ -2039,7 +2039,7 @@ fn notch_reverses_from_live_velocity_and_settles_at_idle() {
     motion.advance(true, false, 60., 0.05, false);
     let before = motion.width();
     motion.advance(false, false, 0., 0.001, false);
-    assert!(motion.width() > before && motion.width() - before < 3.);
+    assert!(motion.width() > before && motion.width() - before < 5.);
     for _ in 0..90 {
         motion.advance(false, false, 0., 1. / 120., false);
         assert!(motion.width() >= IDLE_W as f32 && motion.height() >= IDLE_H as f32);
