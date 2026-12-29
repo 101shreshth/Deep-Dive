@@ -1935,7 +1935,20 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.cfg_snapshot.model = "gpt-5.4-mini".into();
             state.model_edit = TextEdit::new("gpt-5.4-mini");
         }
-        "voice" => { state.tab = ActiveTab::Models; state.settings_page = 1; }
+        "voice" | "voice-ready" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 1;
+            state.live_status.running = false;
+            if screen == "voice-ready" {
+                state.cfg_snapshot.voice.wake_on_hey_dive = true;
+                state.voice_ui.monitoring = true;
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    state.speech_pack = SpeechPack::Ready;
+                    state.cfg_snapshot.voice.feedback_mode = buadive_core::VoiceFeedbackMode::Conversational;
+                }
+            }
+        }
         _ => {}
     }
     let w_pt = 1180.0f32;

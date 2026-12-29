@@ -2500,7 +2500,24 @@ pub fn preview(path: &str) -> Result<()> {
     let stem = path.trim_end_matches(".png");
     paint_idle_drop(3.0).ok_or_else(|| anyhow!("Idle droplet render failed"))?
         .save_png(format!("{stem}-idle.png"))?;
+    let answer = concat!(
+        "The small arrow means this is a shortcut. It points to a file or app stored somewhere else.\n",
+        "Opening it starts the original app or opens the original file. Deleting the shortcut only removes the link.\n",
+        "To check its destination, right-click the shortcut, choose Properties and look at Target. The folder shown under Start in is where the app begins working.\n",
+        "If the target moved, Windows may offer to find it. Check the suggested path before accepting it.\n",
+        "For a shortcut to a website, the Web Document tab shows the address instead.\n",
+        "If you want the original file, choose Open file location. That opens the folder containing it and selects the file for you.\n",
+        "You can rename a shortcut without changing the name of the original file."
+    );
     let compact_samples = [
+        ("reply", NotchRows {
+            compact: true, listening: false, running: false, speaking: false,
+            output: answer, show_compact_output: true, ..rows
+        }, compact_output_target_h(answer, true, regular, 1.5)),
+        ("reply-next", NotchRows {
+            compact: true, listening: false, running: false, speaking: false, output_page: 1,
+            output: answer, show_compact_output: true, ..rows
+        }, compact_output_target_h(answer, true, regular, 1.5)),
         ("typing", NotchRows {
             compact: true, typing_active: true, listening: false,
             speech: "", output: "", draft: "Open my calendar", ..rows
