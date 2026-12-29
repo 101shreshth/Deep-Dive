@@ -38,6 +38,7 @@ pub mod verify;
 
 pub use arena::{run_dive_arena, ArenaReport, ArenaScenarioOutcome};
 pub use executor::{ExecutedAction, ToolExecutor};
+pub use agenda::PausedTaskStatus;
 pub use harness::{AgentHarness, AgentRunOutcome, LiveStatus, SessionTurn};
 pub use prompt::system_prompt;
 pub use sandbox::{
