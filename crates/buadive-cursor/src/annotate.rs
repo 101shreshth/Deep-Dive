@@ -240,8 +240,32 @@ fn callout(item: &AnnotationItem, font: Option<&Font>) -> Option<Callout> {
     let width = measure_text(&text, 14., font).ceil() as i32 + 39;
     let mut pos = Callout { x, y: if standalone { top } else { top - 38 }, width, text,
         color: parse_color(color.as_deref()) };
-    if let Some((left, screen_top, right, screen_bottom)) = monitor_at(x, top) {
-        pos.x = x.clamp(left + 6, (right - width - 6).max(left + 6));
+    let screen = monitor_at(x, top);
+    let fits = |x: i32| screen.is_none_or(|(l, _, r, _)| x >= l + 6 && x + width <= r - 6);
+    match item {
+        AnnotationItem::Arrow { from_x, from_y, to_x, to_y, .. } => {
+            // Put the caption behind the tail so even an upward arrow stays legible.
+            let behind = if to_x >= from_x { from_x - width - 9 } else { from_x + 9 };
+            if fits(behind) {
+                pos.x = behind;
+                pos.y = from_y - 15;
+            } else if to_y < from_y {
+                pos.y = from_y + 8;
+            }
+        }
+        AnnotationItem::Circle { cx, cy, rx, .. } => {
+            // Beside a small control keeps the row above it unobstructed.
+            let left = cx - rx.abs() - width - 10;
+            let right = cx + rx.abs() + 10;
+            if let Some(side) = [left, right].into_iter().find(|x| fits(*x)) {
+                pos.x = side;
+                pos.y = cy - 15;
+            }
+        }
+        _ => {}
+    }
+    if let Some((left, screen_top, right, screen_bottom)) = screen {
+        pos.x = pos.x.clamp(left + 6, (right - width - 6).max(left + 6));
         if !standalone && pos.y < screen_top + 6 { pos.y = bottom + 8; }
         pos.y = pos.y.clamp(screen_top + 6, (screen_bottom - 36).max(screen_top + 6));
     }
@@ -595,6 +619,19 @@ fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<tiny_skia::Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrow_label_stays_behind_the_tail_and_circles_use_the_same_row() {
+        let arrow = AnnotationItem::Arrow { from_x: 480, from_y: 320, to_x: 560, to_y: 230,
+            label: Some("Edit".into()), color: None };
+        let a = callout(&arrow, None).unwrap();
+        assert!(a.x + a.width < 480);
+        let circle = AnnotationItem::Circle { cx: 450, cy: 360, rx: 30, ry: None,
+            label: Some("Save".into()), color: None };
+        let c = callout(&circle, None).unwrap();
+        assert_eq!(c.y + 15, 360);
+        assert!(c.x + c.width < 420);
+    }
 
     #[test]
     fn computes_tight_overlay_bounds_and_renders_all_primitives() {
