@@ -781,22 +781,24 @@ fn run_continuous_listening(
 
         // Pad the partial frame without taking any more microphone input.
         let chunk = if finish {
-            vec![0.0; 512 - acc.len()]
-        } else { match pcm_rx.recv_timeout(Duration::from_millis(35)) {
-            Ok(c) => {
-                missed = 0;
-                c
+            vec![0.0; 512usize.saturating_sub(acc.len())]
+        } else {
+            match pcm_rx.recv_timeout(Duration::from_millis(35)) {
+                Ok(c) => {
+                    missed = 0;
+                    c
+                }
+                // Sound arrives even in a silent room, so a long gap means the microphone is gone.
+                Err(mpsc::RecvTimeoutError::Timeout) if cfg!(target_os = "macos") && missed >= 100 => {
+                    return Err(anyhow!("the microphone stopped sending sound"));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    missed += 1;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
-            // Sound arrives even in a silent room, so a long gap means the microphone is gone.
-            Err(mpsc::RecvTimeoutError::Timeout) if cfg!(target_os = "macos") && missed >= 100 => {
-                return Err(anyhow!("the microphone stopped sending sound"));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                missed += 1;
-                continue;
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }};
+        };
 
         acc.extend_from_slice(&chunk);
         while acc.len() >= 512 {
@@ -1044,7 +1046,7 @@ fn run_continuous_listening(
             let navigation_done = false;
             let vad_done = ended || quiet_frames >= silence_limit || navigation_done;
             let max_len = speech_frames >= 900;
-            if finish || vad_done || max_len {
+            if (finish && acc.len() < 512) || vad_done || max_len {
                 let final_text = stt.finalize().unwrap_or_else(|_| last_partial.clone());
                 let chosen_raw = if final_text.trim().is_empty() {
                     last_partial.trim().to_string()
