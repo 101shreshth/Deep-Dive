@@ -50,11 +50,13 @@ Free Gemini keys have small limits for each model, shown in [AI Studio](https://
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 
+If OpenCode sign-in exits with code 1, open a terminal and run `opencode auth login`. Choose an integration and complete its prompts, then select **Refresh models** in BUA Dive. If the picker stalls and `opencode auth login --help` lists `--standalone`, try `opencode auth login --standalone` to bypass the background service. The app selects this mode automatically when available.
+
 ## Check your connection
 
 Settings shows the email reported by Antigravity for the selected account. After switching accounts, allow a few seconds for the CLI to confirm the change. The notch shows a short plan while a task runs. The timeline keeps the plan with the actions it led to.
 
-If the model is slow, the notch reports the wait after six seconds. A connection error, an authentication failure and a quota limit have separate messages. Choose an available model in Settings before retrying.
+If the model is slow, the notch reports the wait after six seconds. A connection error, an authentication failure and a quota limit have separate messages. Interrupted planning requests can retry up to three times per run, after 1, 2 and 4 seconds. A turn that already dispatched an action won't automatically replay it. For authentication or quota errors, check your account or choose an available model.
 
 ## How it works
 
@@ -181,7 +183,10 @@ See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime
 ## Using BUA Dive
 
 - Press **Alt+Shift+Space** to toggle listening. Change it in **Settings → Controls** and click **Save**. Try `Ctrl+Shift+K`. If Windows rejects the shortcut, the current binding stays active. Right-click the tray icon to open or quit the app.
-- To keep the top notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
+- On macOS, if the recorder misses a combination, type `Cmd+Shift+K` or `??K` under **Settings ? Controls ? Microphone shortcut**. Press Enter or choose **Apply shortcut**. If macOS reserves that combination, choose another one.
+- On Windows, enable **Settings ? Controls ? Hold to talk** to mute the mic and finish your utterance when you release the shortcut. The task keeps running.
+- To leave browser tabs clear, turn on **Settings ? Controls ? Show notch at bottom**. Turn it off to restore the previous top style.
+- To keep the notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
 - On a Mac, turn on **Settings → Controls → Answers on screen** to have replies written on a blank part of the screen as they arrive, instead of in the notch. It also works with the notch hidden. Actions you can see, such as opening a site, are not announced. **Esc** hides a reply. It needs Screen Recording access to find a blank area.
 - On a Mac, **Settings → Permissions** shows whether BUA Dive has the access it needs. If access is on in System Settings but missing here, it may belong to an older build. Press **Reset**, reopen BUA Dive and allow access again.
 - To keep BUA Dive running when you close its window, turn on **Settings → Controls → Close to tray**. Both settings are off by default.
