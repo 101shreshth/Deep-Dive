@@ -263,7 +263,7 @@ fn usable_candidate(command: &str, path: &Path) -> bool {
 pub fn winget_package(command: &str) -> Option<&'static str> {
     Some(match command {
         "codex" => "OpenAI.Codex",
-        "agy" => "Google.AntigravityCLI",
+        "agy" | "antigravity" => "Google.AntigravityCLI",
         "claude" => "Anthropic.ClaudeCode",
         "opencode" => "Anomaly.OpenCode",
         "llama-server" => "ggml.llamacpp",
@@ -277,9 +277,15 @@ pub fn winget_package(command: &str) -> Option<&'static str> {
 /// keeps its original name (Codex ships as `codex-x86_64-pc-windows-msvc.exe`).
 fn resolve_winget_package(command: &str, packages: &Path) -> Option<PathBuf> {
     let prefix = format!("{}_", winget_package(command)?);
+    // Some packages ship the binary under the installer product name rather
+    // than the command name (AntigravityCLI ships antigravity.exe), so try
+    // the package folder name too (#68).
+    let folder = prefix.trim_end_matches('_').rsplit('.').next().unwrap_or(command);
     let names = [
         format!("{command}.exe"),
         format!("{command}-{}-pc-windows-msvc.exe", std::env::consts::ARCH),
+        format!("{folder}.exe"),
+        format!("{folder}-{}-pc-windows-msvc.exe", std::env::consts::ARCH),
     ];
     std::fs::read_dir(packages).ok()?.flatten()
         .filter(|dir| dir.file_name().to_string_lossy().starts_with(&prefix))
@@ -972,8 +978,10 @@ mod tests {
         assert_eq!(resolve_winget_package("codex", &root), None);
         let codex = add("OpenAI.Codex", &format!("codex-{}-pc-windows-msvc.exe", std::env::consts::ARCH));
         let agy = add("Google.AntigravityCLI", "agy.exe");
+        let antigravity = add("Google.AntigravityCLI", "antigravity.exe");
         assert_eq!(resolve_winget_package("codex", &root), Some(codex));
         assert_eq!(resolve_winget_package("agy", &root), Some(agy));
+        assert_eq!(resolve_winget_package("antigravity", &root), Some(antigravity));
         assert_eq!(resolve_winget_package("claude", &root), None);
         std::fs::remove_dir_all(root).unwrap();
     }
