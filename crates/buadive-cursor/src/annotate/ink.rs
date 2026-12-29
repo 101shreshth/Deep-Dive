@@ -15,6 +15,30 @@ pub struct Ink {
 }
 
 impl Ink {
+    /// A small group is drawn in order. Dense hint grids must be immediately usable.
+    pub fn sequence(items: &[AnnotationItem], mut start: Instant, glide_ms: u64) -> Vec<Self> {
+        if items.len() > 4 {
+            return Vec::new();
+        }
+        let mut sequence = Vec::new();
+        for item in items {
+            let ms = if sequence.is_empty() {
+                glide_ms
+            } else {
+                glide_ms.min(155)
+            };
+            let Some(mut stroke) = Self::new(item, start, ms) else {
+                return Vec::new();
+            };
+            if items.len() > 1 {
+                stroke.duration = stroke.duration.min(Duration::from_millis(275));
+            }
+            start = stroke.end();
+            sequence.push(stroke);
+        }
+        sequence
+    }
+
     pub fn new(item: &AnnotationItem, start: Instant, glide_ms: u64) -> Option<Self> {
         let mut points = Vec::new();
         let mut arc = |x: f32, y: f32, rx: f32, ry: f32, from: f32, sweep: f32, segments| {
@@ -86,7 +110,7 @@ impl Ink {
             Duration::from_millis((155. + *lengths.last()? * 0.64).clamp(210., 540.) as u64);
         Some(Self {
             start,
-            approach: Duration::from_millis(glide_ms.min(320)),
+            approach: Duration::from_millis(glide_ms.clamp(85, 320)),
             duration,
             points: points.into(),
             lengths: lengths.into(),

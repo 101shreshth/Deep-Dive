@@ -72,7 +72,7 @@ enum AnnotateCmd {
         items: Vec<AnnotationItem>,
         duration_ms: u64,
         append: bool,
-        ink: Option<Ink>,
+        ink: Vec<Ink>,
     },
     Clear,
 }
@@ -120,15 +120,10 @@ pub fn show_with_pointer(
     }
     let count = items.len();
     let tx = overlay_tx()?;
-    let ink = cursor.and_then(|c| {
-        if count == 1 {
-            if let Some(ink) = Ink::new(&items[0], Instant::now(), glide_ms) {
-                c.trace(ink.clone());
-                return Some(ink);
-            }
-        }
-        c.hide();
-        None
+    let ink = cursor.map_or_else(Vec::new, |c| {
+        let strokes = Ink::sequence(&items, Instant::now(), glide_ms);
+        if strokes.is_empty() { c.hide(); } else { c.trace(strokes.clone()); }
+        strokes
     });
     tx.send(AnnotateCmd::Show {
             ink,
@@ -148,12 +143,15 @@ pub fn clear_screen_annotations() -> Result<()> {
     Ok(())
 }
 
-/// Render a partially drawn last item without redrawing earlier marks from scratch in time.
+/// Reveal the current stroke while retaining completed marks, including earlier appends.
 pub fn annotation_frame(
-    items: &[AnnotationItem], ink: Option<&Ink>, now: Instant,
+    items: &[AnnotationItem], strokes: &[Ink], now: Instant,
 ) -> Option<(i32, i32, Pixmap)> {
-    if let Some(ink) = ink.filter(|ink| now < ink.end()) {
-        let (last, previous) = items.split_last()?;
+    if let Some(i) = strokes.iter().position(|s| now < s.end()) {
+        let ink = &strokes[i];
+        let index = items.len().checked_sub(strokes.len())? + i;
+        let (previous, rest) = items.split_at(index);
+        let last = rest.first()?;
         if ink.progress(now) <= 0. {
             return render_annotations(previous, inter(true));
         }
@@ -168,21 +166,24 @@ fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
     let panel = Panel::new("BUADiveScreenAnnotateClass", "BUADive Screen Annotations")?;
     let mut items = Vec::new();
     let mut expires: Option<Instant> = None;
-    let mut ink: Option<Ink> = None;
+    let mut ink = Vec::new();
     let mut visible = false;
     let mut cached = None;
     loop {
         pump_messages();
         let fading = expires.is_some_and(|end| end.saturating_duration_since(Instant::now()) <= Duration::from_millis(175));
-        let wait = if ink.is_some() || fading { 14 } else { 100 };
-        let mut dirty = ink.is_some();
+        let wait = if !ink.is_empty() || fading { 14 } else { 100 };
+        let mut dirty = !ink.is_empty();
         match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(AnnotateCmd::Show { items: added, duration_ms, append, ink: trace }) => {
                 if !append { items.clear(); }
                 items.extend(added);
                 // Avoid repeatedly uploading a full virtual desktop to a layered window.
-                ink = trace.filter(|_| compute_bounds(&items).is_some_and(|(_,_,w,h)| w*h <= 1_200_000));
-                let end = ink.as_ref().map_or_else(Instant::now, Ink::end);
+                ink = trace;
+                if !ink.is_empty() && compute_bounds(&items).is_some_and(|(_,_,w,h)| w*h > 1_200_000) {
+                    ink.clear();
+                }
+                let end = ink.last().map_or_else(Instant::now, Ink::end);
                 expires = (duration_ms != 0).then(|| end + Duration::from_millis(duration_ms.clamp(500, 120_000)));
                 dirty = true;
             }
@@ -195,11 +196,11 @@ fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
         if alpha <= 0. {
             items.clear();
             expires = None;
-            ink = None;
+            ink.clear();
             cached = None;
         } else if dirty {
-            cached = annotation_frame(&items, ink.as_ref(), now);
-            if ink.as_ref().is_some_and(|stroke| now >= stroke.end()) { ink = None; }
+            cached = annotation_frame(&items, &ink, now);
+            if ink.last().is_some_and(|stroke| now >= stroke.end()) { ink.clear(); }
         }
         if let Some((x,y,frame)) = cached.as_ref() {
             if dirty || alpha < 1. { panel.present(*x, *y, frame, alpha); }

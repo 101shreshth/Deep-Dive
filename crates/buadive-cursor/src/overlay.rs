@@ -23,7 +23,7 @@ enum CursorCmd {
         ripple: bool,
     },
     Follow(i32, i32),
-    Trace(Ink),
+    Trace(Vec<Ink>),
     Hide,
     Shutdown,
 }
@@ -78,7 +78,7 @@ impl CursorAnimator {
         let _ = self.tx.send(CursorCmd::Follow(x, y));
     }
 
-    pub(crate) fn trace(&self, ink: Ink) {
+    pub(crate) fn trace(&self, ink: Vec<Ink>) {
         let _ = self.tx.send(CursorCmd::Trace(ink));
     }
 
@@ -153,7 +153,7 @@ impl Motion {
 pub struct PointerMotion {
     motion: Option<Motion>,
     last: Option<(Point, Instant)>,
-    ink: Option<Ink>,
+    ink: Vec<Ink>,
 }
 
 impl PointerMotion {
@@ -163,7 +163,7 @@ impl PointerMotion {
 
     fn retarget(&mut self, now: Instant, to: Point, ms: u64, ripple: bool, tracking: bool) {
         let current = self.sample(now);
-        self.ink = None;
+        self.ink.clear();
         let previous = self
             .last
             .filter(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
@@ -197,20 +197,41 @@ impl PointerMotion {
         });
     }
 
-    pub fn trace(&mut self, ink: Ink) {
+    pub fn trace(&mut self, strokes: Vec<Ink>) {
+        let Some(ink) = strokes.first() else { return };
         let (x, y) = ink.sample(0.).1;
         self.target(ink.start, x, y, ink.approach.as_millis() as u64, false);
         if let Some(m) = &mut self.motion {
             m.duration = (ink.approach.as_secs_f32() * 1000.).max(1.);
         }
-        self.ink = Some(ink);
+        self.ink = strokes;
     }
 
     fn sample(&self, now: Instant) -> Option<Sample> {
         let m = self.motion.as_ref()?;
-        let Some(ink) = self.ink.as_ref().filter(|ink| now >= ink.start + ink.approach) else {
+        let count = self.ink.partition_point(|s| now >= s.start);
+        if count == 0 {
             return Some(m.sample(now));
-        };
+        }
+        let ink = &self.ink[count - 1];
+        if now < ink.start + ink.approach {
+            if count == 1 {
+                return Some(m.sample(now));
+            }
+            let (x, y) = self.ink[count - 2].sample(1.).1;
+            let (tx, ty) = ink.sample(0.).1;
+            let transition = Motion {
+                start: ink.start,
+                from: (x as f32, y as f32),
+                to: (tx as f32, ty as f32),
+                duration: ink.approach.as_secs_f32() * 1000.,
+                velocity: (0., 0.),
+                ripple: false,
+                tracking: false,
+                initial_alpha: 1.,
+            };
+            return Some(transition.sample(now));
+        }
         let (x, y) = ink.sample(ink.progress(now)).1;
         let elapsed = now.saturating_duration_since(ink.end()).as_secs_f32();
         Some(Sample {
@@ -223,7 +244,7 @@ impl PointerMotion {
 
     pub fn hide(&mut self) {
         self.motion = None;
-        self.ink = None;
+        self.ink.clear();
     }
 
     pub fn frame(&mut self, now: Instant) -> Option<(i32, i32, Pixmap, f32)> {
@@ -467,4 +488,27 @@ fn pointer_preserves_position_and_momentum_when_redirected() {
     assert!(p.frame(at(1800)).is_none());
     p.target(at(9000), 80, 40, 0, false);
     assert_eq!(p.motion.as_ref().unwrap().from, (80., 40.));
+}
+
+#[test]
+fn pen_lifts_between_marks_without_drawing_a_connector() {
+    use crate::annotate::{annotation_frame, AnnotationItem};
+    let line = |x| AnnotationItem::Line {
+        points: vec![(x, 50), (x + 100, 50)],
+        color: None,
+        width: None,
+    };
+    let items = [line(0), line(500)];
+    let start = Instant::now();
+    let strokes = Ink::sequence(&items, start, 150);
+    let mut pointer = PointerMotion::default();
+    pointer.trace(strokes.clone());
+    let between = strokes[1].start + strokes[1].approach / 2;
+    let position = pointer.sample(between).unwrap().pos;
+    assert!(position.0 > 100. && position.0 < 500.);
+    let (x, _, pm) = annotation_frame(&items, &strokes, between).unwrap();
+    assert!(x + (pm.width() as i32) < 500);
+    assert_eq!(pointer.sample(strokes[1].end()).unwrap().pos, (600., 50.));
+    pointer.hide();
+    assert!(pointer.frame(between).is_none());
 }

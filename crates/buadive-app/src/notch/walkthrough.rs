@@ -251,12 +251,12 @@ fn record_walkthrough() -> Result<()> {
         }
         if let Some(item) = mark(i) {
             let path = Ink::new(&item, now, 280).unwrap();
-            pointer.trace(path.clone());
+            pointer.trace(vec![path.clone()]);
             marks.push(item);
             ink = Some(path);
         }
         if ink.is_some() {
-            overlay = annotation_frame(&marks, ink.as_ref(), now);
+            overlay = annotation_frame(&marks, ink.as_slice(), now);
             if ink.as_ref().is_some_and(|s| now >= s.end()) {
                 ink = None;
             }
