@@ -261,6 +261,9 @@ impl AgentHarness {
         if let Some(ref snap) = ctx.snapshot {
             self.record_snapshot_visit(snap);
         }
+        if cfg.local_reflex_enabled && buadive_providers::discover_dive_vision().has_vision() {
+            self.observer.prewarm_visual_eyes_once(ctx.snapshot.as_ref());
+        }
     }
 
     /// Probes internet reachability/RTT and updates (or clears) the live network status badge
@@ -649,6 +652,12 @@ impl AgentHarness {
             }
         }
         self.observer.set_active(true);
+        self.observer.set_visual_eyes_active(
+            cfg.local_reflex_enabled
+                && pinned_hwnd.is_none()
+                && buadive_providers::discover_dive_vision().has_vision(),
+            &input.text,
+        );
         let _observer_guard = ObserverGuard(self.observer.clone());
 
         let account = cfg.account_id(&cfg.provider);
@@ -2461,6 +2470,20 @@ impl AgentHarness {
                 turn_prompt.push_str(&tag);
                 turn_prompt.push('\n');
             }
+            if pending_images.is_empty() && cfg.local_reflex_enabled {
+                let fg_hwnd = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
+                if let Some(eyes) = self
+                    .observer
+                    .fresh_visual_eyes(fg_hwnd, Duration::from_secs(5))
+                {
+                    turn_prompt.push_str(&format!(
+                        "[LIVE EYES (Dive-Vision · {}ms ago, {}ms infer)]: {}\n",
+                        eyes.captured_at.elapsed().as_millis(),
+                        eyes.infer_ms,
+                        eyes.summary,
+                    ));
+                }
+            }
             if cfg!(windows) && cfg.pointer_independent_mode {
                 turn_prompt.push_str("Keep the user's mouse free. Prefer named UIA controls, set_value, select, toggle and accessible scroll. Avoid drags, drawing, hover and raw pointer clicks. If a control requires the mouse, report the limitation instead of retrying.\n");
             }
@@ -2621,9 +2644,9 @@ impl AgentHarness {
 
                             let reflex_res = if unified_vision_ready && uia_blind {
                                 // Mode B (`Dive-Vision-0.8B` local eyes): UIA-blind window (game/emulator/canvas)
-                                // -> capture one fast 360p frame and ground `click!x,y` / `annotate!x,y` locally!
+                                // -> capture one crisp 480p frame and ground `click!x,y` / `annotate!x,y` locally!
                                 if let Ok(shot) = buadive_cursor::capture_screenshot(
-                                    buadive_cursor::ScreenResolution::P360,
+                                    buadive_cursor::ScreenResolution::P480,
                                     buadive_cursor::ScreenshotScope::Window,
                                     &[],
                                 ) {
@@ -2661,7 +2684,7 @@ impl AgentHarness {
                                     if let Ok(Ok(ref r)) = first {
                                         if matches!(r.decision, buadive_providers::ReflexDecision::FindVisual(_)) {
                                             if let Ok(shot) = buadive_cursor::capture_screenshot(
-                                                buadive_cursor::ScreenResolution::P360,
+                                                buadive_cursor::ScreenResolution::P480,
                                                 buadive_cursor::ScreenshotScope::Window,
                                                 &[],
                                             ) {

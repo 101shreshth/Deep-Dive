@@ -25,8 +25,8 @@ pub use local_reflex::{
     discover_local_reflex, reflex_pack_dir, LocalReflexClient, LocalReflexReply, LocalReflexStatus,
 };
 pub use onejev::{
-    discover_dive_vision, discover_onejev, onejev_pack_dir, shared_onejev, vision_pack_dir,
-    OneJevClient, OneJevStatus, VisualCheckResult,
+    discover_dive_vision, discover_onejev, onejev_pack_dir, shared_onejev, vision_max_tokens_for,
+    vision_pack_dir, LiveVisualEyeSummary, OneJevClient, OneJevStatus, VisualCheckResult,
 };
 pub use readiness::{ReadinessCache, ReadinessKey};
 pub use ril::{

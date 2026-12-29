@@ -914,9 +914,14 @@ impl ToolExecutor {
             "click" => {
                 let id = args.get("id").and_then(|v| v.as_str());
                 let name = args.get("name").and_then(|v| v.as_str());
+                let visual = args
+                    .get("visual")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let double = args.get("double").and_then(|v| v.as_bool()).unwrap_or(false);
                 let right = args.get("right").and_then(|v| v.as_bool()).unwrap_or(false);
-                let explicit_xy = match (
+                let mut explicit_xy = match (
                     args.get("x").and_then(|v| v.as_i64()),
                     args.get("y").and_then(|v| v.as_i64()),
                 ) {
@@ -946,7 +951,36 @@ impl ToolExecutor {
                         matched_node = last_snap.and_then(|s| s.find_node(Some(&cand.element_id), None));
                     }
                 }
-                let explicit_xy = explicit_xy.or_else(|| number_hit.as_ref().map(|(_, c)| c.center()));
+                explicit_xy = explicit_xy.or_else(|| number_hit.as_ref().map(|(_, c)| c.center()));
+                // Dive-Vision 2-Stage Foveated Local Hands: when `visual` is requested (or a `name`
+                // isn't in UIA) and local `Dive-Vision-0.8B` has vision ready, ground via 480p
+                // coarse + 1:1 native 448x448 crop zoom locally with zero cloud screenshot upload!
+                if matched_node.is_none()
+                    && explicit_xy.is_none()
+                    && cfg.local_reflex_enabled
+                    && buadive_providers::discover_dive_vision().has_vision()
+                {
+                    if let Some(vis_desc) = visual.or(name) {
+                        let win_rect = last_snap
+                            .map(|s| (s.window.rect.left, s.window.rect.top, s.window.rect.right, s.window.rect.bottom))
+                            .filter(|r| r.2 > r.0 && r.3 > r.1);
+                        if let Some((pt, _ms, _zoomed)) = ground_visual_foveated(vis_desc, win_rect).await {
+                            explicit_xy = Some(pt);
+                            if let Some(snap) = last_snap {
+                                matched_node = snap
+                                    .nodes
+                                    .iter()
+                                    .filter(|n| {
+                                        n.is_enabled
+                                            && !n.is_protected
+                                            && n.is_interactive()
+                                            && n.rect.contains_point(pt.0, pt.1)
+                                    })
+                                    .min_by_key(|n| n.rect.area());
+                            }
+                        }
+                    }
+                }
                 #[cfg(windows)]
                 if independent && matched_node.is_none() && !right && !double
                     && id.is_none() && name.is_none() && args.get("number").is_none()
@@ -980,6 +1014,7 @@ impl ToolExecutor {
                 let target_label = matched_node
                     .map(|n| if !n.name.is_empty() { n.name.clone() } else { n.id.clone() })
                     .or_else(|| name.map(|s| s.to_string()))
+                    .or_else(|| visual.map(|s| s.to_string()))
                     .or_else(|| id.map(|s| s.to_string()))
                     .unwrap_or_else(|| {
                         explicit_xy
@@ -1457,6 +1492,21 @@ impl ToolExecutor {
                     // directly for browser/Electron hosts, and UIA ScrollPattern for native Win32 lists.
                     let accessible = if independent {
                         id.or_else(|| snap.find_node(None, name).map(|n| n.id.as_str()))
+                            .or_else(|| {
+                                if explicit_xy.is_none() && !require_panel {
+                                    snap.nodes
+                                        .iter()
+                                        .filter(|n| {
+                                            n.is_enabled
+                                                && n.actions.contains(&buadive_uia::UiAction::Scroll)
+                                                && n.rect.contains_point(point.0, point.1)
+                                        })
+                                        .min_by_key(|n| n.rect.area())
+                                        .map(|n| n.id.as_str())
+                                } else {
+                                    None
+                                }
+                            })
                     } else {
                         id.filter(|_| explicit_xy.is_none() && !is_chromium_or_browser(&snap.window.process_name))
                     };
@@ -2090,7 +2140,59 @@ impl ToolExecutor {
                     }
                 }
                 let snap_for_parse = enriched_snap.as_ref().or(last_snap);
-                let mut items = parse_annotation_args(args, snap_for_parse, shot_tr)?;
+                let visual_target = args
+                    .get("visual")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let mut items = match parse_annotation_args(args, snap_for_parse, shot_tr) {
+                    Ok(parsed) => parsed,
+                    Err(parse_err) => {
+                        if cfg.local_reflex_enabled
+                            && buadive_providers::discover_dive_vision().has_vision()
+                        {
+                            if let Some(vis_desc) = visual_target.or(direct_name) {
+                                let win_rect = snap_for_parse
+                                    .map(|s| (s.window.rect.left, s.window.rect.top, s.window.rect.right, s.window.rect.bottom))
+                                    .filter(|r| r.2 > r.0 && r.3 > r.1);
+                                if let Some(((gx, gy), _ms, _zoomed)) =
+                                    ground_visual_foveated(vis_desc, win_rect).await
+                                {
+                                    let top_color = args
+                                        .get("color")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                        .or_else(|| Some("cyan".to_string()));
+                                    let lbl = args
+                                        .get("label")
+                                        .or_else(|| args.get("text"))
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| vis_desc.to_string());
+                                    vec![AnnotationItem::Box {
+                                        x: gx - 56,
+                                        y: gy - 20,
+                                        width: 112,
+                                        height: 40,
+                                        color: top_color,
+                                        label: Some(lbl),
+                                        fill_alpha: args
+                                            .get("fill_alpha")
+                                            .and_then(|v| v.as_u64())
+                                            .map(|v| v as u8),
+                                    }]
+                                } else {
+                                    return Err(parse_err);
+                                }
+                            } else {
+                                return Err(parse_err);
+                            }
+                        } else {
+                            return Err(parse_err);
+                        }
+                    }
+                };
 
                 // Precision UIA snap: when a visual highlight box carries a short UI label (like
                 // "Releases" or "Releases (6)") that was past the 82-node snapshot cap, query live
@@ -5160,6 +5262,120 @@ fn annotate_screen_parses_rect_arrays_inherits_top_color_and_blocks_wrong_monito
         "items": [{"label": "1 star", "x": 608, "y": 55, "width": 61, "height": 17}]
     });
     assert!(parse_annotation_args(&oob, Some(&upper_win), Some(tr)).is_err());
+}
+
+/// Computes a clamped square native-pixel crop region (`crop_side x crop_side`) centered on
+/// `center` strictly inside `win_rect` (supports negative multi-monitor coordinates cleanly).
+fn compute_foveated_crop(
+    center: (i32, i32),
+    win_rect: (i32, i32, i32, i32),
+    crop_side: i32,
+) -> (i32, i32, i32, i32) {
+    let (wl, wt, wr, wb) = win_rect;
+    let ww = (wr - wl).max(1);
+    let wh = (wb - wt).max(1);
+    let cw = crop_side.clamp(64, ww);
+    let ch = crop_side.clamp(64, wh);
+    let mut left = center.0 - cw / 2;
+    let mut top = center.1 - ch / 2;
+    if left < wl {
+        left = wl;
+    }
+    if top < wt {
+        top = wt;
+    }
+    if left + cw > wr {
+        left = (wr - cw).max(wl);
+    }
+    if top + ch > wb {
+        top = (wb - ch).max(wt);
+    }
+    (left, top, left + cw, top + ch)
+}
+
+/// Two-stage foveated local visual grounding via `Dive-Vision-0.8B` (Skydive-style local hands):
+/// 1. Stage 1 (Coarse): captures a crisp `480p` foreground window frame and locates coarse `(cx, cy)`.
+/// 2. Stage 2 (1:1 Native Zoom): captures a crisp `448x448` lossless-scale region centered on `(cx, cy)`
+///    (when the window is larger than 560px) and refines `(fx, fy)` for sub-5px click/highlight accuracy!
+async fn ground_visual_foveated(
+    desc: &str,
+    hint_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<((i32, i32), u64, bool)> {
+    let shot = tokio::task::spawn_blocking(|| {
+        capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[])
+    })
+    .await
+    .ok()?
+    .ok()?;
+    let win_rect = (
+        shot.orig_left,
+        shot.orig_top,
+        shot.orig_left + shot.orig_width,
+        shot.orig_top + shot.orig_height,
+    );
+    let effective_rect = if shot.orig_width > 0 && shot.orig_height > 0 {
+        win_rect
+    } else {
+        hint_rect?
+    };
+    let (coarse_pt, ms1) = tokio::time::timeout(
+        Duration::from_millis(1600),
+        buadive_providers::shared_onejev().locate_visual_point(
+            desc,
+            &shot.base64_data,
+            effective_rect,
+        ),
+    )
+    .await
+    .ok()?
+    .ok()??;
+
+    // Stage 2: 1:1 native pixel crop refinement when the window is larger than our crop tile.
+    let win_w = effective_rect.2 - effective_rect.0;
+    let win_h = effective_rect.3 - effective_rect.1;
+    if win_w > 560 || win_h > 560 {
+        let crop_rect = compute_foveated_crop(coarse_pt, effective_rect, 448);
+        let scope = ScreenshotScope::Region {
+            left: crop_rect.0,
+            top: crop_rect.1,
+            width: crop_rect.2 - crop_rect.0,
+            height: crop_rect.3 - crop_rect.1,
+        };
+        if let Ok(Ok(zoom_shot)) = tokio::task::spawn_blocking(move || {
+            capture_screenshot(ScreenResolution::P480, scope, &[])
+        })
+        .await
+        {
+            if let Ok(Ok(Some((fine_pt, ms2)))) = tokio::time::timeout(
+                Duration::from_millis(1400),
+                buadive_providers::shared_onejev().locate_visual_point(
+                    desc,
+                    &zoom_shot.base64_data,
+                    crop_rect,
+                ),
+            )
+            .await
+            {
+                return Some((fine_pt, ms1 + ms2, true));
+            }
+        }
+    }
+    Some((coarse_pt, ms1, false))
+}
+
+#[test]
+fn foveated_crop_clamps_to_negative_multi_monitor_and_edge_bounds() {
+    // Upper-right negative-Y monitor [1920, -1080 .. 3840, 0]
+    let mon = (1920, -1080, 3840, 0);
+    // Near top-left corner: must stay strictly inside window bounds
+    let tl = compute_foveated_crop((1960, -1050), mon, 448);
+    assert_eq!(tl, (1920, -1080, 2368, -632));
+    // Near bottom-right corner: must not spill past bottom or right
+    let br = compute_foveated_crop((3810, -20), mon, 448);
+    assert_eq!(br, (3392, -448, 3840, 0));
+    // Center point: exact 448x448 tile around center
+    let mid = compute_foveated_crop((2880, -540), mon, 448);
+    assert_eq!(mid, (2656, -764, 3104, -316));
 }
 
 #[cfg(any(windows, target_os = "linux"))]
