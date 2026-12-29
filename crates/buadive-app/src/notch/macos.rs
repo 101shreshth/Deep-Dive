@@ -41,7 +41,7 @@ static BACKING_SCALE: AtomicU32 = AtomicU32::new(0);
 // Keep the panel placement in sync with the rounded or flat pixels it displays.
 struct NotchFrame {
     pixels: Pixmap,
-    floating: bool,
+    lift: f32,
 }
 
 /// Only the newest frame matters when the main thread falls behind.
@@ -302,9 +302,9 @@ pub(super) fn hide(_: Window) {
     });
 }
 
-pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
+pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, lift: f32) {
     let scale = scale.max(1.0);
-    let frame = NotchFrame { pixels: frame.clone(), floating };
+    let frame = NotchFrame { pixels: frame.clone(), lift };
     if NEXT_FRAME.lock().replace((frame, scale)).is_some() {
         return; // The main thread has yet to draw the frame this one replaces.
     }
@@ -320,16 +320,12 @@ pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
         if BACKING_SCALE.swap(backing.to_bits(), Ordering::Relaxed) != backing.to_bits() {
             wake();
         }
-        let NotchFrame { pixels: frame, floating } = frame;
+        let NotchFrame { pixels: frame, lift } = frame;
         let Some(image) = image_from_pixmap(&frame) else { return };
         let size = NSSize::new(frame.width() as f64 / scale as f64, frame.height() as f64 / scale as f64);
         let bounds = screen.frame();
         let camera = screen.safeAreaInsets().top;
-        let inset = if floating {
-            floating_inset(bounds, screen.visibleFrame(), camera)
-        } else {
-            camera
-        };
+        let inset = notch_inset(bounds, screen.visibleFrame(), camera, lift);
         let rect = below_camera(bounds, inset, size);
         UI.with_borrow(|ui| {
             if let Some((panel, _)) = ui {
@@ -340,6 +336,10 @@ pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
             }
         });
     });
+}
+
+fn notch_inset(screen: NSRect, visible: NSRect, camera: f64, lift: f32) -> f64 {
+    camera + (floating_inset(screen, visible, camera) - camera) * f64::from(lift)
 }
 
 fn floating_inset(screen: NSRect, visible: NSRect, camera: f64) -> f64 {
@@ -418,7 +418,9 @@ mod tests {
     fn floating_clears_menu_and_camera_even_with_a_dock() {
         let screen = NSRect::new(NSPoint::new(0., 100.), NSSize::new(1512., 982.));
         let visible = NSRect::new(NSPoint::new(0., 160.), NSSize::new(1512., 885.));
-        assert_eq!(floating_inset(screen, visible, 32.), 47.);
+        assert_eq!(notch_inset(screen, visible, 32., 0.), 32.);
+        assert_eq!(notch_inset(screen, visible, 32., 0.5), 39.5);
+        assert_eq!(notch_inset(screen, visible, 32., 1.), 47.);
         assert_eq!(floating_inset(screen, visible, 0.), 47.);
         assert_eq!(floating_inset(screen, screen, 32.), 42.);
         assert_eq!(floating_inset(screen, screen, 0.), 10.);

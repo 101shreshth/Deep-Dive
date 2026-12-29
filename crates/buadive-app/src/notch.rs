@@ -114,7 +114,6 @@ struct NotchRows<'a> {
     network_badge: Option<&'a str>,
     cli_startup: Option<&'a str>,
     speaking: bool,
-    floating: bool,
     compact: bool,
     running: bool,
     listening: bool,
@@ -164,9 +163,15 @@ struct NotchMotion {
     open: Spring,
     detail: Spring,
     drawer: Spring,
+    lift: Spring,
 }
 
 impl NotchMotion {
+    fn new(floating: bool) -> Self {
+        let lift = Spring { value: if floating { 1. } else { 0. }, velocity: 0. };
+        Self { lift, ..Self::default() }
+    }
+
     fn advance(&mut self, expanded: bool, compact: bool, extra: f32, dt: f32, reduced: bool) -> bool {
         let open = self.open.advance(if expanded { 1. } else { 0. }, dt, reduced);
         let detail = self.detail.advance(if expanded && !compact { 1. } else { 0. }, dt, reduced);
@@ -188,6 +193,7 @@ impl NotchMotion {
     #[cfg(any(target_os = "macos", test))]
     fn moving(self) -> bool {
         self.open.velocity != 0. || self.detail.velocity != 0. || self.drawer.velocity != 0.
+            || self.lift.velocity != 0.
     }
 }
 
@@ -250,7 +256,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         font_bold: inter(true),
         font_reg: inter(false),
         expanded: false,
-        motion: NotchMotion::default(),
+        motion: NotchMotion::new(shared.config.read().floating_notch),
         expanded_row: None,
         hovered_row: None,
         hovered_stop: false,
@@ -721,7 +727,6 @@ fn tick_notch_animation(hwnd: Window) {
             network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
             cli_startup: cli_startup.as_deref(),
             speaking,
-            floating: st.shared.config.read().floating_notch,
             compact,
             running: live.running,
             listening,
@@ -737,13 +742,15 @@ fn tick_notch_animation(hwnd: Window) {
         let reduced = platform::REDUCE_MOTION.load(Ordering::Relaxed);
         #[cfg(not(target_os = "macos"))]
         let reduced = false;
+        let lift_target = if st.shared.config.read().floating_notch { 1. } else { 0. };
+        let lift_settled = st.motion.lift.advance(lift_target, dt, reduced);
         let settled = st.motion.advance(st.expanded, compact, target_extra, dt, reduced);
 
         for (bar, level) in st.wave.iter_mut().zip(voice.waveform) {
             *bar += (level - *bar) * (1.0 - (-22.0 * dt).exp());
         }
 
-        if settled {
+        if settled && lift_settled {
             let keep_ticking = mic_feedback || live.running
                 || listening
                 || cli_booting
@@ -860,7 +867,6 @@ fn render_and_present(hwnd: Window) {
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
         cli_startup: cli_startup.as_deref(),
         speaking,
-        floating: st.shared.config.read().floating_notch,
         compact,
         running: live.running,
         listening,
@@ -879,7 +885,7 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
-        present(hwnd, &frame, st.scale, rows.floating);
+        present(hwnd, &frame, st.scale, st.motion.lift.value);
     }
 }
 
@@ -1036,7 +1042,7 @@ fn paint_compact_notch(
 
     // Pure borderless obsidian notch — zero glow underneath, zero outline!
     let bottom_r = (13.0 + t * 5.0 + (extra_h / 40.0).min(1.0) * 3.0) * scale;
-    let body = notch_path(w, h, bottom_r, rows.floating)?;
+    let body = notch_path(w, h, bottom_r, motion.lift.value)?;
     let mut paint = Paint::default();
     paint.set_color(Color::BLACK);
     paint.anti_alias = true;
@@ -1426,7 +1432,7 @@ fn paint_notch(
     let mut frame = Pixmap::new(w as u32, h as u32)?;
 
     // Pure borderless obsidian MacBook notch — ZERO white outline!
-    let body = notch_path(w, h, (13.0 + t * 9.0) * scale, rows.floating)?;
+    let body = notch_path(w, h, (13.0 + t * 9.0) * scale, motion.lift.value)?;
     let mut paint = Paint::default();
     paint.set_color(Color::BLACK);
     paint.anti_alias = true;
@@ -1801,7 +1807,6 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         network_badge: None,
         cli_startup: None,
         speaking: false,
-        floating: false,
         compact: true,
         running: false,
         listening: true,
@@ -1973,11 +1978,32 @@ fn wrap_text_lines(
 }
 
 #[test]
+fn floating_transition_reverses_without_resizing_the_notch() {
+    let mut motion = NotchMotion::new(false);
+    motion.advance(true, true, 35., 0., true);
+    let size = (motion.width(), motion.height());
+    assert!(!motion.lift.advance(1., 0.05, false));
+    let halfway = motion.lift.value;
+    assert!(halfway > 0. && halfway < 1. && motion.moving());
+    motion.lift.advance(0., 0.001, false);
+    assert!(motion.lift.value > halfway);
+    for _ in 0..60 {
+        motion.lift.advance(0., 1. / 60., false);
+        assert!((0. ..=1.).contains(&motion.lift.value));
+        assert_eq!(size, (motion.width(), motion.height()));
+    }
+    assert_eq!(motion.lift.value, 0.);
+    assert!(!motion.moving());
+    assert!(motion.lift.advance(1., 0., true));
+    assert_eq!(motion.lift.value, 1.);
+}
+
+#[test]
 fn floating_notch_rounds_the_top_without_changing_the_default() {
     for floating in [false, true] {
         for (w, h, r) in [(166, 26, 13.), (720, 240, 44.)] {
             let mut frame = Pixmap::new(w, h).unwrap();
-            let path = notch_path(w as f32, h as f32, r, floating).unwrap();
+            let path = notch_path(w as f32, h as f32, r, NotchMotion::new(floating).lift.value).unwrap();
             frame.fill_path(&path, &Paint::default(), FillRule::Winding, Transform::identity(), None);
             for x in [0, w - 1] {
                 assert_eq!(frame.pixel(x, 0).unwrap().alpha(), if floating { 0 } else { 255 });
@@ -1988,18 +2014,20 @@ fn floating_notch_rounds_the_top_without_changing_the_default() {
     }
 }
 
-fn notch_path(w: f32, h: f32, bottom_r: f32, floating: bool) -> Option<tiny_skia::Path> {
-    if floating {
-        return rounded_rect(0.0, 0.0, w, h, bottom_r);
-    }
-    let r = bottom_r.min(w * 0.45).min(h * 0.85);
+fn notch_path(w: f32, h: f32, bottom_r: f32, lift: f32) -> Option<tiny_skia::Path> {
+    // Round the top as it detaches, keeping the lower corners clear of the upper ones.
+    let top = bottom_r.min(w * 0.5).min(h * 0.5) * lift;
+    let r = bottom_r.min(w * 0.45).min(h * 0.85).min(h - top);
     let mut pb = PathBuilder::new();
-    pb.move_to(0.0, 0.0);
-    pb.line_to(w, 0.0);
+    pb.move_to(top, 0.);
+    pb.line_to(w - top, 0.);
+    pb.quad_to(w, 0., w, top);
     pb.line_to(w, h - r);
     pb.quad_to(w, h, w - r, h);
     pb.line_to(r, h);
-    pb.quad_to(0.0, h, 0.0, h - r);
+    pb.quad_to(0., h, 0., h - r);
+    pb.line_to(0., top);
+    pb.quad_to(0., 0., top, 0.);
     pb.close();
     pb.finish()
 }
@@ -2059,13 +2087,13 @@ pub fn preview(path: &str) -> Result<()> {
         network_badge: None,
         cli_startup: None,
         speaking: false,
-        floating: AppConfig::load().floating_notch,
         compact: false,
         running: false,
         listening: true,
     };
+    let floating = AppConfig::load().floating_notch;
     let preview_motion = |compact, extra| {
-        let mut motion = NotchMotion::default();
+        let mut motion = NotchMotion::new(floating);
         motion.advance(true, compact, extra, 0., true);
         motion
     };
