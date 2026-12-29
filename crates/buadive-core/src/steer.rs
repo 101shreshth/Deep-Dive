@@ -435,10 +435,20 @@ pub fn pointing_question(request: &str) -> bool {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let words = format!(" {normalized} ");
+    // Dictating a question into another app must not turn the dictation
+    // into a request to inspect whatever the user happens to be pointing at.
+    let mut words = normalized.as_str();
+    while let Some(rest) = ["yo ", "hey dive ", "hey ", "dive ", "ok ", "okay ", "so ",
+        "can you ", "could you ", "please ", "tell me ", "show me ", "actually "]
+        .iter().find_map(|prefix| words.strip_prefix(prefix))
+    {
+        words = rest;
+    }
     [
         "what does this",
         "what is this",
+        "what this is",
+        "what this means",
         "what's this",
         "whats this",
         "what does that",
@@ -452,16 +462,19 @@ pub fn pointing_question(request: &str) -> bool {
         "what am i hovering",
         "what's under my",
         "what is under my",
-        "under my cursor",
-        "under my mouse",
+        "what does the item under my",
+        "explain what i'm pointing",
+        "explain what's under my",
+        "what are these",
+        "what does the control under my",
         "where i'm pointing",
         "where i am pointing",
         "what does it mean here",
-        "tell me about this",
+        "about this",
         "read this",
     ]
     .iter()
-    .any(|phrase| words.contains(&format!(" {phrase} ")))
+    .any(|phrase| words.strip_prefix(phrase).is_some_and(|tail| tail.is_empty() || tail.starts_with(' ')))
 }
 
 type PointReader = dyn Fn(&str) -> Option<(i32, i32, isize)> + Send + Sync;
@@ -756,6 +769,8 @@ fn casual_pointing_and_unrelated_requests() {
         "Hey, what's this?",
         "What am I pointing at?",
         "Explain this warning",
+        "Could you please tell me what this is?",
+        "Hey Dive, what am I hovering over?",
     ] {
         assert!(pointing_question(text), "{text}");
     }
@@ -764,6 +779,8 @@ fn casual_pointing_and_unrelated_requests() {
         "what's the weather",
         "what is thistle",
         "move the cursor",
+        "type what does this mean into Notepad",
+        "search for how to read this file",
     ] {
         assert!(!pointing_question(text), "{text}");
     }
