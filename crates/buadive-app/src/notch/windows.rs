@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    GetCapture, ReleaseCapture, SetCapture, GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
     WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP,
     WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
@@ -373,6 +373,8 @@ unsafe extern "system" fn notch_wnd_proc(
                     let prev_row = st.hovered_row;
                     let prev_stop = st.hovered_stop;
                     let prev_hide = st.hovered_hide;
+                    let inside = inside_notch(st, x, y);
+                    drag_preview(hwnd, st, inside);
                     update_hover(st, x, y);
                     prev_row != st.hovered_row
                         || prev_stop != st.hovered_stop
@@ -408,7 +410,24 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            handle_notch_click(hwnd, x, y);
+            unsafe { let _ = SetCapture(hwnd); }
+            notch_button(hwnd, ButtonPhase::Down, x, y);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            notch_button(hwnd, ButtonPhase::Up, x, y);
+            unsafe {
+                if GetCapture() == hwnd { let _ = ReleaseCapture(); }
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            notch_button(hwnd, ButtonPhase::Cancel, 0, 0);
+            unsafe {
+                if GetCapture() == hwnd { let _ = ReleaseCapture(); }
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
