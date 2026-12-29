@@ -46,6 +46,18 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     ),
             )
             .child(toggle_row(
+                "Show notch at bottom",
+                "Keep browser tabs clear. The panel floats above the bottom edge and expands upward.",
+                s.cfg_snapshot.bottom_notch,
+                "sw-bottom-notch",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.bottom_notch = !s.cfg_snapshot.bottom_notch;
+                    s.commit_config(true);
+                    crate::notch::wake();
+                },
+                k,
+            ))
+            .children((!s.cfg_snapshot.bottom_notch).then(|| toggle_row(
                 "Floating notch",
                 "Show a rounded panel with a gap at the top of the screen.",
                 s.cfg_snapshot.floating_notch,
@@ -56,10 +68,10 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     crate::notch::wake();
                 },
                 k,
-            ))
+            )))
             .child(toggle_row(
                 "Hide notch",
-                &format!("Keep the top notch off screen. Shortcuts, the {TRAY} icon and Esc to stop still work."),
+                &format!("Keep the notch off screen. Shortcuts, the {TRAY} icon and Esc to stop still work."),
                 s.cfg_snapshot.hide_notch,
                 "sw-hide-notch",
                 |s: &mut CompanionState| {
