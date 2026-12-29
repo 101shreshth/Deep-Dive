@@ -121,7 +121,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "sw-3word", |s| s.live_word_steer = !s.live_word_steer, k))
             .child(toggle_row(
                 "Show agent cursor",
-                "Show the current action beside the agent pointer.",
+                "Follow clicks and gestures on screen. The notch shows what BUA is doing.",
                 s.cfg_snapshot.animate_cursor,
                 "sw-cursor",
                 |s: &mut CompanionState| {
