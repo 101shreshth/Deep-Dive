@@ -370,6 +370,15 @@ fn toggle_notch_mode(hwnd: Window) {
     render_and_present(hwnd);
 }
 
+/// Dismiss only this reply. The next reply has a different timestamp.
+pub fn dismiss_output() {
+    if let Some(st) = state_slot().lock().as_mut() {
+        st.dismissed_output_at = live_status(st).output_updated_at;
+        st.hovered_hide = false;
+        st.expanded_row = None;
+    }
+}
+
 fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, output_fresh: bool, cli_booting: bool) -> bool {
     let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
     // Always use the sleek compact pill for passive background CLI cold-starts when idle!

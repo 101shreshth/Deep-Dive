@@ -231,6 +231,8 @@ fn app_control(args: &Value, hub: Option<&SteeringHub>) -> Result<&'static str> 
     Ok(match command {
         AppCommand::StopListening => "Listening stops when the user finishes this sentence.",
         AppCommand::HideNotch => "Hid the notch.",
+        AppCommand::HideOutput => "Dismissed the current reply.",
+        AppCommand::StopSpeaking => "Stopped reading aloud.",
         AppCommand::ShowNotch => "The notch is visible.",
         AppCommand::OpenWindow => "Opened the BUA Dive window.",
     })
