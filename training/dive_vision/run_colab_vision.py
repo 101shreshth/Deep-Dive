@@ -67,10 +67,10 @@ def main() -> None:
         ds_args = (
             [
                 "--max-edge", "768",
-                "--n-dom-synth", "4000", "--n-mind2web", "2000",
-                "--n-waveui", "6000", "--n-showui-desktop", "3500", "--n-showui-web-pages", "1200",
-                "--n-stream", "1800", "--n-gh-highlight", "800", "--n-chess", "600",
-                "--n-onejev-voice", "1600", "--n-onejev-visual", "1400", "--n-eyes-states", "1200",
+                "--n-dom-synth", "3500", "--n-mind2web", "1800",
+                "--n-waveui", "6500", "--n-showui-desktop", "3800", "--n-showui-web-pages", "1500",
+                "--n-stream", "1600", "--n-gh-highlight", "900", "--n-chess", "700",
+                "--n-onejev-voice", "1500", "--n-onejev-visual", "1500", "--n-eyes-states", "1500",
             ]
             if is_t4_class
             else [
@@ -96,7 +96,7 @@ def main() -> None:
             import peft  # noqa: F401
         except Exception:
             run([sys.executable, "-m", "pip", "install", "-q", "peft"])
-        bs, ga, epochs, lr, max_len, extra = "2", "16", "1.5", "1.5e-4", "1024", ["--use-lora", "--lora-r", "32"]
+        bs, ga, epochs, lr, max_len, extra = "4", "8", "1.5", "1.5e-4", "1024", ["--use-lora", "--lora-r", "64", "--max-vision-tokens", "640"]
     print(
         f"[colab-v2] Detected {vram_gb:.1f} GB VRAM -> bs={bs}, ga={ga}, epochs={epochs}, lr={lr}, max_len={max_len}, extra={extra}",
         flush=True,

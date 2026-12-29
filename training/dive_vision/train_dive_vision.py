@@ -599,6 +599,7 @@ def main() -> None:
     if use_lora:
         from peft import LoraConfig, get_peft_model
         target_mods = [
+            "qkv", "proj",
             "down_proj", "gate_proj", "in_proj_a", "in_proj_b", "in_proj_qkv",
             "in_proj_z", "k_proj", "o_proj", "out_proj", "q_proj", "up_proj", "v_proj",
             "linear_fc1", "linear_fc2",
@@ -668,7 +669,7 @@ def main() -> None:
         torch.cuda.empty_cache()
         grad_ckpt_enabled = True
 
-    if grad_ckpt_enabled and not use_lora:
+    if grad_ckpt_enabled:
         print("[train_v2] Enabling gradient checkpointing for rock-solid VRAM headroom...", flush=True)
         model.gradient_checkpointing_enable()
         if hasattr(model, "enable_input_require_grads"):
@@ -767,7 +768,7 @@ def main() -> None:
         print("[train_v2] Merging LoRA weights into base Qwen3.5-0.8B checkpoint...", flush=True)
         model = model.merge_and_unload()
     model.config.use_cache = True
-    if grad_ckpt_enabled and not use_lora:
+    if grad_ckpt_enabled:
         model.gradient_checkpointing_disable()
     save_dtype = torch.bfloat16 if use_bf16 else torch.float16
     model = model.to(dtype=save_dtype)
