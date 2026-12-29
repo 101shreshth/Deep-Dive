@@ -217,30 +217,31 @@ fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
     Ok(())
 }
 
+const CALLOUT_PADDING: i32 = 12;
+
 // Lay out callouts once in screen coordinates, before allocating the transparent surface.
 struct Callout {
-    x: i32, y: i32, width: i32, text: String, color: (u8, u8, u8),
+    x: i32, y: i32, width: i32, text: String,
 }
 
 fn callout(item: &AnnotationItem, font: Option<&Font>) -> Option<Callout> {
-    let (x, top, bottom, label, color, standalone) = match item {
-        AnnotationItem::Box { x, y, height, label, color, .. } =>
-            (*x, *y, y + height, label.as_ref()?, color, false),
-        AnnotationItem::Circle { cx, cy, rx, ry, label, color } => {
+    let (x, top, bottom, label, standalone) = match item {
+        AnnotationItem::Box { x, y, height, label, .. } =>
+            (*x, *y, y + height, label.as_ref()?, false),
+        AnnotationItem::Circle { cx, cy, rx, ry, label, .. } => {
             let r = ry.unwrap_or(*rx).abs();
-            (cx - rx.abs(), cy - r, cy + r, label.as_ref()?, color, false)
+            (cx - rx.abs(), cy - r, cy + r, label.as_ref()?, false)
         }
-        AnnotationItem::Arrow { from_x, from_y, label, color, .. } =>
-            (*from_x, *from_y, *from_y, label.as_ref()?, color, false),
-        AnnotationItem::Label { x, y, text, color } => (*x, *y, *y, text, color, true),
+        AnnotationItem::Arrow { from_x, from_y, label, .. } =>
+            (*from_x, *from_y, *from_y, label.as_ref()?, false),
+        AnnotationItem::Label { x, y, text, .. } => (*x, *y, *y, text, true),
         AnnotationItem::Line { .. } => return None,
     };
     let text = label.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() { return None; }
     let text = crate::typography::fit(&text, 14., font, 340.);
-    let width = measure_text(&text, 14., font).ceil() as i32 + 39;
-    let mut pos = Callout { x, y: if standalone { top } else { top - 38 }, width, text,
-        color: parse_color(color.as_deref()) };
+    let width = measure_text(&text, 14., font).ceil() as i32 + 2 * CALLOUT_PADDING;
+    let mut pos = Callout { x, y: if standalone { top } else { top - 38 }, width, text };
     let screen = monitor_at(x, top);
     let fits = |x: i32| screen.is_none_or(|(l, _, r, _)| x >= l + 6 && x + width <= r - 6);
     match item {
@@ -529,18 +530,12 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
             pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         }
         let path = rounded_rect(x, y, w, 30., 8.)?;
-        let (r, g, b) = label.color;
         paint.set_color(Color::from_rgba8(16, 16, 19, 255));
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         paint.set_color(Color::from_rgba8(255, 255, 255, 65));
         pixmap.stroke_path(&path, &paint, &Stroke { width: 1., ..Stroke::default() }, Transform::identity(), None);
-        for (radius, alpha) in [(6.0, 42), (3.5, 255)] {
-            let dot = PathBuilder::from_circle(x + 14., y + 15., radius)?;
-            paint.set_color_rgba8(r, g, b, alpha);
-            pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
-        }
         if let Some(f) = font {
-            draw_text_premul(&mut pixmap, f, &label.text, 14., x as i32 + 26, y as i32 + 20, (250,250,251));
+            draw_text_premul(&mut pixmap, f, &label.text, 14., x as i32 + CALLOUT_PADDING, y as i32 + 20, (250,250,251));
         }
     }
     Some((ox, oy, pixmap))
