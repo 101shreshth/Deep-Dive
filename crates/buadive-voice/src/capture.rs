@@ -392,33 +392,58 @@ fn run_with_config(
             vad_ref.reset();
             {
                 let mut st = ui.write();
-                st.listening = listening_flag.load(Ordering::SeqCst);
+                st.listening = false;
                 st.partial_transcript.clear();
                 st.last_error = None;
             }
 
-            let res = run_continuous_listening(
-                stt,
-                &mut steerer,
-                vad_ref,
-                &hub,
-                &ui,
-                &listening_flag,
-                &confirm_intercept,
-                &confirm_transcript,
-                &cmd_rx,
-                &mut selected_device,
-                cfg.wake_on_hey_dive,
-                cfg.raw_microphone,
-                cfg.contextual_correction,
-                corrector,
-                &speaker_verifier,
-                speech_guard,
-                #[cfg(target_os = "linux")]
-                user_activated,
+            // Keep native device handles here. The same decoder loop can also run
+            // against finite 16 kHz recordings without opening a microphone.
+            let res = (|| {
+                let device = select_input_device(selected_device.as_deref())?;
+                let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
                 #[cfg(target_os = "macos")]
-                &mut quiet_mic,
-            );
+                let quiet = {
+                    prepare_quiet_mic(&mut quiet_mic, &dev_name);
+                    quiet_mic.as_mut().map(|mic| mic.listen()).transpose()?
+                };
+                #[cfg(target_os = "macos")]
+                let plain = if quiet.is_none() { Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?) } else { None };
+                #[cfg(not(target_os = "macos"))]
+                let plain = Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?);
+                let pcm_rx = plain.as_ref().map(|(_, rx)| rx);
+                #[cfg(target_os = "macos")]
+                let pcm_rx = quiet.as_ref().map(|mic| mic.audio()).or(pcm_rx);
+                let pcm_rx = pcm_rx.ok_or_else(|| anyhow!("no microphone started"))?;
+                {
+                    let mut state = ui.write();
+                    state.mic_name = dev_name;
+                    state.listening = listening_flag.load(Ordering::SeqCst);
+                    state.monitoring = !state.listening;
+                }
+                run_continuous_listening(
+                    stt,
+                    &mut steerer,
+                    vad_ref,
+                    &hub,
+                    &ui,
+                    &listening_flag,
+                    &confirm_intercept,
+                    &confirm_transcript,
+                    &cmd_rx,
+                    &mut selected_device,
+                    cfg.wake_on_hey_dive,
+                    pcm_rx,
+                    cfg.contextual_correction,
+                    corrector,
+                    &speaker_verifier,
+                    speech_guard,
+                    #[cfg(target_os = "linux")]
+                    user_activated,
+                    #[cfg(target_os = "macos")]
+                    || quiet.as_ref().is_some_and(|mic| !mic.output_unchanged()),
+                )
+            })();
 
             ui.write().monitoring = false;
             stt.reset();
@@ -691,35 +716,14 @@ fn run_continuous_listening(
     cmd_rx: &mpsc::Receiver<VoiceCmd>,
     selected_device: &mut Option<String>,
     wake_enabled: bool,
-    raw_microphone: bool,
+    pcm_rx: &mpsc::Receiver<Vec<f32>>,
     contextual_correction: bool,
     corrector: &ContextSpeechCorrector,
     speaker_verifier: &SpeakerVerifier,
     speech_guard: &SpeechFeedbackGuard,
     #[cfg(target_os = "linux")] user_activated: &mut bool,
-    #[cfg(target_os = "macos")] quiet_mic: &mut Option<crate::echo::QuietMic>,
+    #[cfg(target_os = "macos")] output_changed: impl Fn() -> bool,
 ) -> Result<ListenExit> {
-    let device = select_input_device(selected_device.as_deref())?;
-    let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
-    #[cfg(target_os = "macos")]
-    let quiet = {
-        prepare_quiet_mic(quiet_mic, &dev_name);
-        quiet_mic.as_mut().map(|mic| mic.listen()).transpose()?
-    };
-    #[cfg(target_os = "macos")]
-    let plain = if quiet.is_none() { Some(start_plain_mic(&device, &dev_name, raw_microphone)?) } else { None };
-    #[cfg(not(target_os = "macos"))]
-    let plain = Some(start_plain_mic(&device, &dev_name, raw_microphone)?);
-    let pcm_rx = plain.as_ref().map(|(_, rx)| rx);
-    #[cfg(target_os = "macos")]
-    let pcm_rx = quiet.as_ref().map(|mic| mic.audio()).or(pcm_rx);
-    let pcm_rx = pcm_rx.ok_or_else(|| anyhow!("no microphone started"))?;
-    {
-        let mut state = ui.write();
-        state.mic_name = dev_name;
-        state.monitoring = !state.listening;
-    }
-
     let mut acc: Vec<f32> = Vec::with_capacity(4096);
     // Ephemeral timestamped ring buffer (~1.5s) replays only unconsumed frames across barge-in boundaries
     let mut ring = AudioRingBuffer::new(48);
@@ -783,13 +787,11 @@ fn run_continuous_listening(
         }
 
         #[cfg(target_os = "macos")]
-        if let Some(mic) = &quiet {
-            if !stream_active && output_checked.elapsed() >= Duration::from_secs(1) {
-                output_checked = Instant::now();
-                if !mic.output_unchanged() {
-                    exit_reason = ListenExit::SwitchDevice;
-                    break;
-                }
+        if !stream_active && output_checked.elapsed() >= Duration::from_secs(1) {
+            output_checked = Instant::now();
+            if output_changed() {
+                exit_reason = ListenExit::SwitchDevice;
+                break;
             }
         }
 
