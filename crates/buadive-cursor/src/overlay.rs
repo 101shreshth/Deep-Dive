@@ -1,3 +1,4 @@
+use crate::annotate::Ink;
 use crate::panel::{escape_down, pump_messages, Panel};
 use anyhow::Result;
 use buadive_core::SteeringHub;
@@ -22,6 +23,7 @@ enum CursorCmd {
         ripple: bool,
     },
     Follow(i32, i32),
+    Trace(Ink),
     Hide,
     Shutdown,
 }
@@ -74,6 +76,10 @@ impl CursorAnimator {
     /// Track submitted gesture samples. The renderer coalesces them at frame rate.
     pub fn follow(&self, x: i32, y: i32) {
         let _ = self.tx.send(CursorCmd::Follow(x, y));
+    }
+
+    pub(crate) fn trace(&self, ink: Ink) {
+        let _ = self.tx.send(CursorCmd::Trace(ink));
     }
 
     pub fn hide(&self) {
@@ -147,6 +153,7 @@ impl Motion {
 pub struct PointerMotion {
     motion: Option<Motion>,
     last: Option<(Point, Instant)>,
+    ink: Option<Ink>,
 }
 
 impl PointerMotion {
@@ -155,7 +162,8 @@ impl PointerMotion {
     }
 
     fn retarget(&mut self, now: Instant, to: Point, ms: u64, ripple: bool, tracking: bool) {
-        let current = self.motion.as_ref().map(|m| m.sample(now));
+        let current = self.sample(now);
+        self.ink = None;
         let previous = self
             .last
             .filter(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
@@ -189,13 +197,38 @@ impl PointerMotion {
         });
     }
 
+    pub fn trace(&mut self, ink: Ink) {
+        let (x, y) = ink.sample(0.).1;
+        self.target(ink.start, x, y, ink.approach.as_millis() as u64, false);
+        if let Some(m) = &mut self.motion {
+            m.duration = (ink.approach.as_secs_f32() * 1000.).max(1.);
+        }
+        self.ink = Some(ink);
+    }
+
+    fn sample(&self, now: Instant) -> Option<Sample> {
+        let m = self.motion.as_ref()?;
+        let Some(ink) = self.ink.as_ref().filter(|ink| now >= ink.start + ink.approach) else {
+            return Some(m.sample(now));
+        };
+        let (x, y) = ink.sample(ink.progress(now)).1;
+        let elapsed = now.saturating_duration_since(ink.end()).as_secs_f32();
+        Some(Sample {
+            pos: (x as f32, y as f32),
+            velocity: (0., 0.),
+            pulse: 0.,
+            alpha: ((0.43 - elapsed) / 0.18).clamp(0., 1.),
+        })
+    }
+
     pub fn hide(&mut self) {
         self.motion = None;
+        self.ink = None;
     }
 
     pub fn frame(&mut self, now: Instant) -> Option<(i32, i32, Pixmap, f32)> {
         let m = self.motion.as_ref()?;
-        let sample = m.sample(now);
+        let sample = self.sample(now)?;
         if sample.alpha == 0. && now > m.start {
             self.hide();
             return None;
@@ -245,6 +278,10 @@ fn run_overlay_loop(
                             ripple,
                         } => {
                             pointer.target(Instant::now(), x, y, duration_ms, ripple);
+                            pending = None;
+                        }
+                        CursorCmd::Trace(ink) => {
+                            pointer.trace(ink);
                             pending = None;
                         }
                         CursorCmd::Follow(x, y) => pending = Some((x as f32, y as f32)),
