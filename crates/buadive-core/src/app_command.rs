@@ -1,4 +1,4 @@
-//! Spoken or typed commands that control BUA Dive itself, in English, Indonesian and Romanian.
+//! Spoken or typed commands that control BUA Dive itself, in English, Indonesian, Romanian and French.
 //!
 //! Only an utterance made up entirely of known commands and polite filler matches, so "stop
 //! listening to music" and "hide the notch and open YouTube" still go to the model.
@@ -94,6 +94,21 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(ShowNotch, &["arata", "arata mi", "afiseaza"], &notch_ro, "");
     add(OpenWindow, &["deschide", "arata"],
         &["bua dive", "buadive", "aplicatia bua dive", "fereastra bua dive", "setarile bua dive"], "");
+
+    // French, without accents or apostrophes: "arrête d'écouter" arrives here as "arrete decouter".
+    // "Coupe le micro" often means the one in a call, so that verb needs "ton".
+    let notch_fr: Vec<String> = ["notch", "noch", "encoche"].iter()
+        .flat_map(|n| ["", "le ", "la ", "l", "ton ", "cette "].map(|the| format!("{the}{n}"))).collect();
+    let notch_fr: Vec<&str> = notch_fr.iter().map(String::as_str).collect();
+    add(StopListening, &["arrete", "arreter", "arretes", "arretez"], &["decouter", "de mecouter", "lecoute"], "");
+    add(StopListening, &["necoute", "ne mecoute"], &["plus", "pas"], "");
+    add(StopListening, &["coupe", "couper", "coupes", "desactive", "desactiver", "eteins", "eteindre", "ferme"],
+        &["ton micro", "ton microphone"], "");
+    add(StopListening, &["desactive", "desactiver", "eteins", "eteindre"], &["le micro", "le microphone", "le mode vocal"], "");
+    add(HideNotch, &["cache", "cacher", "masque", "masquer", "enleve", "enlever", "ferme", "fermer"], &notch_fr, "");
+    add(ShowNotch, &["montre", "montrer", "affiche", "afficher", "remets", "remettre"], &notch_fr, "");
+    add(OpenWindow, &["ouvre", "ouvrir", "montre", "affiche", "afficher"],
+        &["bua dive", "buadive", "ta fenetre", "tes parametres", "tes reglages", "la fenetre de bua dive"], "");
     out
 });
 
@@ -106,6 +121,8 @@ const LEADING: &[&str] = &[
     "bisa", "bisakah", "kamu", "bisa kamu", "bisakah kamu", "kamu bisa", "saya mau kamu", "aku mau kamu",
     "minta aplikasinya", "suruh aplikasinya", "minta aplikasi", "suruh aplikasi",
     "te rog", "va rog", "poti sa", "hai", "si", "apoi", "acum",
+    "tu peux", "peux tu", "est ce que tu peux", "sil te plait", "stp", "svp", "et", "puis", "ensuite", "maintenant", "bon", "alors",
+    "faut", "il faut", "essaie de",
 ];
 const TRAILING: &[&str] = &[
     "please", "now", "right now", "for now", "for me", "for a while", "for a bit", "anymore",
@@ -113,6 +130,7 @@ const TRAILING: &[&str] = &[
     "dong", "deh", "ya", "dulu", "sekarang", "lagi", "sebentar", "saja", "aja", "juga", "tolong",
     "makasih", "terima kasih",
     "te rog", "va rog", "acum", "un pic", "putin", "din nou", "mersi", "multumesc",
+    "sil te plait", "sil vous plait", "stp", "svp", "maintenant", "un peu", "pour linstant", "encore", "merci",
 ];
 
 struct Scan {
@@ -132,7 +150,7 @@ fn longest<'a>(text: &str, entries: impl Iterator<Item = &'a str>) -> Option<usi
 }
 
 fn scan(raw: &str) -> Scan {
-    let text = crate::romanian::fold(raw).replace(['\'', '’'], "");
+    let text = crate::french::fold(&crate::romanian::fold(raw)).replace(['\'', '’'], "");
     let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let mut rest = words.join(" ");
     let mut commands = Vec::new();
@@ -219,6 +237,13 @@ mod tests {
             ("Nu mai asculta și ascunde notch-ul", vec![StopListening, HideNotch]),
             ("Arată notch-ul din nou", vec![ShowNotch]),
             ("Deschide BUA Dive", vec![OpenWindow]),
+            ("Arrête d'écouter.", vec![StopListening]),
+            ("Arrête de m’écouter, s'il te plaît", vec![StopListening]),
+            ("N'écoute plus", vec![StopListening]),
+            ("Tu peux couper ton micro ?", vec![StopListening]),
+            ("Cache le notch", vec![HideNotch]),
+            ("Affiche l'encoche", vec![ShowNotch]),
+            ("Ouvre tes paramètres", vec![OpenWindow]),
         ] {
             assert_eq!(parse(text), Some(want), "{text}");
             assert!(may_become(text), "{text}");
@@ -249,6 +274,12 @@ mod tests {
             "Oprește",
             "Ascunde bara de activități",
             "Ascunde notch-ul și deschide YouTube",
+            "Arrête d'écouter la musique",
+            "Coupe le micro",
+            "Écoute",
+            "Cache la barre des tâches",
+            "Cache le notch et ouvre YouTube",
+            "Ouvre les paramètres",
             "Open settings",
             "Hide the notch and open YouTube",
             "Stop listening and",

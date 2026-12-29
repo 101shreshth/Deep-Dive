@@ -7109,17 +7109,19 @@ fn is_placeholder_done(summary: &str) -> bool {
 fn drawing_request(goal: &str) -> bool {
     goal.split(|c: char| !c.is_alphanumeric()).any(|word|
         matches!(word.to_ascii_lowercase().as_str(), "draw" | "sketch" | "illustrate" | "drawing")
-            || has_prefix(word, &["deseneaz", "desenez", "desena", "schiteaz", "schitez", "picteaz", "pictez"]))
+            || has_prefix(word, &["deseneaz", "desenez", "desena", "schiteaz", "schitez", "picteaz", "pictez"])
+            || has_prefix(word, &["dessin", "esquiss", "peins", "peindr"]))
 }
 
 /// "Mai încearcă" (try again) or "vreau o casă 3D", which mean the picture while Paint is in front.
 fn drawing_follow_up(goal: &str) -> bool {
     goal.split(|c: char| !c.is_alphanumeric()).any(|word|
-        has_prefix(word, &["incearc", "vreau", "adaug", "colore", "refa", "corect"]))
+        has_prefix(word, &["incearc", "vreau", "adaug", "colore", "refa", "corect"])
+            || has_prefix(word, &["reessa", "essaie", "essaye", "veux", "voudr", "ajout", "colorie", "corrig"]))
 }
 
 fn has_prefix(word: &str, prefixes: &[&str]) -> bool {
-    let word = buadive_core::romanian::fold(&word.to_lowercase());
+    let word = buadive_core::french::fold(&buadive_core::romanian::fold(&word.to_lowercase()));
     prefixes.iter().any(|p| word.starts_with(p))
 }
 

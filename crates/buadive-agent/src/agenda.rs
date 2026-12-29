@@ -159,7 +159,8 @@ pub(crate) fn strip_mid_sentence_reversal(raw_text: &str) -> Option<String> {
     let raw = clean(raw_text);
     let english = buadive_core::russian::interpret(&raw)
         .or_else(|| buadive_core::arabic::interpret(&raw))
-        .or_else(|| buadive_core::romanian::interpret(&raw));
+        .or_else(|| buadive_core::romanian::interpret(&raw))
+        .or_else(|| buadive_core::french::interpret(&raw));
     let text = english.as_deref().unwrap_or(&raw);
     for marker in [
         " scratch that",
@@ -226,6 +227,7 @@ pub(crate) fn unfinished_request(s: &str) -> bool {
     if buadive_core::russian::is_unfinished(s)
         || buadive_core::arabic::is_unfinished(s)
         || buadive_core::romanian::is_unfinished(s)
+        || buadive_core::french::is_unfinished(s)
     {
         return true;
     }
@@ -252,6 +254,9 @@ pub(crate) enum SpeechRouteKind {
 /// an active task (e.g. drawing a house) or get appended to its goal. Dictation commands like
 /// `"Draft a reply saying thank you"` return `false` because they carry an action verb & payload.
 pub(crate) fn is_standalone_acknowledgment(raw_text: &str) -> bool {
+    if buadive_core::french::is_thanks(raw_text) {
+        return true;
+    }
     let raw = clean(raw_text);
     let english = buadive_core::russian::interpret(&raw);
     let mut text = english.as_deref().unwrap_or(&raw).trim();
@@ -406,6 +411,7 @@ pub(crate) fn is_destructive_goal(goal: &str) -> bool {
     ]
     .iter()
     .any(|kw| low == *kw || low.starts_with(kw) || low.contains(&format!(" {kw}")))
+        || buadive_core::french::is_destructive(goal)
 }
 
 fn norm_words(s: &str) -> Vec<String> {
@@ -830,7 +836,7 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
                 continue;
             }
             let rest = tail.trim_start_matches([' ', ',', '.']);
-            let rest = rest.strip_prefix("and ").or_else(|| rest.strip_prefix("и ")).or_else(|| rest.strip_prefix("și ")).unwrap_or(rest).trim();
+            let rest = rest.strip_prefix("and ").or_else(|| rest.strip_prefix("и ")).or_else(|| rest.strip_prefix("și ")).or_else(|| rest.strip_prefix("et ")).unwrap_or(rest).trim();
             let rest_clean = rest
                 .trim_start_matches("scratches ")
                 .trim_start_matches("scratch ")
@@ -1181,6 +1187,35 @@ mod tests {
         let Some(Change::Replace(ev)) = route(&first, &voice(2, "Lasă asta, deschide Paint")) else { panic!() };
         assert_eq!(ev.text, "deschide Paint");
         assert!(route(&voice(1, "Desenează o"), &voice(2, "casă lângă lac")).is_none());
+    }
+
+    #[test]
+    fn french_follow_ups_reach_the_right_task() {
+        let first = voice(1, "Dessine une maison");
+        for text in ["Et ajoute une cheminée", "Mets-la en rouge", "Oui", "Continue", "Dessine une maison."] {
+            assert!(route(&first, &voice(2, text)).is_none(), "{text}");
+        }
+        for text in ["Ouvre la calculatrice", "Ne ferme pas la fenêtre"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Interrupt(_))), "{text}");
+        }
+        for text in ["Arrête", "Arrête-toi !", "Arrête tout", "Annuler"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Stop)), "{text}");
+        }
+        for text in ["Annule", "Laisse tomber", "C'est pas grave"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Discard)), "{text}");
+        }
+        assert!(matches!(route(&first, &voice(2, "Annule la tâche précédente")), Some(Change::DropPrevious)));
+        for text in ["Merci !", "Merci beaucoup.", "Parfait"] {
+            assert!(is_standalone_acknowledgment(text) && route(&first, &voice(2, text)).is_none(), "{text}");
+        }
+        for text in ["Annule la commande sur Jumia", "N'arrête pas", "Arrête la musique"] {
+            assert!(!matches!(route(&first, &voice(2, text)),
+                Some(Change::Stop | Change::Discard | Change::DropPrevious | Change::DropOriginal)), "{text}");
+        }
+        let Some(Change::Replace(ev)) = route(&first, &voice(2, "Laisse tomber, ouvre Paint")) else { panic!() };
+        assert_eq!(ev.text, "ouvre Paint");
+        assert!(route(&voice(1, "Dessine une"), &voice(2, "maison au bord du lac")).is_none());
+        assert!(is_destructive_goal("Supprime le dossier Vacances") && !is_destructive_goal("Ouvre le dossier Vacances"));
     }
 
     #[test]

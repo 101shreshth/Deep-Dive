@@ -19,6 +19,9 @@ fn command(goal: &str) -> String {
     if let Some(english) = buadive_core::russian::command(goal)
         .or_else(|| buadive_core::arabic::command(goal))
         .or_else(|| buadive_core::romanian::command(goal))
+        .or_else(|| buadive_core::french::command(goal))
+        // Only acts when an installed program has this name.
+        .or_else(|| buadive_core::french::program_name(goal).map(|name| format!("open {name}")))
     {
         return english;
     }
@@ -125,6 +128,8 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "instagram" => Some("https://www.instagram.com/"),
         "amazon" => Some("https://www.amazon.com/"),
         "wikipedia" => Some("https://www.wikipedia.org/"),
+        "facebook" => Some("https://www.facebook.com/"),
+        "tiktok" | "tik tok" => Some("https://www.tiktok.com/"),
         "google drive" | "drive" => Some("https://drive.google.com/"),
         "google calendar" | "calendar" => Some("https://calendar.google.com/"),
         "google maps" | "maps" => Some("https://maps.google.com/"),
@@ -429,6 +434,8 @@ pub fn launch_with_catalog_state(
         "instagram" => Some(("open_url", json!({"url":"https://www.instagram.com/"}))),
         "amazon" => Some(("open_url", json!({"url":"https://www.amazon.com/"}))),
         "wikipedia" => Some(("open_url", json!({"url":"https://www.wikipedia.org/"}))),
+        "facebook" => Some(("open_url", json!({"url":"https://www.facebook.com/"}))),
+        "tiktok" | "tik tok" => Some(("open_url", json!({"url":"https://www.tiktok.com/"}))),
         "google drive" | "drive" => Some(("open_url", json!({"url":"https://drive.google.com/"}))),
         "google calendar" | "calendar" => Some(("open_url", json!({"url":"https://calendar.google.com/"}))),
         "google maps" | "maps" => Some(("open_url", json!({"url":"https://maps.google.com/"}))),
@@ -467,7 +474,8 @@ pub fn launch_with_catalog_state(
         _ => {
             // Direct bare domain like "excalidraw.com", "krea.ai", "rust-lang.org"
             if !name.contains(char::is_whitespace)
-                && [".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv", ".so"]
+                && [".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv", ".so",
+                    ".ci", ".fr", ".be", ".ch", ".ca", ".sn", ".cm", ".ma", ".tn", ".ro", ".id", ".eu"]
                     .iter()
                     .any(|tld| name.ends_with(tld) && name.len() > tld.len() + 1)
             {
@@ -853,7 +861,8 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     // 1. Trailing conjunction (works even on a paused partial like "Open Calculator and")
     for suffix in [
         " and", " then", " а потом", " и потом", " и", " потом", " затем", " وبعدين",
-        " وبعد ذلك", " ثم", " و", " și apoi", " si apoi", " și", " si", " apoi", ",", "،",
+        " وبعد ذلك", " ثم", " و", " și apoi", " si apoi", " și", " si", " apoi", " et puis", " et ensuite",
+        " et", " puis", " ensuite", ",", "،",
     ] {
         if let Some(head) = low.strip_suffix(suffix) {
             let head_raw = &raw[..head.len()];
@@ -871,7 +880,8 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     // 2. Multi-clause sentence: "open google docs and type what's up" / "go back to whatsapp and message saim"
     for sep in [
         " and ", " then ", " а потом ", " и потом ", " и ", " потом ", " затем ", " وبعدين ",
-        " وبعد ذلك ", " ثم ", " و ", " și apoi ", " si apoi ", " și ", " si ", " apoi ", ", ", "، ",
+        " وبعد ذلك ", " ثم ", " و ", " și apoi ", " si apoi ", " și ", " si ", " apoi ", " et puis ",
+        " et ensuite ", " et ", " puis ", " ensuite ", ", ", "، ",
     ] {
         if let Some(pos) = low.find(sep) {
             let head_raw = &raw[..pos];
@@ -1640,6 +1650,45 @@ mod tests {
         // Heard while "Salut, deschide folderul descărcări" is still being said.
         for text in ["Salut, deschide fur.", "Salut, deschide folderul."] {
             let half = buadive_core::SteerEvent::voice_partial(text, text, 3);
+            assert!(early_launch(&half, None).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn french_commands_use_the_same_local_actions() {
+        let event = |text: &str| buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count());
+        for (text, tool, trailing) in [
+            ("Ouvre la calculatrice.", "open_app", false),
+            ("Ouvre mes téléchargements.", "open_path", false),
+            ("Descends.", "scroll", false),
+            ("Descends tout en bas", "hotkey", false),
+            ("Tu peux fermer l'onglet ?", "hotkey", false),
+            ("Monte le son", "hotkey", false),
+            ("Réduis la fenêtre", "window_control", false),
+            ("Retourne sur YouTube", "switch_tab", false),
+            ("Faut ouvrir WhatsApp", "open_url", false),
+            ("Va sur jumia.ci", "open_url", false),
+            ("Cherche Himra sur YouTube", "open_url", false),
+            ("Mets Tiken Jah sur YouTube", "open_url", true),
+            ("Cherche la météo à Bouaké sur Google", "open_url", false),
+            ("Ouvre YouTube et mets la première vidéo.", "open_url", true),
+            ("Ouvre le bloc-notes, puis écris bonjour", "open_app", true),
+        ] {
+            let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!((launch.tool, launch.has_trailing_clause), (tool, trailing), "{text}");
+        }
+        assert_eq!(early_launch(&event("Cherche l'histoire d'Onoda sur YouTube"), None).unwrap().args["url"],
+            "https://www.youtube.com/results?search_query=l%27histoire+d%27Onoda");
+        for text in [
+            "Dessine une maison et un arbre", "Ouvre la vidéo de chats", "N'ouvre pas la calculatrice", "Ne ferme pas l'onglet",
+            // No installed program has this name, so the model decides.
+            "Ouvre Pycharm",
+        ] {
+            assert!(early_launch(&event(text), None).is_none(), "{text}");
+        }
+        // Heard while "Ouvre le dossier Téléchargements" is still being said.
+        for text in ["Ouvre le", "Ouvre le dossier", "Va sur"] {
+            let half = buadive_core::SteerEvent::voice_partial(text, text, 2);
             assert!(early_launch(&half, None).is_none(), "{text}");
         }
     }
