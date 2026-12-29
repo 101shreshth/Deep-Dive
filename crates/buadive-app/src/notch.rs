@@ -1042,6 +1042,11 @@ fn render_and_present(hwnd: Window) {
             || voice.rms_level > 0.014
             || st.wave.iter().any(|&v| v > 0.18));
     let speech = resolve_speech_text(&voice, &live, st.stop_flash_until);
+    let (activity, tools) = if compact {
+        live.compact_tool().unwrap_or((live.activity, ""))
+    } else {
+        (live.activity, live.tool_text.as_str())
+    };
     let rows = NotchRows {
         speech: &speech,
         flash: live.action_flash.as_ref().and_then(|(start, last, label)| {
@@ -1050,11 +1055,11 @@ fn render_and_present(hwnd: Window) {
                 && !st.tracking_mouse && st.expanded_row.is_none()
                 && !st.shared.hub.is_cancelled()).then_some((label.as_str(), strength))
         }),
-        activity: live.activity,
+        activity,
         clock: &live.output_clock,
         seconds: st.animation_origin.elapsed().as_secs_f32() % 60.0,
         thinking: &live.thinking_text,
-        tools: &live.tool_text,
+        tools,
         tool_history: &live.tool_history,
         output: &live.output_text,
         show_compact_output: compact && compact_output_visible,
@@ -1122,21 +1127,23 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, &'a str,
                 });
                 (CompactPhase::StartingCli, lbl, "First start".into())
             }
-            Activity::Thinking => (CompactPhase::Thinking, "Thinking", String::new()),
-            Activity::Verifying => (CompactPhase::Verifying, "Verifying", String::new()),
-            Activity::Acting => {
-                let sub = rows
-                    .flash
-                    .map(|(lbl, _)| lbl.to_string())
-                    .or_else(|| {
-                        let t = rows.tools.trim().trim_end_matches('…');
-                        (!t.is_empty()).then(|| t.to_string())
-                    })
-                    .unwrap_or_default();
-                (CompactPhase::Acting, "Acting", sub)
+            Activity::Thinking => {
+                // Only the public, user-facing plan is published in LiveStatus.
+                let plan = rows.thinking.lines().map(str::trim).find(|s| !s.is_empty())
+                    .filter(|s| !s.starts_with("Planning the next step with ") && !s.starts_with("First-time CLI startup"));
+                (CompactPhase::Thinking, plan.unwrap_or("Planning the next step"), String::new())
             }
-            Activity::Reading => (CompactPhase::Reading, "Reading", String::new()),
-            Activity::Watching => (CompactPhase::Watching, "Watching", String::new()),
+            Activity::Verifying => (CompactPhase::Verifying, "Checking the result", String::new()),
+            Activity::Acting | Activity::Reading | Activity::Watching => {
+                let (phase, fallback) = match rows.activity {
+                    Activity::Reading => (CompactPhase::Reading, "Reading the screen"),
+                    Activity::Watching => (CompactPhase::Watching, "Watching for changes"),
+                    _ => (CompactPhase::Acting, "Working"),
+                };
+                let label = rows.tools.trim().trim_end_matches('…');
+                let label = if label.is_empty() { rows.flash.map_or(fallback, |(text, _)| text) } else { label };
+                (phase, label, String::new())
+            }
             Activity::Idle => (CompactPhase::Thinking, "Working", String::new()),
         };
     }
@@ -1507,7 +1514,10 @@ fn paint_compact_notch(
             }
         }
     } else if let Some(fb) = face_bold {
-        let shown_primary = truncate_head(primary_label, fb, primary_px, max_text_w);
+        // Leave room for a live correction, even when the current plan is long.
+        let transcribing = rows.listening && !rows.partial.is_empty();
+        let limit = if transcribing { max_text_w * 0.45 } else { max_text_w };
+        let shown_primary = truncate_head(primary_label, fb, primary_px, limit);
         draw_text(
             &mut frame,
             fb,
@@ -1520,7 +1530,6 @@ fn paint_compact_notch(
 
         let primary_w = buadive_cursor::typography::measure_text(&shown_primary, primary_px, Some(fb));
         let rem_w = max_text_w - primary_w - 8.0 * scale;
-        let transcribing = rows.listening && !rows.partial.is_empty();
         let inline_sub = if transcribing {
             rows.partial
         } else if phase == CompactPhase::Done && rows.show_compact_output {
@@ -2142,7 +2151,11 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         ..base
     };
     let (p, lbl, sub) = resolve_compact_phase(&acting);
-    assert!(p == CompactPhase::Acting && lbl == "Acting" && sub == "Clicking Search");
+    assert!(p == CompactPhase::Acting && lbl == "Clicking Search" && sub.is_empty());
+    let reading = NotchRows { running: true, activity: Activity::Reading, tools: "Capturing screen", ..base };
+    assert_eq!(resolve_compact_phase(&reading).1, "Capturing screen");
+    let planning = NotchRows { activity: Activity::Thinking, thinking: "Find the controls tab.\nNext.", ..reading };
+    assert_eq!(resolve_compact_phase(&planning).1, "Find the controls tab.");
 }
 
 #[test]
@@ -2480,7 +2493,8 @@ pub fn preview(path: &str) -> Result<()> {
         (
             "compact-thinking",
             NotchRows {
-                partial: "actually, go back to the first tab",
+                listening: false,
+                thinking: "Find the cursor controls",
                 compact: true,
                 activity: Activity::Thinking,
                 running: true,
