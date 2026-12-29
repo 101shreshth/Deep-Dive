@@ -237,7 +237,7 @@ fn callout(item: &AnnotationItem, font: Option<&Font>) -> Option<Callout> {
     let text = label.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.is_empty() { return None; }
     let text = crate::typography::fit(&text, 14., font, 340.);
-    let width = measure_text(&text, 14., font).ceil() as i32 + 24;
+    let width = measure_text(&text, 14., font).ceil() as i32 + 39;
     let mut pos = Callout { x, y: if standalone { top } else { top - 38 }, width, text,
         color: parse_color(color.as_deref()) };
     if let Some((left, screen_top, right, screen_bottom)) = monitor_at(x, top) {
@@ -248,8 +248,30 @@ fn callout(item: &AnnotationItem, font: Option<&Font>) -> Option<Callout> {
     Some(pos)
 }
 
+fn layout_labels(items: &[AnnotationItem], font: Option<&Font>) -> Vec<Callout> {
+    let mut placed: Vec<Callout> = Vec::new();
+    for item in items {
+        let Some(mut label) = callout(item, font) else { continue };
+        // Explicit text and numbered hints keep their exact screen coordinates.
+        if !matches!(item, AnnotationItem::Label { .. }) {
+            let screen = monitor_at(label.x, label.y);
+            for offset in [0, -36, 36, -72, 72] {
+                let y = label.y + offset;
+                if screen.is_some_and(|(_, top, _, bottom)| y < top + 4 || y + 34 > bottom) { continue; }
+                if !placed.iter().any(|p| (p.y - y).abs() < 34 && label.x < p.x + p.width + 4
+                    && p.x < label.x + label.width + 4) {
+                    label.y = y;
+                    break;
+                }
+            }
+        }
+        placed.push(label);
+    }
+    placed
+}
+
 pub fn compute_bounds(items: &[AnnotationItem]) -> Option<(i32, i32, i32, i32)> {
-    let labels = items.iter().filter_map(|item| callout(item, inter(true))).collect::<Vec<_>>();
+    let labels = layout_labels(items, inter(true));
     bounds(items, &labels)
 }
 
@@ -291,7 +313,7 @@ fn bounds(items: &[AnnotationItem], labels: &[Callout]) -> Option<(i32, i32, i32
 }
 
 fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(i32, i32, Pixmap)> {
-    let labels = items.iter().filter_map(|item| callout(item, font)).collect::<Vec<_>>();
+    let labels = layout_labels(items, font);
     let (ox, oy, w, h) = bounds(items, &labels)?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
 
@@ -483,12 +505,17 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
         }
         let path = rounded_rect(x, y, w, 30., 8.)?;
         let (r, g, b) = label.color;
-        paint.set_color(Color::from_rgba8(15 + r / 24, 15 + g / 24, 15 + b / 24, 255));
+        paint.set_color(Color::from_rgba8(16, 16, 19, 255));
         pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
         paint.set_color(Color::from_rgba8(255, 255, 255, 65));
         pixmap.stroke_path(&path, &paint, &Stroke { width: 1., ..Stroke::default() }, Transform::identity(), None);
+        for (radius, alpha) in [(6.0, 42), (3.5, 255)] {
+            let dot = PathBuilder::from_circle(x + 14., y + 15., radius)?;
+            paint.set_color_rgba8(r, g, b, alpha);
+            pixmap.fill_path(&dot, &paint, FillRule::Winding, Transform::identity(), None);
+        }
         if let Some(f) = font {
-            draw_text_premul(&mut pixmap, f, &label.text, 14., x as i32 + 12, y as i32 + 20, (250,250,251));
+            draw_text_premul(&mut pixmap, f, &label.text, 14., x as i32 + 26, y as i32 + 20, (250,250,251));
         }
     }
     Some((ox, oy, pixmap))
