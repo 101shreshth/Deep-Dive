@@ -6792,9 +6792,7 @@ struct Progress {
     goal: String,
     idle: usize,
     recent: std::collections::VecDeque<u64>,
-    #[cfg(target_os = "linux")]
     framing_granted: bool,
-    #[cfg(target_os = "linux")]
     recovery_granted: bool,
     #[cfg(target_os = "linux")]
     input_since_capture: bool,
@@ -6880,7 +6878,6 @@ impl Progress {
         action.args.hash(&mut h);
         let key = h.finish();
         let passive = matches!(action.tool.as_str(), "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet");
-        #[cfg(target_os = "linux")]
         if changed {
             self.framing_granted = false;
             self.recovery_granted = false;
@@ -6897,6 +6894,22 @@ impl Progress {
         if self.recent.len() == 64 { self.recent.pop_front(); }
         self.recent.push_back(key);
     }
+}
+
+#[test]
+fn fresh_visual_evidence_gets_one_turn_to_answer_at_the_idle_limit() {
+    let mut p = Progress::default();
+    for _ in 0..3 { assert!(!p.stalled("identify shapes")); }
+    for crop in [1, 2] {
+        p.observe(&PlannedStep { tool: "snippet".into(), args: serde_json::json!({"crop":crop}) }, false);
+        assert_eq!(p.stalled("identify shapes"), crop == 2);
+    }
+    assert!(!p.stalled("read totals"));
+    let shot = PlannedStep { tool: "screenshot".into(), args: serde_json::json!({}) };
+    p.observe(&shot, false);
+    for _ in 0..2 { assert!(!p.stalled("read totals")); }
+    p.observe(&shot, false);
+    assert!(p.stalled("read totals"));
 }
 
 #[test]
