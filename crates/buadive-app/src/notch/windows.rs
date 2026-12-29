@@ -36,6 +36,25 @@ const HOTKEY_LENS_ID: i32 = 0xBD03;
 const TIMER_ANIM_ID: usize = 1;
 const TIMER_KEEPALIVE_ID: usize = 2;
 const TIMER_POINTER_ID: usize = 3;
+const TIMER_HOLD_ID: usize = 4;
+static HELD_CHORD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn chord_down(chord: u32, down: impl Fn(i32) -> bool) -> bool {
+    let mods = chord & 0xffff;
+    down((chord >> 16) as i32)
+        && (mods & MOD_CONTROL.0 == 0 || down(0x11))
+        && (mods & MOD_SHIFT.0 == 0 || down(0x10))
+        && (mods & MOD_ALT.0 == 0 || down(0x12))
+}
+
+#[test]
+fn releasing_any_required_key_finishes_a_hold() {
+    let chord = (0x20 << 16) | MOD_ALT.0 | MOD_SHIFT.0;
+    for released in [0x20, 0x12, 0x10] {
+        assert!(!chord_down(chord, |vk| vk != released));
+    }
+    assert!(chord_down(chord, |vk| vk != 0x11));
+}
 const TRAY_ICON_ID: u32 = 0xBD02;
 const WM_TRAY_ICON: u32 = WM_APP + 17;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -333,7 +352,26 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_HOTKEY => {
             let id = wparam.0 as i32;
             if id == ACTIVE_KEY.load(Ordering::Acquire) {
-                toggle_mic(hwnd);
+                let hold = state_slot().lock().as_ref()
+                    .is_some_and(|st| st.shared.config.read().hotkeys.hold_to_talk);
+                if hold {
+                    // WM_HOTKEY carries the actual modifiers and VK. Only check
+                    // release while held, including when the notch is hidden.
+                    if HELD_CHORD.load(Ordering::Relaxed) == 0
+                        && unsafe { SetTimer(hwnd, TIMER_HOLD_ID, 16, None) } != 0
+                    {
+                        HELD_CHORD.store(lparam.0 as u32, Ordering::Relaxed);
+                        if let Some(st) = state_slot().lock().as_mut() {
+                            if !st.shared.voice.is_listening() {
+                                st.shared.voice.start_listening();
+                                st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
+                            }
+                            start_animation(hwnd, st);
+                        }
+                    }
+                } else {
+                    toggle_mic(hwnd);
+                }
             } else if id == HOTKEY_LENS_ID {
                 trigger_dive_lens_point(hwnd);
             }
@@ -471,7 +509,18 @@ unsafe extern "system" fn notch_wnd_proc(
             LRESULT(0)
         }
         WM_TIMER => {
-            if wparam.0 == TIMER_ANIM_ID {
+            if wparam.0 == TIMER_HOLD_ID {
+                let chord = HELD_CHORD.load(Ordering::Relaxed);
+                if chord != 0 && !chord_down(chord, |vk| unsafe { GetAsyncKeyState(vk) < 0 }) {
+                    HELD_CHORD.store(0, Ordering::Relaxed);
+                    let _ = unsafe { KillTimer(hwnd, TIMER_HOLD_ID) };
+                    if let Some(st) = state_slot().lock().as_mut() {
+                        st.shared.voice.finish_listening();
+                        st.mic_until = None;
+                        start_animation(hwnd, st);
+                    }
+                }
+            } else if wparam.0 == TIMER_ANIM_ID {
                 tick_notch_animation(hwnd);
             } else if wparam.0 == TIMER_POINTER_ID {
                 check_pointer(hwnd);
