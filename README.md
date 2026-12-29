@@ -183,9 +183,9 @@ See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime
 ## Using BUA Dive
 
 - Press **Alt+Shift+Space** to toggle listening. Change it in **Settings → Controls** and click **Save**. Try `Ctrl+Shift+K`. If Windows rejects the shortcut, the current binding stays active. Right-click the tray icon to open or quit the app.
-- On macOS, if the recorder misses a combination, type `Cmd+Shift+K` or `??K` under **Settings ? Controls ? Microphone shortcut**. Press Enter or choose **Apply shortcut**. If macOS reserves that combination, choose another one.
-- On Windows, enable **Settings ? Controls ? Hold to talk** to mute the mic and finish your utterance when you release the shortcut. The task keeps running.
-- To leave browser tabs clear, turn on **Settings ? Controls ? Show notch at bottom**. Turn it off to restore the previous top style.
+- On macOS, if the recorder misses a combination, type `Cmd+Shift+K` or `⌘⇧K` under **Settings → Controls → Microphone shortcut**. Press Enter or choose **Apply shortcut**. If macOS reserves that combination, choose another one.
+- On Windows, enable **Settings → Controls → Hold to talk** to mute the mic and finish your utterance when you release the shortcut. The task keeps running.
+- To leave browser tabs clear, turn on **Settings → Controls → Show notch at bottom**. Turn it off to restore the previous top style.
 - To keep the notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
 - On a Mac, turn on **Settings → Controls → Answers on screen** to have replies written on a blank part of the screen as they arrive, instead of in the notch. It also works with the notch hidden. Actions you can see, such as opening a site, are not announced. **Esc** hides a reply. It needs Screen Recording access to find a blank area.
 - On a Mac, **Settings → Permissions** shows whether BUA Dive has the access it needs. If access is on in System Settings but missing here, it may belong to an older build. Press **Reset**, reopen BUA Dive and allow access again.

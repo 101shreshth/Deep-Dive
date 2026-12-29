@@ -7156,7 +7156,7 @@ fn has_prefix(word: &str, prefixes: &[&str]) -> bool {
 }
 
 fn missing_desktop_tools(summary: &str) -> bool {
-    let s = summary.to_ascii_lowercase().replace('?', "'");
+    let s = summary.to_ascii_lowercase().replace('’', "'");
     !["permission", "denied", "restricted", "blocked", "disabled", "policy", "unauthorized"]
         .iter().any(|reason| s.contains(reason))
         && ["can't control your computer", "cannot control your computer", "can't access your desktop",
@@ -7168,7 +7168,7 @@ fn missing_desktop_tools(summary: &str) -> bool {
 
 #[test]
 fn distinguish_missing_desktop_tools_from_actual_blockers() {
-    assert!(missing_desktop_tools("I can?t control your computer from this chat."));
+    assert!(missing_desktop_tools("I can’t control your computer from this chat."));
     assert!(missing_desktop_tools("I have no computer-use tools."));
     assert!(!missing_desktop_tools("I cannot see your screen because permission was denied."));
     assert!(!missing_desktop_tools("I cannot access your desktop folder because it is restricted."));
