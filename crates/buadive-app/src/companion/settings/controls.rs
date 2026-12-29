@@ -315,7 +315,11 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                                         .clone()
                                         .unwrap_or_else(|| {
                                             if s.recording_hotkey {
-                                                "Press Ctrl/Alt/Shift + key now (Esc to cancel)".into()
+                                                if cfg!(target_os = "macos") {
+                                                    "Press a combination with Cmd, Ctrl, Option or Shift. Esc cancels.".into()
+                                                } else {
+                                                    "Press Ctrl/Alt/Shift + key now (Esc to cancel)".into()
+                                                }
                                             } else if s.deps.is_some() && !crate::notch::registered() {
                                                 "Current shortcut unavailable — record a new one".into()
                                             } else {
@@ -353,7 +357,28 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                                     .key("btn-record-hotkey"),
                             ),
                     ),
-            ),
+            )
+            .child(if cfg!(target_os = "macos") && !s.recording_hotkey {
+                line()
+                    .child(col().grow(1.).shrink().min_w(0.).child(
+                        TextInput::new(&s.hotkey_edit)
+                            .width(None)
+                            .on_edit(|s: &mut CompanionState| &mut s.hotkey_edit)
+                            .label("Type a shortcut, e.g. Cmd+Shift+K")
+                            .build(k)
+                            .key("manual-mic-shortcut"),
+                    ))
+                    .child(Button::new("Apply shortcut")
+                        .variant(ButtonVariant::Neutral)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut CompanionState| {
+                            let chord = s.hotkey_edit.text.split('+').map(str::trim).collect::<Vec<_>>().join("+");
+                            s.apply_recorded_hotkey(chord);
+                        })
+                        .build(k)
+                        .key("apply-mic-shortcut"))
+            } else { col() }),
     );
+
     col().w_full().gap(16.).child(appearance).child(tasks).child(safety).child(other)
 }
