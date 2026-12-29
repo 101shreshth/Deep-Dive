@@ -383,6 +383,7 @@ name = "buadive-voice"
 version = "5.0.0"
 dependencies = [
  "anyhow",
+ "block2",
  "buadive-core",
  "coreaudio-rs",
  "cpal",

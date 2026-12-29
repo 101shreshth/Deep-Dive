@@ -45,7 +45,8 @@ enum VoiceCmd {
     Shutdown,
 }
 
-/// Enumerates all Windows WASAPI input microphones (deduplicated, with the system default listed first).
+/// Names every microphone (deduplicated, with the system default listed first).
+#[cfg(not(target_os = "macos"))]
 pub fn list_input_devices() -> Vec<String> {
     let host = cpal::default_host();
     let default_name = host
@@ -61,6 +62,27 @@ pub fn list_input_devices() -> Vec<String> {
                 if !name.trim().is_empty() && !names.iter().any(|existing| existing == &name) {
                     names.push(name);
                 }
+            }
+        }
+    }
+    names
+}
+
+/// Names every microphone (deduplicated, with the system default listed first).
+/// Safe on the main thread: cpal opens each microphone to list it, which makes macOS ask for
+/// access and blocks the caller until the user answers. This only reads device properties.
+#[cfg(target_os = "macos")]
+pub fn list_input_devices() -> Vec<String> {
+    use coreaudio::audio_unit::macos_helpers::{get_audio_device_ids, get_default_device_id, get_device_name};
+    let mut names = Vec::new();
+    let devices = get_audio_device_ids().unwrap_or_default();
+    for id in get_default_device_id(true).into_iter().chain(devices) {
+        if !crate::echo::has_input(id) {
+            continue;
+        }
+        if let Ok(name) = get_device_name(id) {
+            if !name.trim().is_empty() && !names.contains(&name) {
+                names.push(name);
             }
         }
     }
@@ -690,6 +712,8 @@ fn run_continuous_listening(
     #[cfg(target_os = "linux")] user_activated: &mut bool,
     #[cfg(target_os = "macos")] quiet_mic: &mut Option<crate::echo::QuietMic>,
 ) -> Result<ListenExit> {
+    #[cfg(target_os = "macos")]
+    crate::echo::ask_for_microphone();
     let device = select_input_device(selected_device.as_deref())?;
     let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
     #[cfg(target_os = "macos")]

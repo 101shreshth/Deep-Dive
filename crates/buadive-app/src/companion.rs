@@ -263,6 +263,8 @@ pub struct CompanionState {
     fresh_session: bool,
     details: bool,
     settings_page: usize,
+    #[cfg(target_os = "macos")]
+    permissions: settings::permissions::Permissions,
     provider_picker: SelectState,
     model_picker: SelectState,
     microphone_picker: SelectState,
@@ -337,6 +339,8 @@ impl CompanionState {
             text_steerer: IncrementalWordSteerer::new(stride),
             details: false,
             settings_page: 0,
+            #[cfg(target_os = "macos")]
+            permissions: settings::permissions::Permissions::check(),
             provider_picker: SelectState::new(),
             model_picker: SelectState::new(),
             microphone_picker: SelectState::new(),
@@ -482,6 +486,8 @@ impl CompanionState {
             text_steerer: IncrementalWordSteerer::new(3),
             details: false,
             settings_page: 0,
+            #[cfg(target_os = "macos")]
+            permissions: settings::permissions::Permissions::preview(true),
             provider_picker: SelectState::new(),
             model_picker: SelectState::new(),
             microphone_picker: SelectState::new(),
@@ -1917,6 +1923,12 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             }
         }
         "updates" => { state.tab = ActiveTab::Models; state.settings_page = 4; }
+        #[cfg(target_os = "macos")]
+        "permissions" | "permissions-missing" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 5;
+            state.permissions = settings::permissions::Permissions::preview(screen == "permissions");
+        }
         "controls" => { state.tab = ActiveTab::Models; state.settings_page = 2; }
         "byok" => {
             state.tab = ActiveTab::Models;
@@ -2280,6 +2292,24 @@ mod tests {
         assert_eq!(rt.state.settings_page, 1);
         rt.click("mobile-timeline");
         assert!(rt.find("composer-frame").is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permissions_page_offers_fixes_only_for_missing_access() {
+        for (allowed, size) in [(true, (1140., 720.)), (false, (1140., 720.)), (false, (390., 700.))] {
+            let mut state = CompanionState::preview_demo();
+            state.tab = ActiveTab::Models;
+            state.permissions = settings::permissions::Permissions::preview(allowed);
+            let mut rt = preview_runtime(state, size, 1.);
+            rt.frame(0.);
+            rt.click("settings-page-5");
+            rt.frame(0.1);
+            assert!(rt.find("permission-ScreenCapture").is_some());
+            assert_eq!(rt.find("permission-reset-ScreenCapture").is_some(), !allowed);
+            assert_eq!(rt.find("permission-open-ScreenCapture").is_some(), !allowed);
+            assert!(rt.find("permission-reset-Accessibility").is_none());
+        }
     }
 
     #[test]
