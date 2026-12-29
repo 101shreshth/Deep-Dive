@@ -133,7 +133,7 @@ pub(super) fn welcome_note(providers: &[ProviderStatus]) -> String {
 }
 
 pub(super) fn speech_model_banner(s: &CompanionState, k: &Kit) -> Option<El> {
-    if (s.tab == ActiveTab::Models && s.settings_page == 1) || (s.speech_installed && s.installing.is_none()) {
+    if s.speech_installed && s.installing.is_none() {
         return None;
     }
     let model = s.speech_model.label();
@@ -197,6 +197,7 @@ pub(super) fn speech_model_banner(s: &CompanionState, k: &Kit) -> Option<El> {
 
     Some(
         row()
+            .key("speech-model-banner")
             .w_full()
             .px(24.0)
             .pt(12.0)

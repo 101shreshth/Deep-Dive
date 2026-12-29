@@ -2291,6 +2291,35 @@ mod tests {
     }
 
     #[test]
+    fn voice_settings_keep_the_speech_banner_until_installation_finishes() {
+        for size in [(1140., 720.), (390., 700.)] {
+            let mut state = CompanionState::preview_demo();
+            state.tab = ActiveTab::Models;
+            state.speech_model = SpeechModel::Moonshine;
+            state.speech_installed = false;
+            let mut rt = preview_runtime(state, size, 1.);
+            rt.frame(0.);
+            assert!(rt.find("banner-install-speech").is_some());
+            rt.click("settings-page-1");
+            rt.frame(0.1);
+            assert_eq!(rt.state.settings_page, 1);
+            assert!(rt.find("banner-install-speech").is_some());
+
+            rt.state.installing = Some(42);
+            rt.invalidate();
+            rt.frame(0.1);
+            assert!(rt.find("speech-model-banner").is_some());
+            assert!(rt.find("banner-install-speech").is_none());
+
+            rt.state.installing = None;
+            rt.state.speech_installed = true;
+            rt.invalidate();
+            rt.frame(0.1);
+            assert!(rt.find("speech-model-banner").is_none());
+        }
+    }
+
+    #[test]
     fn voice_tab_shows_model_names_with_languages_and_retires_moonshine_to_legacy_dropdown() {
         let mut state = CompanionState::preview_demo();
         state.tab = ActiveTab::Models;
