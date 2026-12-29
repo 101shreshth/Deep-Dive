@@ -3865,6 +3865,7 @@ const OPENAI_BYOK_PRESETS: &[(&str, &str)] = &[
     ("Fireworks", "https://api.fireworks.ai/inference/v1"),
     ("OpenRouter", "https://openrouter.ai/api/v1"),
     ("AI/ML API", "https://api.aimlapi.com/v1"),
+    ("MartLLM", "https://api.martllm.com/v1"),
     ("Ollama (Local)", "http://127.0.0.1:11434/v1"),
     ("LM Studio (Local)", "http://127.0.0.1:1234/v1"),
 ];
@@ -4636,6 +4637,37 @@ mod tests {
         assert_eq!(cfg.byok.openai_base_url, "https://api.aimlapi.com/v1");
         assert_eq!(cfg.byok.openai_api_key, "test-key");
         assert_eq!(cfg.model, "openai/gpt-4.1-mini");
+        assert_eq!(cfg.provider, ProviderKind::OpenAiByok);
+    }
+
+    #[test]
+    fn martllm_preset_sets_only_the_openai_byok_endpoint() {
+        let url = OPENAI_BYOK_PRESETS
+            .iter()
+            .find(|(label, _)| *label == "MartLLM")
+            .unwrap()
+            .1;
+        let parsed = reqwest::Url::parse(url).unwrap();
+        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.host_str(), Some("api.martllm.com"));
+        assert_eq!(parsed.path(), "/v1");
+
+        let mut state = CompanionState::preview_demo();
+        state.tab = ActiveTab::Models;
+        state.settings_page = 0;
+        state.cfg_snapshot.provider = ProviderKind::OpenAiByok;
+        state.model_edit = TextEdit::new("google/gemini-3.1-flash-lite");
+        state.openai_key_edit = TextEdit::new("test-key");
+        let mut rt = preview_runtime(state, (1140., 720.), 1.);
+        rt.frame(0.);
+        assert_eq!(rt.state.cfg_snapshot.byok.openai_base_url, "");
+
+        rt.click("byok-preset-MartLLM");
+        rt.frame(0.1);
+        let cfg = &rt.state.cfg_snapshot;
+        assert_eq!(cfg.byok.openai_base_url, "https://api.martllm.com/v1");
+        assert_eq!(cfg.byok.openai_api_key, "test-key");
+        assert_eq!(cfg.model, "google/gemini-3.1-flash-lite");
         assert_eq!(cfg.provider, ProviderKind::OpenAiByok);
     }
 
