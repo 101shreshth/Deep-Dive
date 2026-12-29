@@ -184,6 +184,9 @@ fn default_lens_hotkey() -> String {
 pub struct HotkeyConfig {
     /// Default: "Alt+Shift+Space" (non-conflicting with Handy's Alt+Space & Ctrl+Shift+Space)
     pub toggle_notch: String,
+    /// On Windows, finish the utterance when the shortcut is released.
+    #[serde(default)]
+    pub hold_to_talk: bool,
     /// Emergency stop key (always Escape during active execution)
     pub emergency_stop: String,
     /// Hold-to-select Dive Lens visual selection hotkey (default: "Alt+Shift+L")
@@ -194,6 +197,7 @@ pub struct HotkeyConfig {
 impl Default for HotkeyConfig {
     fn default() -> Self {
         Self {
+            hold_to_talk: false,
             toggle_notch: "Alt+Shift+Space".to_string(),
             emergency_stop: "Escape".to_string(),
             dive_lens: default_lens_hotkey(),
@@ -1216,6 +1220,7 @@ mod tests {
         assert_eq!(cfg.provider, ProviderKind::Antigravity);
         assert_eq!(cfg.model, "gemini-helium");
         assert_eq!(cfg.reasoning_effort, ReasoningEffort::Low);
+        assert!(!cfg.hotkeys.hold_to_talk);
         assert_eq!(cfg.hotkeys.toggle_notch, "Alt+Shift+Space");
         assert_eq!(cfg.hotkeys.dive_lens, "Alt+Shift+L");
         assert_eq!(cfg.voice.steer_word_stride, 3);
