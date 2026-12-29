@@ -40,6 +40,7 @@ enum VoiceCmd {
     Reload(VoiceConfig),
     StartListening,
     StopListening,
+    FinishListening,
     SetDevice(Option<String>),
     Shutdown,
 }
@@ -172,6 +173,12 @@ impl VoiceEngine {
     pub fn start_listening(&self) {
         self.listening_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(VoiceCmd::StartListening);
+    }
+
+    /// Unlike cancellation, key release must pass the tail through normal
+    /// transcription, speaker verification, echo and cancellation checks.
+    pub fn finish_listening(&self) {
+        let _ = self.tx.send(VoiceCmd::FinishListening);
     }
 
     pub fn stop_listening(&self) {
@@ -500,7 +507,7 @@ fn run_with_config(
             Ok(VoiceCmd::SetDevice(dev)) => {
                 selected_device = dev;
             }
-            Ok(VoiceCmd::StopListening) => {
+            Ok(VoiceCmd::StopListening | VoiceCmd::FinishListening) => {
                 #[cfg(target_os = "linux")]
                 { *user_activated = false; }
                 idle_since = Instant::now();
@@ -727,6 +734,7 @@ fn run_continuous_listening(
     let mut output_checked = Instant::now();
 
     while listening_flag.load(Ordering::SeqCst) {
+        let mut finish = false;
         let mut switch_now = false;
         while let Ok(c) = cmd_rx.try_recv() {
             match c {
@@ -734,6 +742,12 @@ fn run_continuous_listening(
                 VoiceCmd::Shutdown => {
                     exit_reason = ListenExit::Shutdown;
                     listening_flag.store(false, Ordering::SeqCst);
+                }
+                VoiceCmd::FinishListening => {
+                    listening_flag.store(false, Ordering::SeqCst);
+                    ui.write().listening = false;
+                    finish = stream_active;
+                    break;
                 }
                 VoiceCmd::StopListening => {
                     exit_reason = ListenExit::Muted;
@@ -750,7 +764,7 @@ fn run_continuous_listening(
                 }
             }
         }
-        if switch_now || !listening_flag.load(Ordering::SeqCst) {
+        if switch_now || (!finish && !listening_flag.load(Ordering::SeqCst)) {
             break;
         }
 
@@ -765,7 +779,10 @@ fn run_continuous_listening(
             }
         }
 
-        let chunk = match pcm_rx.recv_timeout(Duration::from_millis(35)) {
+        // Pad the partial frame without taking any more microphone input.
+        let chunk = if finish {
+            vec![0.0; 512 - acc.len()]
+        } else { match pcm_rx.recv_timeout(Duration::from_millis(35)) {
             Ok(c) => {
                 missed = 0;
                 c
@@ -779,7 +796,7 @@ fn run_continuous_listening(
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        };
+        }};
 
         acc.extend_from_slice(&chunk);
         while acc.len() >= 512 {
@@ -1027,7 +1044,7 @@ fn run_continuous_listening(
             let navigation_done = false;
             let vad_done = ended || quiet_frames >= silence_limit || navigation_done;
             let max_len = speech_frames >= 900;
-            if vad_done || max_len {
+            if finish || vad_done || max_len {
                 let final_text = stt.finalize().unwrap_or_else(|_| last_partial.clone());
                 let chosen_raw = if final_text.trim().is_empty() {
                     last_partial.trim().to_string()
@@ -1133,6 +1150,7 @@ fn run_continuous_listening(
                 quiet_frames = 0;
             }
         }
+        if finish { break; }
     }
 
     Ok(exit_reason)
