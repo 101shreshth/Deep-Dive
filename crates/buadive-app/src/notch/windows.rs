@@ -640,13 +640,24 @@ pub(super) fn escape_down() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 }
 }
 
-pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, lift: f32) {
+pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, lift: f32, bottom: bool) {
     let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - frame.width() as i32) / 2;
     let gap = (FLOATING_GAP * scale * lift).round() as i32;
-    present_layered(hwnd, x, gap, frame, lift);
+    present_layered(hwnd, x, gap, frame, lift, bottom);
 }
 
-fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, lift: f32) {
+fn bottom_y(top: i32, bottom: i32, height: i32, gap: i32) -> i32 {
+    (bottom - height - gap).max(top)
+}
+
+#[test]
+fn bottom_panel_expands_upward_on_offset_displays() {
+    assert_eq!(bottom_y(0, 1040, 32, 10), 998);
+    assert_eq!(bottom_y(-1080, -40, 300, 20), -360);
+    assert_eq!(bottom_y(100, 400, 340, 10), 100);
+}
+
+fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, lift: f32, bottom: bool) {
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
     let (screen_x, screen_y) = DISPLAY.get()
@@ -684,18 +695,22 @@ fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, li
         }
         let old = SelectObject(mem_dc, hbmp);
         let mut dst_pt = POINT { x: screen_x, y: screen_y };
-        // Only floating panels need to clear a top-docked taskbar.
-        if lift > 0. {
+        // Use the chosen display's work area, including taskbars and negative origins.
+        if bottom || lift > 0. {
             use windows::Win32::Graphics::Gdi::{
                 GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             };
-            let monitor = MonitorFromPoint(dst_pt, MONITOR_DEFAULTTONEAREST);
+            let monitor = MonitorFromPoint(POINT { x: screen_x + w / 2, y: screen_y }, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                dst_pt.y += ((info.rcWork.top - info.rcMonitor.top) as f32 * lift).round() as i32;
+                if bottom {
+                    dst_pt.y = bottom_y(info.rcWork.top, info.rcWork.bottom, h, screen_y - info.rcMonitor.top);
+                } else {
+                    dst_pt.y += ((info.rcWork.top - info.rcMonitor.top) as f32 * lift).round() as i32;
+                }
             }
         }
         let size = SIZE { cx: w, cy: h };

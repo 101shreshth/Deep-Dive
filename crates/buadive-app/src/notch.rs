@@ -299,7 +299,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         font_bold: inter(true),
         font_reg: inter(false),
         expanded: false,
-        motion: NotchMotion::new(shared.config.read().floating_notch),
+        motion: NotchMotion::new({ let cfg = shared.config.read(); cfg.floating_notch || cfg.bottom_notch }),
         press_origin: None,
         expanded_row: None,
         hovered_row: None,
@@ -942,7 +942,10 @@ fn tick_notch_animation(hwnd: Window) {
         let reduced = platform::REDUCE_MOTION.load(Ordering::Relaxed);
         #[cfg(not(target_os = "macos"))]
         let reduced = false;
-        let lift_target = if st.shared.config.read().floating_notch { 1. } else { 0. };
+        let lift_target = {
+            let cfg = st.shared.config.read();
+            if cfg.floating_notch || cfg.bottom_notch { 1. } else { 0. }
+        };
         let lift_settled = st.motion.lift.advance(lift_target, dt, reduced);
         let settled = st.motion.advance(st.expanded, compact, target_extra, dt, reduced);
 
@@ -997,9 +1000,9 @@ fn render_and_present(hwnd: Window) {
     let Some(st) = guard.as_mut() else { return };
     // Presenting would show the window again. The animation tick still runs while hidden,
     // because it is also what watches for Esc during a task.
-    let (hidden, floating) = {
+    let (hidden, floating, bottom) = {
         let cfg = st.shared.config.read();
-        (cfg.hide_notch, cfg.floating_notch)
+        (cfg.hide_notch, cfg.floating_notch || cfg.bottom_notch, cfg.bottom_notch)
     };
     if hidden {
         st.press_origin = None;
@@ -1084,7 +1087,7 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
-        present(hwnd, &frame, st.scale, st.motion.lift.value);
+        present(hwnd, &frame, st.scale, st.motion.lift.value, bottom);
     }
 }
 
