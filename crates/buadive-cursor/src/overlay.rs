@@ -411,29 +411,17 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
     let scale = 1. - 0.13 * press.sin();
     let angle = (velocity.0 * 0.035).clamp(-0.16, 0.16);
     let (s, c) = angle.sin_cos();
-    let pose = |dy| Transform::from_row(scale * c, scale * s, -scale * s, scale * c, x, y + dy);
-    for (width, dy, alpha) in [(7., 2., 22), (4., 1., 50), (2.4, 1., 85)] {
-        paint.set_color_rgba8(3, 9, 29, alpha);
-        frame.stroke_path(
-            &path,
-            &paint,
-            &Stroke {
-                width,
-                ..Default::default()
-            },
-            pose(dy),
-            None,
-        );
-    }
-    paint.set_color_rgba8(245, 249, 255, 255);
+    let pose = Transform::from_row(scale * c, scale * s, -scale * s, scale * c, x, y);
+    // The fill covers the inner half of the stroke, leaving a fine edge on light surfaces.
+    paint.set_color_rgba8(0, 0, 0, 144);
     frame.stroke_path(
         &path,
         &paint,
         &Stroke {
-            width: 2.6,
+            width: 1.5,
             ..Default::default()
         },
-        pose(0.),
+        pose,
         None,
     );
     paint.shader = tiny_skia::LinearGradient::new(
@@ -447,7 +435,7 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
         tiny_skia::SpreadMode::Pad,
         Transform::identity(),
     )?;
-    frame.fill_path(&path, &paint, FillRule::Winding, pose(0.), None);
+    frame.fill_path(&path, &paint, FillRule::Winding, pose, None);
     paint.set_color_rgba8(9, 18, 40, 250);
     for x in [-7.1, -3.55] {
         let mut eye = PathBuilder::new();
@@ -458,7 +446,7 @@ fn pointer_frame(pulse: f32, velocity: (f32, f32)) -> Option<Pixmap> {
             line_cap: tiny_skia::LineCap::Round,
             ..Default::default()
         };
-        frame.stroke_path(&eye.finish()?, &paint, &stroke, pose(0.), None);
+        frame.stroke_path(&eye.finish()?, &paint, &stroke, pose, None);
     }
     Some(frame)
 }
