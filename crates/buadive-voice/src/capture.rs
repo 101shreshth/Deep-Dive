@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 pub struct VoiceUiState {
     pub ready: bool,
     pub listening: bool,
+    pub monitoring: bool,
     /// True when the local STT model was automatically unloaded after inactivity to free RAM.
     /// Pressing the mic shortcut reloads it seamlessly on demand.
     pub unloaded_idle: bool,
@@ -418,6 +419,7 @@ fn run_with_config(
                 &mut quiet_mic,
             );
 
+            ui.write().monitoring = false;
             stt.reset();
             idle_since = Instant::now();
             match res {
@@ -711,7 +713,11 @@ fn run_continuous_listening(
     #[cfg(target_os = "macos")]
     let pcm_rx = quiet.as_ref().map(|mic| mic.audio()).or(pcm_rx);
     let pcm_rx = pcm_rx.ok_or_else(|| anyhow!("no microphone started"))?;
-    ui.write().mic_name = dev_name;
+    {
+        let mut state = ui.write();
+        state.mic_name = dev_name;
+        state.monitoring = !state.listening;
+    }
 
     let mut acc: Vec<f32> = Vec::with_capacity(4096);
     // Ephemeral timestamped ring buffer (~1.5s) replays only unconsumed frames across barge-in boundaries
@@ -1078,7 +1084,11 @@ fn run_continuous_listening(
                         if let Some(command) = crate::steerer::hey_dive(&chosen_raw).filter(|_| verified()) {
                             standby = false;
                             listening_flag.store(true, Ordering::SeqCst);
-                            ui.write().listening = true;
+                            {
+                                let mut state = ui.write();
+                                state.monitoring = false;
+                                state.listening = true;
+                            }
                             #[cfg(target_os = "linux")]
                             { *user_activated = true; }
                             hub.send(SteerEvent::prepare_session(""));

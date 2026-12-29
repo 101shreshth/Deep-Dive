@@ -15,6 +15,10 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
         }).build(k, overlays);
     let meter_width = if stack { 60. } else { 136. };
     let listening = s.voice_ui.listening;
+    let mic_status = if listening { "Listening" }
+        else if !s.voice_ui.monitoring { "Muted" }
+        else if s.cfg_snapshot.voice.wake_on_hey_dive { "Wake standby" }
+        else { "Voice controls" };
     let level = if listening { (s.voice_ui.rms_level * 1800.).clamp(0., meter_width) } else { 0. };
     let name = if s.voice_ui.mic_name.is_empty() { "Waiting for microphone…" } else { &s.voice_ui.mic_name };
     let input = section_card("Microphone", col().w_full().gap(14.)
@@ -24,7 +28,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 .on_press(|s: &mut CompanionState| s.refresh_microphones())
                 .build(k).key("btn-refresh-mics")))
         .child(row().w_full().gap(10.).items_center()
-            .child(pill_badge(if listening { "Listening" } else { "Muted" },
+            .child(pill_badge(mic_status,
                 if listening { success_color() } else { text_muted() }))
             .child(text(name.to_owned()).grow(1.).min_w(0.).shrink().truncate()
                 .font(inter_style(13., 440.)).color(text_muted()))
@@ -112,6 +116,23 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 )
             }))
             .child(toggle_row(
+                "Wake with “Hey Dive”",
+                "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before a task. Stop returns to standby.",
+                s.cfg_snapshot.voice.wake_on_hey_dive,
+                "sw-wake",
+                |s: &mut CompanionState| {
+                    let voice = &mut s.cfg_snapshot.voice;
+                    voice.wake_on_hey_dive = !voice.wake_on_hey_dive;
+                    if voice.wake_on_hey_dive { voice.always_listening = false; }
+                    if let Some(deps) = &s.deps {
+                        deps.voice.stop_listening();
+                        deps.voice.reload(voice.clone());
+                    }
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Listen on startup",
                 "The shortcut toggles listening. Stop cancels the task.",
                 s.cfg_snapshot.voice.always_listening,
@@ -119,6 +140,12 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.voice.always_listening = !s.cfg_snapshot.voice.always_listening;
                     if s.cfg_snapshot.voice.always_listening {
+                        if s.cfg_snapshot.voice.wake_on_hey_dive {
+                            s.cfg_snapshot.voice.wake_on_hey_dive = false;
+                            if let Some(deps) = &s.deps {
+                                deps.voice.reload(s.cfg_snapshot.voice.clone());
+                            }
+                        }
                         if let Some(ref deps) = s.deps {
                             deps.voice.start_listening();
                         }
