@@ -116,34 +116,6 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 )
             }))
             .child(toggle_row(
-                "Use my pointer for questions",
-                "Point at a control and ask “What does this mean?” Its position and accessible label help the model answer.",
-                s.cfg_snapshot.pointer_context,
-                "sw-pointer-context",
-                |s: &mut CompanionState| {
-                    s.cfg_snapshot.pointer_context = !s.cfg_snapshot.pointer_context;
-                    s.commit_config(true);
-                },
-                k,
-            ))
-            .child(toggle_row(
-                "Wake with “Hey Dive”",
-                "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before a task. Stop returns to standby.",
-                s.cfg_snapshot.voice.wake_on_hey_dive,
-                "sw-wake",
-                |s: &mut CompanionState| {
-                    let voice = &mut s.cfg_snapshot.voice;
-                    voice.wake_on_hey_dive = !voice.wake_on_hey_dive;
-                    if voice.wake_on_hey_dive { voice.always_listening = false; }
-                    if let Some(deps) = &s.deps {
-                        deps.voice.stop_listening();
-                        deps.voice.reload(voice.clone());
-                    }
-                    s.commit_config(true);
-                },
-                k,
-            ))
-            .child(toggle_row(
                 "Listen on startup",
                 "The shortcut toggles listening. Stop cancels the task.",
                 s.cfg_snapshot.voice.always_listening,
@@ -227,5 +199,68 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
         },
         k,
     ));
-    col().w_full().gap(16.).child(input).child(voice_card)
+    let controls = col().w_full().gap(10.)
+            .child(toggle_row(
+                "Use my pointer for questions",
+                "Point at a control and ask “What does this mean?” Its position and accessible label help the model answer.",
+                s.cfg_snapshot.pointer_context,
+                "sw-pointer-context",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.pointer_context = !s.cfg_snapshot.pointer_context;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                "Wake with “Hey Dive”",
+                "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before a task. Stop returns to standby.",
+                s.cfg_snapshot.voice.wake_on_hey_dive,
+                "sw-wake",
+                |s: &mut CompanionState| {
+                    let voice = &mut s.cfg_snapshot.voice;
+                    voice.wake_on_hey_dive = !voice.wake_on_hey_dive;
+                    if voice.wake_on_hey_dive { voice.always_listening = false; }
+                    if let Some(deps) = &s.deps {
+                        deps.voice.stop_listening();
+                        deps.voice.reload(voice.clone());
+                    }
+                    s.commit_config(true);
+                },
+                k,
+            ));
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let controls = controls.child(spoken_replies(s, k, stack));
+    col().w_full().gap(16.).child(input)
+        .child(section_card("Voice and pointer", controls)).child(voice_card)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn spoken_replies(s: &CompanionState, k: &Kit, stack: bool) -> El {
+    let on = s.cfg_snapshot.voice.feedback_mode != buadive_core::VoiceFeedbackMode::Silent;
+    if matches!(s.speech_pack, SpeechPack::Ready) {
+        return toggle_row(
+            "Read replies aloud",
+            "Piper · Lessac, English. The mic listens for “shush” or “quiet” during playback when speech recognition is ready.",
+            on, "sw-read-replies", move |s| s.read_replies(!on), k,
+        );
+    }
+    let mut line = if stack { col().w_full() } else { row().w_full().items_center().justify_between() };
+    line = line.gap(14.).py(6.).child(col().min_w(0.).shrink().grow(1.).gap(4.)
+        .child(text("Read replies aloud").font(inter_style(14., 510.)).color(text_primary()))
+        .child(text("Piper · Lessac, English · 86 MB. Runs locally. The mic listens for “shush” or “quiet” during playback.")
+            .w_full().wrap().font(inter_style(12.5, 420.).lh(18.)).color(text_dim())));
+    match &s.speech_pack {
+        SpeechPack::Installing(percent) => line.child(field_label(&format!("Installing {percent}%"))),
+        status => {
+            let failed = matches!(status, SpeechPack::Failed(_));
+            let action = Button::new(if failed { "Retry" } else { "Install and enable" })
+                .variant(ButtonVariant::Contrast).control_size(ControlSize::Small)
+                .on_press(|s: &mut CompanionState| s.install_speech_pack()).build(k).key("install-piper");
+            let mut block = col().w_full().child(line.child(action));
+            if let SpeechPack::Failed(message) = status {
+                block = block.child(field_label(&format!("Could not install the voice. {message}")));
+            }
+            block
+        }
+    }
 }

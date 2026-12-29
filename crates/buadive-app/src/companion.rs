@@ -197,6 +197,14 @@ impl AppDeps {
     }
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+enum SpeechPack {
+    Missing,
+    Installing(u8),
+    Ready,
+    Failed(String),
+}
+
 pub struct CompanionState {
     deps: Option<Arc<AppDeps>>,
     app_handle: Option<AppHandle<CompanionState>>,
@@ -252,6 +260,8 @@ pub struct CompanionState {
     connection_note: Option<String>,
     installing: Option<u8>,
     setup_error: Option<String>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    speech_pack: SpeechPack,
     onejev_installing: Option<u8>,
     onejev_error: Option<String>,
     reflex_installing: Option<u8>,
@@ -326,6 +336,10 @@ impl CompanionState {
             connection_note: None,
             installing: None,
             setup_error: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            speech_pack: if crate::install::piper::directory().is_ok_and(|p| crate::install::piper::ready(&p)) {
+                SpeechPack::Ready
+            } else { SpeechPack::Missing },
             onejev_installing: None,
             onejev_error: None,
             reflex_installing: None,
@@ -471,6 +485,8 @@ impl CompanionState {
             connection_note: None,
             installing: None,
             setup_error: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            speech_pack: SpeechPack::Missing,
             onejev_installing: None,
             onejev_error: None,
             reflex_installing: None,
@@ -951,6 +967,39 @@ impl CompanionState {
                         s.ultra_fast_error = Some(format!("{e:#}"));
                     }
                 }
+            });
+        });
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn read_replies(&mut self, enabled: bool) {
+        use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
+        let mode = if enabled { Conversational } else { Silent };
+        self.cfg_snapshot.voice.feedback_mode = mode;
+        if let Some(deps) = &self.deps {
+            deps.voice.speech_guard().set_mode(mode);
+        }
+        self.commit_config(true);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn install_speech_pack(&mut self) {
+        use crate::install::piper;
+        let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
+        if matches!(self.speech_pack, SpeechPack::Installing(_)) { return; }
+        self.speech_pack = SpeechPack::Installing(0);
+        deps.runtime.spawn(async move {
+            let result = async {
+                piper::install(piper::directory()?, |percent| {
+                    handle.update(move |s, _| s.speech_pack = SpeechPack::Installing(percent));
+                }).await
+            }.await;
+            handle.update(move |s, _| match result {
+                Ok(()) => {
+                    s.speech_pack = SpeechPack::Ready;
+                    s.read_replies(true);
+                }
+                Err(e) => s.speech_pack = SpeechPack::Failed(format!("{e:#}")),
             });
         });
     }
