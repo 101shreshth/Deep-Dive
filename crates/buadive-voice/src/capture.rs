@@ -1,3 +1,6 @@
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+mod replay;
+
 use crate::corrector::ContextSpeechCorrector;
 use crate::ffi::TranscribeEngine;
 use crate::resampler::Resampler16k;
