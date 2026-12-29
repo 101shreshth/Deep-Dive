@@ -41,6 +41,8 @@ pub enum Activity {
 pub struct LiveStatus {
     pub activity: Activity,
     pub output_clock: String,
+    /// Short display caption. Keep execution logs and typed payloads out of the compact notch.
+    pub tool_caption: Option<(Activity, Instant, String)>,
     pub action_flash: Option<(Instant, Instant, String)>,
     pub running: bool,
     pub offline_retry: Option<String>,
@@ -69,6 +71,13 @@ pub struct LiveStatus {
 }
 
 impl LiveStatus {
+    pub fn compact_tool(&self) -> Option<(Activity, &str)> {
+        let (activity, at, text) = self.tool_caption.as_ref()?;
+        // Keep a fast tool legible through the beginning of the next planning turn.
+        let brief_hold = self.activity == Activity::Thinking && at.elapsed() < Duration::from_millis(440);
+        (self.running && (self.activity == *activity || brief_hold)).then_some((*activity, text))
+    }
+
     fn publish_reply(&mut self, text: &str) {
         #[cfg(target_os = "linux")]
         if silent_voice_reply(text, false) {
@@ -91,6 +100,9 @@ impl LiveStatus {
             "inspect" | "screenshot" | "snippet" => Activity::Reading,
             _ => Activity::Acting,
         };
+        let label = crate::executor::action_caption(tool, args);
+        let now = Instant::now();
+        self.tool_caption = Some((self.activity, now, label.clone()));
         #[cfg(target_os = "linux")]
         if crate::executor::tool_cue(tool) == crate::executor::ToolCue::Keyboard {
             self.action_flash = None;
@@ -106,8 +118,6 @@ impl LiveStatus {
             self.tool_text.clear();
             return;
         }
-        let label = crate::executor::action_caption(tool, args);
-        let now = Instant::now();
         let start = self.action_flash.as_ref()
             .filter(|(_, last, _)| last.elapsed().as_millis() < 1400)
             .map_or(now, |(start, _, _)| *start);
@@ -356,6 +366,7 @@ impl AgentHarness {
             status.output_text.clear();
             status.draft_text.clear();
             status.output_clock.clear();
+            status.tool_caption = None;
             status.action_flash = None;
             status.output_updated_at = None;
         }
@@ -1025,6 +1036,7 @@ impl AgentHarness {
                     st.goal = input.text.clone();
                     st.activity = Activity::Reading;
                     st.action_flash = None;
+                    st.tool_caption = None;
                     st.thinking_text.clear();
                     st.tool_text.clear();
                     st.status_text = format!("{} · {} paused", input.text, pending.len());
@@ -7249,6 +7261,22 @@ mod tests {
         let mut live = super::LiveStatus { output_quiet: true, ..Default::default() };
         live.publish_reply("42");
         assert!(!live.output_quiet, "a new reply is shown unless marked");
+    }
+
+    #[test]
+    fn compact_caption_is_short_lived_and_does_not_echo_payloads() {
+        let mut live = super::LiveStatus { running: true, ..Default::default() };
+        live.begin_tool("type_text", &serde_json::json!({"text":"private input"}));
+        assert_eq!(live.compact_tool().unwrap().1, "Typing");
+        live.begin_tool("screenshot", &serde_json::Value::Null);
+        live.tool_text = "Captured (124ms)".into();
+        assert_eq!(live.compact_tool().unwrap().1, "Capturing screen");
+        live.activity = super::Activity::Thinking;
+        assert!(live.compact_tool().is_some());
+        live.tool_caption.as_mut().unwrap().1 -= std::time::Duration::from_secs(1);
+        assert!(live.compact_tool().is_none());
+        live.running = false;
+        assert!(live.compact_tool().is_none());
     }
 
     #[test]
