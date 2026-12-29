@@ -238,6 +238,9 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
 fn unfinished(kind: &ProviderKind, logout: bool, exit: Option<i32>) -> String {
     let (name, action) = (kind.short_name(), if logout { "sign-out" } else { "sign-in" });
     match exit {
+        Some(code) if code != 0 && *kind == ProviderKind::OpenCode && !logout => {
+            format!("OpenCode sign-in failed (exit code {code}). Run opencode auth login in an interactive terminal, choose an integration, then refresh models here.")
+        }
         Some(code) if code != 0 => {
             let look = if cfg!(target_os = "macos") { " The Terminal window shows why." } else { "" };
             format!("{name} {action} failed (exit code {code}).{look} Fix that, then try again.")
@@ -287,6 +290,20 @@ fn opencode_console(
         GetExitCodeProcess(info.hProcess, &mut code)?;
         Ok(Some(code as i32))
     }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "opens a new Windows console for a local terminal probe"]
+fn opencode_picker_gets_interactive_handles() {
+    let dir = std::env::temp_dir().join(format!("BUA & auth probe {}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let script = dir.join("probe.cmd");
+    std::fs::write(&script, r#"@powershell.exe -NoProfile -Command "if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {exit 1} else {exit 42}""#).unwrap();
+    let result = opencode_console(script.clone(), vec!["auth", "login"], std::env::vars().collect());
+    std::fs::remove_file(script).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert_eq!(result.unwrap(), Some(42));
 }
 
 /// Runs the vendor's command in its own console and returns its exit code.
@@ -460,6 +477,7 @@ fn outdated_cli_is_never_asked_to_sign_in() {
 
 #[test]
 fn unfinished_sign_in_says_what_failed() {
+    assert!(unfinished(&ProviderKind::OpenCode, false, Some(1)).contains("opencode auth login"));
     let failed = unfinished(&ProviderKind::Antigravity, false, Some(2));
     assert!(failed.starts_with("Antigravity sign-in failed (exit code 2)."), "{failed}");
     assert!(unfinished(&ProviderKind::Codex, true, Some(0)).contains("sign-out did not go through"));
