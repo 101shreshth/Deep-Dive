@@ -121,6 +121,7 @@ struct NotchRows<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NotchHit {
+    Idle,
     None,
     Stop,
     HideOutput,
@@ -164,6 +165,7 @@ struct NotchMotion {
     detail: Spring,
     drawer: Spring,
     lift: Spring,
+    pressed: bool,
 }
 
 impl NotchMotion {
@@ -173,8 +175,17 @@ impl NotchMotion {
     }
 
     fn advance(&mut self, expanded: bool, compact: bool, extra: f32, dt: f32, reduced: bool) -> bool {
-        let open = self.open.advance(if expanded { 1. } else { 0. }, dt, reduced);
-        let detail = self.detail.advance(if expanded && !compact { 1. } else { 0. }, dt, reduced);
+        // A held idle notch grows by about 22 x 3 points, below the content reveal.
+        // Release retargets these same springs so even a quick tap carries its velocity.
+        let (open_target, detail_target) = match (expanded, compact, self.pressed) {
+            (false, _, true) => (0.104, 0.025),
+            (false, _, false) => (0., 0.),
+            (true, true, true) => (1., 0.06),
+            (true, true, false) => (1., 0.),
+            (true, false, _) => (1., 1.),
+        };
+        let open = self.open.advance(open_target, dt, reduced);
+        let detail = self.detail.advance(detail_target, dt, reduced);
         let drawer = self.drawer.advance(extra, dt, reduced);
         open && detail && drawer
     }
@@ -203,6 +214,7 @@ struct NotchWindowState {
     font_reg: Option<&'static Font>,
     expanded: bool,
     motion: NotchMotion,
+    press_origin: Option<NotchHit>,
     expanded_row: Option<usize>,
     hovered_row: Option<usize>,
     hovered_stop: bool,
@@ -257,6 +269,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         font_reg: inter(false),
         expanded: false,
         motion: NotchMotion::new(shared.config.read().floating_notch),
+        press_origin: None,
         expanded_row: None,
         hovered_row: None,
         hovered_stop: false,
@@ -542,67 +555,132 @@ fn update_hover(st: &mut NotchWindowState, client_x: i32, client_y: i32) {
     st.hovered_row = (hit == NotchHit::ToggleMode).then_some(0);
 }
 
-fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
+fn inside_notch(st: &NotchWindowState, x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < (st.motion.width() * st.scale).round() as i32
+        && y < (st.motion.height() * st.scale).round() as i32
+}
+
+fn drag_preview(hwnd: Window, st: &mut NotchWindowState, inside: bool) {
+    if st.press_origin.is_some() && st.motion.pressed != inside {
+        st.motion.pressed = inside;
+        start_animation(hwnd, st);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ButtonPhase { Down, Up, Cancel }
+
+// Stop and Hide act immediately. A release can only activate the original target.
+fn press_action(origin: &mut Option<NotchHit>, phase: ButtonPhase, hit: NotchHit) -> NotchHit {
+    match phase {
+        ButtonPhase::Down => {
+            *origin = matches!(hit, NotchHit::Idle | NotchHit::ToggleMode).then_some(hit);
+            if origin.is_some() { NotchHit::None } else { hit }
+        }
+        ButtonPhase::Up => origin.take().filter(|old| *old == hit).unwrap_or(NotchHit::None),
+        ButtonPhase::Cancel => {
+            *origin = None;
+            NotchHit::None
+        }
+    }
+}
+
+fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
     let mut guard = state_slot().lock();
     let Some(st) = guard.as_mut() else { return };
-    if st.expanded {
-        match hit_test_expanded(st, x, y) {
-            NotchHit::Stop => {
-                let live = live_status(st);
-                let _ = buadive_cursor::emergency_release_all_inputs();
-                st.shared.hub.request_cancel();
-                st.shared.voice.stop_listening();
-                st.shared.harness.lens.clear();
-                st.expanded_row = None;
-                st.hovered_stop = false;
-                st.dismissed_output_at = live.output_updated_at;
-                if live.running {
-                    st.shared.harness.set_status_text("Stopping…");
-                }
-                st.stop_flash_until = Some(Instant::now() + Duration::from_millis(240));
-                start_animation(hwnd, st);
-                drop(guard);
-                render_and_present(hwnd);
-            }
-            NotchHit::HideOutput => {
-                let live = live_status(st);
-                st.dismissed_output_at = live.output_updated_at;
-                st.hovered_hide = false;
-                start_animation(hwnd, st);
-                drop(guard);
-                render_and_present(hwnd);
-            }
-            NotchHit::ToggleMode => {
-                let live = live_status(st);
-                let listening = st.shared.voice.is_listening();
-                let has_out = is_compact_output_visible(
-                    &live.output_text,
-                    live.output_updated_at,
-                    st.dismissed_output_at,
-                );
-                // If only passively showing first-time CLI boot while idle, clicking starts mic
-                if !live.running && !listening && !has_out {
-                    drop(guard);
-                    toggle_mic(hwnd);
-                    return;
-                }
-                // Click toggles cleanly between Compact and Full Original Detailed Notch!
-                {
-                    let mut cfg = st.shared.config.write();
-                    cfg.notch_mode = cfg.notch_mode.toggled();
-                    let _ = cfg.save();
-                }
-                st.expanded_row = None;
-                st.hovered_hide = false;
-                start_animation(hwnd, st);
-                drop(guard);
-                render_and_present(hwnd);
-            }
-            NotchHit::None => {}
-        }
+    let hit = if matches!(phase, ButtonPhase::Cancel) || !inside_notch(st, x, y) {
+        NotchHit::None
+    } else if st.expanded {
+        hit_test_expanded(st, x, y)
     } else {
-        drop(guard);
-        toggle_mic(hwnd);
+        NotchHit::Idle
+    };
+    let action = press_action(&mut st.press_origin, phase, hit);
+    if st.motion.pressed != st.press_origin.is_some() {
+        st.motion.pressed = st.press_origin.is_some();
+        start_animation(hwnd, st);
+    }
+    match action {
+        NotchHit::Idle => {
+            drop(guard);
+            toggle_mic(hwnd);
+        }
+        NotchHit::Stop => {
+            let live = live_status(st);
+            let _ = buadive_cursor::emergency_release_all_inputs();
+            st.shared.hub.request_cancel();
+            st.shared.voice.stop_listening();
+            st.shared.harness.lens.clear();
+            st.expanded_row = None;
+            st.hovered_stop = false;
+            st.dismissed_output_at = live.output_updated_at;
+            if live.running {
+                st.shared.harness.set_status_text("Stopping…");
+            }
+            st.stop_flash_until = Some(Instant::now() + Duration::from_millis(240));
+            start_animation(hwnd, st);
+            drop(guard);
+            render_and_present(hwnd);
+        }
+        NotchHit::HideOutput => {
+            let live = live_status(st);
+            st.dismissed_output_at = live.output_updated_at;
+            st.hovered_hide = false;
+            start_animation(hwnd, st);
+            drop(guard);
+            render_and_present(hwnd);
+        }
+        NotchHit::ToggleMode => {
+            let live = live_status(st);
+            let listening = st.shared.voice.is_listening();
+            let has_out = is_compact_output_visible(
+                &live.output_text,
+                live.output_updated_at,
+                st.dismissed_output_at,
+            );
+            // If only passively showing first-time CLI boot while idle, clicking starts mic
+            if !live.running && !listening && !has_out {
+                drop(guard);
+                toggle_mic(hwnd);
+                return;
+            }
+            // Click toggles cleanly between Compact and Full Original Detailed Notch!
+            {
+                let mut cfg = st.shared.config.write();
+                cfg.notch_mode = cfg.notch_mode.toggled();
+                let _ = cfg.save();
+            }
+            st.expanded_row = None;
+            st.hovered_hide = false;
+            start_animation(hwnd, st);
+            drop(guard);
+            render_and_present(hwnd);
+        }
+        NotchHit::None => {}
+    }
+}
+
+#[test]
+fn release_requires_a_matching_press_and_controls_fire_once() {
+    use ButtonPhase::*;
+    use NotchHit::{Idle, ToggleMode, Stop, HideOutput};
+    let mut origin = None;
+    for target in [Idle, ToggleMode] {
+        assert_eq!(press_action(&mut origin, Down, target), NotchHit::None);
+        assert_eq!(origin, Some(target));
+        assert_eq!(press_action(&mut origin, Up, target), target);
+        assert_eq!(press_action(&mut origin, Up, target), NotchHit::None);
+        for other in [NotchHit::None, Stop, HideOutput] {
+            press_action(&mut origin, Down, target);
+            assert_eq!(press_action(&mut origin, Up, other), NotchHit::None);
+        }
+        press_action(&mut origin, Down, target);
+        press_action(&mut origin, Cancel, target);
+        assert_eq!(press_action(&mut origin, Up, target), NotchHit::None);
+    }
+    for control in [Stop, HideOutput] {
+        assert_eq!(press_action(&mut origin, Down, control), control);
+        assert_eq!(press_action(&mut origin, Up, control), NotchHit::None);
     }
 }
 
@@ -798,6 +876,8 @@ fn render_and_present(hwnd: Window) {
     // Presenting would show the window again. The animation tick still runs while hidden,
     // because it is also what watches for Esc during a task.
     if st.shared.config.read().hide_notch {
+        st.press_origin = None;
+        st.motion.pressed = false;
         st.tracking_mouse = false;
         st.hovered_row = None;
         st.hovered_stop = false;
@@ -1744,6 +1824,39 @@ fn paint_notch(
         }
     }
     Some(frame)
+}
+
+#[test]
+fn notch_press_previews_then_continues_or_cancels() {
+    for compact in [false, true] {
+        let mut motion = NotchMotion::new(false);
+        motion.pressed = true;
+        for _ in 0..4 {
+            motion.advance(false, compact, 0., 1. / 60., false);
+        }
+        let mut quick_tap = motion;
+        quick_tap.pressed = false;
+        quick_tap.advance(true, compact, 0., 1. / 60., false);
+        assert!(quick_tap.width() > motion.width() && quick_tap.height() > motion.height());
+
+        for _ in 0..60 {
+            motion.advance(false, compact, 0., 1. / 60., false);
+        }
+        assert!(!motion.moving());
+        assert_eq!(motion.width().round(), IDLE_W as f32 + 22.);
+        assert_eq!(motion.height().round(), IDLE_H as f32 + 3.);
+        assert_eq!(reveal(motion.open.value, 0.48), 0.);
+
+        motion.pressed = false;
+        let mut canceled = motion;
+        for _ in 0..60 {
+            motion.advance(true, compact, 0., 1. / 60., false);
+            canceled.advance(false, compact, 0., 1. / 60., false);
+        }
+        assert_eq!(motion.width(), if compact { COMPACT_W } else { EXP_W } as f32);
+        assert_eq!(canceled.width(), IDLE_W as f32);
+        assert_eq!(canceled.height(), IDLE_H as f32);
+    }
 }
 
 #[test]

@@ -33,7 +33,9 @@ enum Input {
     ToggleMode,
     Hover(f64, f64),
     Leave,
-    Click(f64, f64),
+    Down(f64, f64),
+    Drag(bool),
+    Up(f64, f64, bool),
 }
 
 static INPUT: OnceLock<Sender<Input>> = OnceLock::new();
@@ -88,7 +90,18 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let (x, y) = self.top_left(event);
-            send(Input::Click(x, y));
+            send(Input::Down(x, y));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            send(Input::Drag(self.inside(event)));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let (x, y) = self.top_left(event);
+            send(Input::Up(x, y, self.inside(event)));
         }
 
         #[unsafe(method(rightMouseUp:))]
@@ -99,6 +112,11 @@ define_class!(
 );
 
 impl NotchView {
+    fn inside(&self, event: &NSEvent) -> bool {
+        let at = self.convertPoint_fromView(event.locationInWindow(), None);
+        contains_pointer(self.bounds(), at)
+    }
+
     fn top_left(&self, event: &NSEvent) -> (f64, f64) {
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
         (at.x, self.bounds().size.height - at.y)
@@ -249,9 +267,18 @@ fn handle(input: Input) {
                 start_animation(Window, st);
             }
         }
-        Input::Click(x, y) => {
+        Input::Down(x, y) => {
             let (x, y) = pixels(x, y);
-            handle_notch_click(Window, x, y);
+            notch_button(Window, ButtonPhase::Down, x, y);
+        }
+        Input::Drag(inside) => {
+            if let Some(st) = state_slot().lock().as_mut() {
+                drag_preview(Window, st, inside);
+            }
+        }
+        Input::Up(x, y, inside) => {
+            let (x, y) = pixels(x, y);
+            notch_button(Window, if inside { ButtonPhase::Up } else { ButtonPhase::Cancel }, x, y);
         }
         Input::Hover(x, y) => {
             let (x, y) = pixels(x, y);
