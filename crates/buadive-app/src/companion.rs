@@ -1060,6 +1060,9 @@ impl CompanionState {
         self.cfg_snapshot.hotkeys.toggle_notch = chord.clone();
         self.hotkey_edit = TextEdit::new(&chord);
         self.commit_config(true);
+        if self.toast.as_deref().is_some_and(|message| message.starts_with("Save error:")) {
+            return;
+        }
         self.toast = Some(format!("Shortcut updated · {}", chord));
     }
 
@@ -1521,7 +1524,12 @@ fn handle_key_capture(s: &mut CompanionState, ev: &KeyEvent, _tx: &mut Tx) -> bo
     };
 
     let Some(key_name) = key_part else {
-        s.hotkey_error = Some("Use Ctrl, Alt, or Shift + Space, letter, digit, or F1–F11".into());
+        s.hotkey_error = Some(if cfg!(target_os = "macos") {
+            s.recording_hotkey = false;
+            "Couldn’t capture this key. Type the shortcut below, for example Cmd+Shift+K."
+        } else {
+            "Use Ctrl, Alt, or Shift + Space, letter, digit, or F1–F11"
+        }.into());
         return true;
     };
 
@@ -1540,7 +1548,11 @@ fn handle_key_capture(s: &mut CompanionState, ev: &KeyEvent, _tx: &mut Tx) -> bo
         parts.push("Shift".to_string());
     }
     if parts.is_empty() {
-        s.hotkey_error = Some("Hold at least one modifier (Ctrl, Alt, or Shift) with the key".into());
+        s.hotkey_error = Some(if cfg!(target_os = "macos") {
+            "Hold Cmd, Ctrl, Option or Shift with the key"
+        } else {
+            "Hold Ctrl, Alt or Shift with the key"
+        }.into());
         return true;
     }
     parts.push(key_name);
