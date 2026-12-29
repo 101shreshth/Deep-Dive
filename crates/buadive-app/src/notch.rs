@@ -2592,3 +2592,7 @@ fn panel_tracks_equal_sized_displays_and_preserves_top_inset() {
     assert_eq!(panel_origin((0, -1080, 1920, 0), 332, 20), (794, -1060));
     assert_eq!(panel_origin((1920, 120, 4480, 1560), 738, 15), (2831, 135));
 }
+
+#[cfg(test)]
+#[path = "notch/walkthrough.rs"]
+mod walkthrough;
