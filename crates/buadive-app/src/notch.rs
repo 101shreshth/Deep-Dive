@@ -590,7 +590,6 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
                 return if cfg!(windows) { NotchHit::TypeBox } else { NotchHit::ToggleMode };
             }
             // Reading or selecting a page must never change the saved notch mode.
-            return NotchHit::None;
         }
         return NotchHit::None;
     }
@@ -1540,7 +1539,7 @@ fn paint_compact_notch(
     };
 
     // Primary bold monochrome label + subtle inline context (or Skydive inline composer when typing!)
-    draw_mic(&mut frame, text_right - 8., cy, scale, alpha, rows.listening);
+    draw_mic(&mut frame, text_right - 8., cy, scale, alpha, rows.listening || rows.monitoring);
     let text_right = text_right - 22.;
     let text_x = if rows.typing_active || !rows.draft.is_empty() { 40.0 } else { 74.0 };
     let max_text_w = (text_right - text_x).max(40.0) * scale;
@@ -1923,7 +1922,7 @@ fn paint_notch(
 
     // Row 1: User spoken transcript / active goal (tail-truncated so newest spoken words stay in view)
     if let Some(f) = regular {
-        draw_mic(&mut frame, 103., g.row_y[0].0 + 14., scale, alpha, rows.listening);
+        draw_mic(&mut frame, 103., g.row_y[0].0 + 14., scale, alpha, rows.listening || rows.monitoring);
         let text_x = 116.0;
         let right = if phase.is_empty() { lw - 46. } else { badge_x - 10. };
         let max_w = (right - text_x - 14.).max(30.) * scale;

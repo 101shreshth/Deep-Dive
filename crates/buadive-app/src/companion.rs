@@ -1787,6 +1787,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     let pulse_voice = pulse_deps.companion_voice();
                     let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone());
                     let voice_changed = voice_state.as_ref() != Some(&next);
+                    if voice_changed { crate::notch::wake(); }
                     voice_state = Some(next);
                     // Voice can change this setting. Without this, the next save here would undo it.
                     let hidden = pulse_deps.config.read().hide_notch;
