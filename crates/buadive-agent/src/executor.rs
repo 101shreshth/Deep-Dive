@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use buadive_core::{AppCommand, AppConfig, MemoryStore, SteeringHub};
 use buadive_cursor::{
     apply_set_of_mark, candidates_to_number_annotations, capture_cv_region, capture_screenshot,
@@ -612,25 +612,64 @@ impl ToolExecutor {
                         "BUA Dive is already running as the overlay agent — never launch or focus BUA Dive's own window; target the user's app or browser instead"
                     ));
                 }
-                let reuse_existing = extra_args.is_none() && is_reuse_window_app(&app_low);
+                let window_keys = app_window_keys(app, &self.apps);
+                let reuse_existing = extra_args.is_none() && is_reuse_window_app(&window_keys);
                 let existing_win = if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
-                        wins.into_iter().find(|w| {
-                            !w.title.is_empty()
-                                && (w.title.to_ascii_lowercase().contains(&app_low)
-                                    || w.process_name.to_ascii_lowercase().contains(&app_low))
-                        })
+                        wins.into_iter()
+                            .filter(|w| {
+                                !buadive_uia::is_self_window(w)
+                                    && window_matches_app(w, &window_keys)
+                            })
+                            .next_back()
                     })
                 } else {
                     None
                 };
                 if let Some(existing) = existing_win {
-                    let _ = manage_window_hwnd(existing.hwnd, WindowAction::Focus);
+                    let was_minimized = existing.is_minimized;
+                    manage_window_hwnd(existing.hwnd, WindowAction::Focus).with_context(|| {
+                        format!(
+                            "Could not restore already-open '{}' ({})",
+                            existing.title, existing.process_name
+                        )
+                    })?;
+                    // A minimized X11 window is restored by the window manager, so
+                    // confirm it actually came to the front instead of guessing.
+                    let deadline = Instant::now() + Duration::from_millis(900);
+                    loop {
+                        let front = self
+                            .uia
+                            .foreground_window_info()
+                            .await
+                            .map(|w| w.hwnd)
+                            .unwrap_or(0);
+                        if front == existing.hwnd {
+                            break;
+                        }
+                        if Instant::now() >= deadline
+                            || cancel_hub.as_ref().is_some_and(|h| h.is_cancelled())
+                        {
+                            return Err(anyhow!(
+                                "Could not focus already-open '{}' ({}) — the desktop did not activate it",
+                                existing.title,
+                                existing.process_name
+                            ));
+                        }
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                    }
                     summary = format!("Focused {}", short_label(&existing.title, 22));
-                    output = format!(
-                        "Focused already-open '{}' ({})",
-                        existing.title, existing.process_name
-                    );
+                    output = if was_minimized {
+                        format!(
+                            "Restored minimized '{}' ({})",
+                            existing.title, existing.process_name
+                        )
+                    } else {
+                        format!(
+                            "Focused already-open '{}' ({})",
+                            existing.title, existing.process_name
+                        )
+                    };
                 } else {
                     summary = format!("Opening {}", short_label(app, 22));
                     output = self.apps.launch_app(app, extra_args)?;
@@ -645,9 +684,8 @@ impl ToolExecutor {
                             tokio::time::sleep(Duration::from_millis(180)).await;
                             if let Ok(wins) = self.uia.list_windows().await {
                                 if let Some(launched) = wins.into_iter().find(|w| {
-                                    !w.title.is_empty()
-                                        && (w.title.to_ascii_lowercase().contains(&app_low)
-                                            || w.process_name.to_ascii_lowercase().contains(&app_low))
+                                    !buadive_uia::is_self_window(w)
+                                        && window_matches_app(w, &window_keys)
                                 }) {
                                     let _ = manage_window_hwnd(launched.hwnd, WindowAction::Focus);
                                     tokio::time::sleep(Duration::from_millis(settle_after_ms)).await;
@@ -3211,13 +3249,76 @@ fn channel_loading(snap: &UiSnapshot) -> bool {
     is_channel(snap) && first_video(snap).is_none()
 }
 
-fn is_reuse_window_app(app_low: &str) -> bool {
-    [
+/// Generic words from desktop-entry display names ("... Web Browser",
+/// "... Text Editor") that must never identify an app's window on their own.
+const GENERIC_APP_WORDS: &[&str] = &[
+    "app", "application", "browser", "client", "desktop", "editor", "file", "for", "image",
+    "launcher", "manager", "media", "music", "player", "studio", "suite", "text", "the", "video",
+    "viewer", "web", "window",
+];
+
+/// Keys identifying the windows of `app_query`: its significant words plus the
+/// desktop entry's executable stem (`Firefox ESR Web Browser` →
+/// `firefox-esr.desktop` → `firefox-esr`, `firefox`).
+fn app_window_keys(app_query: &str, apps: &AppCatalog) -> Vec<String> {
+    let launch_target = apps
+        .search(Some(app_query), 1)
+        .into_iter()
+        .next()
+        .map(|app| app.launch_target);
+    app_window_keys_for(app_query, launch_target.as_deref())
+}
+
+fn app_window_keys_for(app_query: &str, launch_target: Option<&str>) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for word in app_query.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        push_app_window_key(&mut keys, word);
+    }
+    if let Some(id) = launch_target.and_then(|target| target.strip_prefix("desktop:")) {
+        let stem = id.strip_suffix(".desktop").unwrap_or(id);
+        push_app_window_key(&mut keys, stem);
+        if let Some((brand, _)) = stem.split_once('-') {
+            push_app_window_key(&mut keys, brand);
+        }
+    }
+    keys
+}
+
+fn push_app_window_key(keys: &mut Vec<String>, word: &str) {
+    let key = word.trim().to_ascii_lowercase();
+    if key.len() < 3 || GENERIC_APP_WORDS.contains(&key.as_str()) || keys.contains(&key) {
+        return;
+    }
+    keys.push(key);
+}
+
+fn window_matches_app(window: &WindowInfo, keys: &[String]) -> bool {
+    if keys.is_empty() || window.title.trim().is_empty() {
+        return false;
+    }
+    let title = window.title.to_ascii_lowercase();
+    let process = window.process_name.to_ascii_lowercase();
+    keys.iter().any(|key| {
+        if process.contains(key.as_str()) {
+            return true;
+        }
+        if key.len() >= 4 {
+            title.contains(key.as_str())
+        } else {
+            // Short keys such as "obs" or "esr" only match a whole title word.
+            title
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| word == key)
+        }
+    })
+}
+
+fn is_reuse_window_app(keys: &[String]) -> bool {
+    const REUSE: &[&str] = &[
         "blender", "spotify", "discord", "slack", "obsidian", "notion", "figma", "dia", "chrome",
         "edge", "msedge", "firefox", "brave", "arc", "teams", "steam", "obs",
-    ]
-    .iter()
-    .any(|k| app_low == *k)
+    ];
+    keys.iter().any(|key| REUSE.contains(&key.as_str()))
 }
 
 fn is_slow_launch_app(app_low: &str) -> bool {
@@ -5350,4 +5451,64 @@ fn independent_click_respects_hit_bounds_and_protection() {
     nodes[1].rect.right = 40;
     nodes[1].is_protected = true;
     assert!(independent_target(&nodes, 20, 30).is_err());
+}
+
+#[test]
+fn open_app_reuses_running_windows_of_desktop_entry_names() {
+    // XDG display name resolved from /usr/share/applications/firefox-esr.desktop.
+    let keys = app_window_keys_for("Firefox ESR Web Browser", Some("desktop:firefox-esr.desktop"));
+    assert!(keys.contains(&"firefox".to_string()));
+    assert!(keys.contains(&"firefox-esr".to_string()));
+    assert!(!keys.contains(&"browser".to_string()));
+    assert!(!keys.contains(&"web".to_string()));
+    assert!(is_reuse_window_app(&keys));
+
+    let minimized = WindowInfo {
+        hwnd: 0x4400017,
+        title: "Dashboard | Zero-Bot.net — Mozilla Firefox".into(),
+        process_name: "firefox-esr".into(),
+        is_minimized: true,
+        ..Default::default()
+    };
+    assert!(window_matches_app(&minimized, &keys));
+
+    // Generic words must not make unrelated apps look like the requested one.
+    let brave = WindowInfo {
+        hwnd: 0x7e00004,
+        title: "Web Browser — Brave".into(),
+        process_name: "brave".into(),
+        ..Default::default()
+    };
+    assert!(!window_matches_app(&brave, &keys));
+    let untitled = WindowInfo {
+        hwnd: 1,
+        title: String::new(),
+        process_name: "firefox-esr".into(),
+        ..Default::default()
+    };
+    assert!(!window_matches_app(&untitled, &keys));
+}
+
+#[test]
+fn open_app_reuse_keys_cover_short_aliases_and_plain_names() {
+    assert!(is_reuse_window_app(&app_window_keys_for("firefox", None)));
+    assert!(is_reuse_window_app(&app_window_keys_for("obs", None)));
+    assert!(!is_reuse_window_app(&app_window_keys_for("Notepad", None)));
+
+    let obs = WindowInfo {
+        hwnd: 2,
+        title: "OBS 30.2.3 - Profile: Untitled".into(),
+        process_name: "obs64.exe".into(),
+        ..Default::default()
+    };
+    assert!(window_matches_app(&obs, &app_window_keys_for("obs", None)));
+
+    // A three-letter key only matches a whole title word, not a substring.
+    let essay = WindowInfo {
+        hwnd: 3,
+        title: "My essay draft — Writer".into(),
+        process_name: "soffice".into(),
+        ..Default::default()
+    };
+    assert!(!window_matches_app(&essay, &["esr".to_string()]));
 }
