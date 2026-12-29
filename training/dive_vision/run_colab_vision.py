@@ -96,7 +96,7 @@ def main() -> None:
             import peft  # noqa: F401
         except Exception:
             run([sys.executable, "-m", "pip", "install", "-q", "peft"])
-        bs, ga, epochs, lr, max_len, extra = "4", "8", "1.5", "1.5e-4", "1024", ["--use-lora", "--lora-r", "64", "--max-vision-tokens", "640"]
+        bs, ga, epochs, lr, max_len, extra = "2", "16", "1.5", "1.5e-4", "1024", ["--use-lora", "--lora-r", "64", "--max-vision-tokens", "640"]
     print(
         f"[colab-v2] Detected {vram_gb:.1f} GB VRAM -> bs={bs}, ga={ga}, epochs={epochs}, lr={lr}, max_len={max_len}, extra={extra}",
         flush=True,

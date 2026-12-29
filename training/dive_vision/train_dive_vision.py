@@ -647,6 +647,7 @@ def main() -> None:
     model.to("cuda")
 
     # Worst-case VRAM preflight on full-size `args.batch_size` of 480p `vision_ril` rows!
+    import gc
     vis_probe = [r for r in train_rows if r["mode"] == "vision_ril"][: args.batch_size]
     if len(vis_probe) < args.batch_size:
         vis_probe = train_rows[: args.batch_size]
@@ -660,12 +661,16 @@ def main() -> None:
         peak_gb = torch.cuda.max_memory_allocated() / (1024**3)
         model.zero_grad(set_to_none=True)
         del probe_inputs, ploss
+        gc.collect()
         torch.cuda.empty_cache()
         print(f"[train_v2] Preflight OK! worst-case peak={peak_gb:.1f}/{total_vram_gb:.1f} GB", flush=True)
-        if peak_gb > total_vram_gb * 0.78:
+        if peak_gb > total_vram_gb * 0.68:
             grad_ckpt_enabled = True
-    except torch.cuda.OutOfMemoryError:
+    except RuntimeError as e:
+        if "out of memory" not in str(e).lower():
+            raise
         model.zero_grad(set_to_none=True)
+        gc.collect()
         torch.cuda.empty_cache()
         grad_ckpt_enabled = True
 
@@ -674,6 +679,16 @@ def main() -> None:
         model.gradient_checkpointing_enable()
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
+        torch.cuda.reset_peak_memory_stats()
+        probe_inputs = {k: v.to("cuda") for k, v in collator(vis_probe).items()}
+        ploss = compute_masked_loss(model, probe_inputs, autocast_dtype)
+        ploss.backward()
+        peak_gb = torch.cuda.max_memory_allocated() / (1024**3)
+        model.zero_grad(set_to_none=True)
+        del probe_inputs, ploss
+        gc.collect()
+        torch.cuda.empty_cache()
+        print(f"[train_v2] Grad-ckpt preflight OK! peak={peak_gb:.1f}/{total_vram_gb:.1f} GB", flush=True)
 
     # Build length-grouped microbatches across epochs
     full_epochs = int(math.floor(args.epochs))
