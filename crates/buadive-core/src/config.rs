@@ -717,6 +717,9 @@ pub struct AppConfig {
     /// Keep the notch off screen. Shortcuts, the tray icon and Esc keep working.
     #[serde(default)]
     pub hide_notch: bool,
+    /// Resolve pointing questions against the window under the physical cursor.
+    #[serde(default = "default_true")]
+    pub pointer_context: bool,
     /// Write replies on a blank part of the screen instead of in the notch (macOS)
     #[serde(default)]
     pub answers_on_screen: bool,
@@ -783,6 +786,7 @@ impl Default for AppConfig {
             notch_mode: NotchMode::Compact,
             floating_notch: false,
             hide_notch: false,
+            pointer_context: true,
             answers_on_screen: false,
             close_to_tray: true,
             launch_at_startup: false,
