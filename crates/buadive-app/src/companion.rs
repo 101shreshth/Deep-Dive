@@ -3864,6 +3864,8 @@ const OPENAI_BYOK_PRESETS: &[(&str, &str)] = &[
     ("Cerebras (Fast)", "https://api.cerebras.ai/v1"),
     ("Fireworks", "https://api.fireworks.ai/inference/v1"),
     ("OpenRouter", "https://openrouter.ai/api/v1"),
+    ("DeepInfra", "https://api.deepinfra.com/v1/openai"),
+    ("OpenCode Go", "https://opencode.ai/inference/go/openai/v1"),
     ("AI/ML API", "https://api.aimlapi.com/v1"),
     ("Ollama (Local)", "http://127.0.0.1:11434/v1"),
     ("LM Studio (Local)", "http://127.0.0.1:1234/v1"),
@@ -4610,6 +4612,23 @@ mod tests {
         assert_eq!(step("updating"), (false, true, "--version\n".into()));
         assert_eq!(step("codex-cli 0.180.0"), (true, false, "--version\nlogin status\n".into()));
         assert_eq!(step("codex-cli 0.180.0"), (false, false, "--version\nlogin status\n".into()));
+    }
+
+    #[test]
+    fn deepinfra_and_opencode_go_are_openai_compatible_presets() {
+        for (label, host, path) in [
+            ("DeepInfra", "api.deepinfra.com", "/v1/openai"),
+            ("OpenCode Go", "opencode.ai", "/inference/go/openai/v1"),
+        ] {
+            let url = OPENAI_BYOK_PRESETS.iter().find(|(l, _)| *l == label).unwrap().1;
+            let parsed = reqwest::Url::parse(url).unwrap();
+            assert_eq!(parsed.scheme(), "https");
+            assert_eq!(parsed.host_str(), Some(host));
+            assert_eq!(parsed.path(), path);
+        }
+        // The already-shipped presets stay untouched.
+        assert!(OPENAI_BYOK_PRESETS.iter().any(|(l, u)| *l == "Groq (Fast)" && u.contains("api.groq.com")));
+        assert!(OPENAI_BYOK_PRESETS.iter().any(|(l, u)| *l == "OpenRouter" && u.contains("openrouter.ai")));
     }
 
     #[test]
