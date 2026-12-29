@@ -38,6 +38,7 @@ pub struct VoiceUiState {
 
 enum VoiceCmd {
     Reload(VoiceConfig),
+    MonitorFeedback,
     StartListening,
     StopListening,
     SetDevice(Option<String>),
@@ -169,7 +170,13 @@ impl VoiceEngine {
         let _ = self.tx.send(VoiceCmd::Reload(config));
     }
 
+    /// Open the mic only for local interruption keywords while playing a reply.
+    pub fn monitor_feedback(&self) {
+        let _ = self.tx.send(VoiceCmd::MonitorFeedback);
+    }
+
     pub fn start_listening(&self) {
+        self.speech_guard.cancel_on_barge_in();
         self.listening_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(VoiceCmd::StartListening);
     }
@@ -324,7 +331,9 @@ fn run_with_config(
     }
 
     loop {
-        if listening_flag.load(Ordering::SeqCst) {
+        let monitoring = cfg.enabled && (engine.is_some() || unloaded_for_idle)
+            && (cfg.wake_on_hey_dive || speech_guard.is_speaking());
+        if listening_flag.load(Ordering::SeqCst) || monitoring {
             // If the STT model was unloaded during idle standby, reload it seamlessly on demand!
             if engine.is_none() && unloaded_for_idle && cfg.enabled {
                 {
@@ -355,6 +364,7 @@ fn run_with_config(
                         tracing::error!("Failed to reload STT model on wake: {e:#}");
                         listening_flag.store(false, Ordering::SeqCst);
                         let mut st = ui.write();
+                        unloaded_for_idle = false;
                         st.ready = false;
                         st.reloading = false;
                         st.unloaded_idle = false;
@@ -380,7 +390,7 @@ fn run_with_config(
             vad_ref.reset();
             {
                 let mut st = ui.write();
-                st.listening = true;
+                st.listening = listening_flag.load(Ordering::SeqCst);
                 st.partial_transcript.clear();
                 st.last_error = None;
             }
@@ -396,6 +406,7 @@ fn run_with_config(
                 &confirm_transcript,
                 &cmd_rx,
                 &mut selected_device,
+                cfg.wake_on_hey_dive,
                 cfg.raw_microphone,
                 cfg.contextual_correction,
                 corrector,
@@ -444,7 +455,7 @@ fn run_with_config(
                         st.last_error = Some(format!("Mic error: {e:#}"));
                     }
                     // If user did not mute, retry cleanly after a short backoff (e.g. USB mic reconnect)
-                    if listening_flag.load(Ordering::SeqCst) {
+                    if monitoring || listening_flag.load(Ordering::SeqCst) {
                         std::thread::sleep(Duration::from_secs(2));
                     }
                 }
@@ -488,6 +499,7 @@ fn run_with_config(
                     };
                 }
             }
+            Ok(VoiceCmd::MonitorFeedback) => {}
             Ok(VoiceCmd::StartListening) => {
                 if engine.is_some() || (unloaded_for_idle && cfg.enabled) {
                     #[cfg(target_os = "linux")]
@@ -675,6 +687,7 @@ fn run_continuous_listening(
     confirm_transcript: &Arc<RwLock<String>>,
     cmd_rx: &mpsc::Receiver<VoiceCmd>,
     selected_device: &mut Option<String>,
+    wake_enabled: bool,
     raw_microphone: bool,
     contextual_correction: bool,
     corrector: &ContextSpeechCorrector,
@@ -726,16 +739,21 @@ fn run_continuous_listening(
     #[cfg(target_os = "macos")]
     let mut output_checked = Instant::now();
 
-    while listening_flag.load(Ordering::SeqCst) {
+    let mut standby = !listening_flag.load(Ordering::SeqCst);
+    let mut playback = false;
+    loop {
         let mut switch_now = false;
         while let Ok(c) = cmd_rx.try_recv() {
             match c {
                 VoiceCmd::Reload(cfg) => return Ok(ListenExit::Reload(cfg)),
+                VoiceCmd::MonitorFeedback => {}
                 VoiceCmd::Shutdown => {
+                    switch_now = true;
                     exit_reason = ListenExit::Shutdown;
                     listening_flag.store(false, Ordering::SeqCst);
                 }
                 VoiceCmd::StopListening => {
+                    switch_now = true;
                     exit_reason = ListenExit::Muted;
                     listening_flag.store(false, Ordering::SeqCst);
                 }
@@ -750,7 +768,10 @@ fn run_continuous_listening(
                 }
             }
         }
-        if switch_now || !listening_flag.load(Ordering::SeqCst) {
+        // Reopen on a manual mode change so an in-flight standby utterance and
+        // its pre-roll cannot become the first command of a new session.
+        if switch_now || standby == listening_flag.load(Ordering::SeqCst)
+            || (standby && !wake_enabled && !speech_guard.is_speaking()) {
             break;
         }
 
@@ -792,7 +813,7 @@ fn run_continuous_listening(
             }
             let frame_seq = ring.push(now_ms, rms, voiced, frame.clone());
 
-            {
+            if !standby {
                 let mut st = ui.write();
                 #[cfg(target_os = "linux")]
                 if voiced { st.last_voice_frame = Some(Instant::now()); }
@@ -803,8 +824,7 @@ fn run_continuous_listening(
 
             if !stream_active {
                 if voiced {
-                    // Cancel any active spoken feedback immediately on user barge-in!
-                    speech_guard.cancel_on_barge_in();
+                    playback = speech_guard.suppress_commands();
                     stt.begin_stream()?;
                     stream_active = true;
                     utterance = crate::steerer::next_session();
@@ -853,11 +873,20 @@ fn run_continuous_listening(
 
             // Feed clean un-distorted 16kHz PCM directly to local STT (Moonshine's CMVN frontend
             // and Nemotron's log-mel frontend handle low-RMS mics cleanly without pumping AGC).
+            playback |= speech_guard.suppress_commands();
             if let Ok(text) = stt.feed_voiced(&frame, voiced) {
                 // D4.1 §2: Preserve trailing decoder boundary information BEFORE trimming!
                 let had_trailing_ws = text.ends_with(char::is_whitespace);
                 let trimmed = text.trim();
-                if !trimmed.is_empty() && trimmed != last_partial {
+                if standby || playback {
+                    // No partial transcript, steering, confirmations or cancel in standby.
+                    if !trimmed.is_empty() && trimmed != last_partial {
+                        last_partial = trimmed.to_owned();
+                        if playback && quiet_keyword(trimmed) {
+                            speech_guard.cancel_on_barge_in();
+                        }
+                    }
+                } else if !trimmed.is_empty() && trimmed != last_partial {
                     #[cfg(target_os = "linux")]
                     let previous = std::mem::take(&mut last_partial);
                     last_partial = trimmed.to_string();
@@ -1033,6 +1062,35 @@ fn run_continuous_listening(
                     last_partial.trim().to_string()
                 } else {
                     final_text.trim().to_string()
+                };
+
+                let chosen_raw = if standby || playback || speech_guard.suppress_commands() {
+                    let verified = || speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture();
+                    if quiet_keyword(&chosen_raw) {
+                        speech_guard.cancel_on_barge_in();
+                        String::new()
+                    } else if let Some(commands) = dismissal(&chosen_raw).filter(|_| verified()) {
+                        hub.send_app_commands(&commands);
+                        String::new()
+                    } else if standby && wake_enabled && !playback && !speech_guard.suppress_commands()
+                        && !confirm_intercept.load(Ordering::SeqCst) && speech_epoch == hub.cancel_epoch()
+                    {
+                        if let Some(command) = crate::steerer::hey_dive(&chosen_raw).filter(|_| verified()) {
+                            standby = false;
+                            listening_flag.store(true, Ordering::SeqCst);
+                            ui.write().listening = true;
+                            #[cfg(target_os = "linux")]
+                            { *user_activated = true; }
+                            hub.send(SteerEvent::prepare_session(""));
+                            command
+                        } else {
+                            String::new()
+                        }
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    chosen_raw
                 };
 
                 // A task can end while the final decode is still running.
@@ -1382,6 +1440,25 @@ fn wait_for_a_possible_correction_but_stop_immediately() {
     }
     assert!(!is_immediate_stop("Don't stop"));
     assert!(!is_immediate_stop("Han sagde stop"));
+}
+
+fn quiet_keyword(text: &str) -> bool {
+    matches!(text.trim().trim_end_matches(['.', '!', '?', ',']).to_ascii_lowercase().as_str(),
+        "quiet" | "shush" | "be quiet" | "quiet please" | "stop speaking" | "stop reading aloud")
+}
+
+fn dismissal(text: &str) -> Option<Vec<buadive_core::app_command::AppCommand>> {
+    use buadive_core::app_command::AppCommand::HideOutput;
+    buadive_core::app_command::parse(text).filter(|commands| commands == &[HideOutput])
+}
+
+#[test]
+fn standby_allows_only_scoped_controls() {
+    assert!(quiet_keyword("Shush!") && quiet_keyword("Quiet."));
+    assert!(dismissal("Hide the output").is_some());
+    for text in ["stop", "stop listening", "open the app", "quiet mode", "hide output and stop listening"] {
+        assert!(!quiet_keyword(text) && dismissal(text).is_none(), "{text}");
+    }
 }
 
 fn is_cancel_command(text: &str) -> bool {
