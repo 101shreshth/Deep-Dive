@@ -1,6 +1,6 @@
 //! Answers written straight onto the screen, without a panel behind them.
 use crate::placement::{CELL, NOTCH, ScreenMap};
-use crate::panel::{caption_screens, escape_down, Panel};
+use crate::panel::{caption_screen_at, escape_down, Panel};
 use crate::screenshot::capture_without;
 use crate::typography::{draw_outlined, inter, measure_text};
 use fontdue::Font;
@@ -34,8 +34,8 @@ pub fn reading_time(text: &str) -> Duration {
     Duration::from_millis((5000 + 380 * text.split_whitespace().count() as u64).clamp(8000, 45_000))
 }
 
-/// Writes click-through text word by word in a quiet area of each display, moving if that
-/// fills up. Finishes an answer started with `stream_caption`. Esc hides it.
+/// Writes click-through text word by word on the display containing the pointer.
+/// Follows the pointer between displays. Finishes an answer started with `stream_caption`. Esc hides it.
 pub fn show_caption(text: &str, duration: Duration) {
     send(Message::Whole(text.to_owned(), duration));
 }
@@ -82,133 +82,116 @@ pub(crate) struct Screen {
     pub scale: f32,
 }
 
-fn distinct_screens(screens: Vec<Screen>) -> Vec<Screen> {
-    let mut result = Vec::new();
-    for screen in screens {
-        let (l, t, r, b) = screen.bounds;
-        if r > l && b > t && !result.iter().any(|s: &Screen| s.bounds == screen.bounds) {
-            result.push(screen);
-        }
-    }
-    result
+// Check the pointer more often than the background. A move within a display
+// needs no new screenshot. Ignore temporary warps during automated clicks.
+const FOLLOW: Duration = Duration::from_millis(80);
+
+fn pointer_screen() -> Option<Screen> {
+    if crate::input::is_synthetic_pointer_active() { return None; }
+    let (x, y) = crate::cursor_pos()?;
+    caption_screen_at(x, y)
 }
 
-// Each display chooses its own column, contrast and backing resolution.
-struct View {
-    screen: Screen,
-    lines: Vec<String>,
-    pixmap: Pixmap,
-    room: usize,
-    spot: Spot,
-    unsettled: bool,
-    since: Instant,
-    opacity: f32,
-}
+type Locator = fn(Screen, &str, bool, Option<(Spot, usize)>) -> Option<(Spot, usize)>;
 
-impl View {
-    fn new(screen: Screen, text: &str, (spot, room): (Spot, usize)) -> Option<Self> {
-        Some(Self {
-            screen, spot, room,
-            lines: wrap(text, inter(true), spot.width),
-            pixmap: blank(spot.width, room, screen.scale)?,
-            unsettled: false, since: Instant::now(), opacity: 0.,
-        })
-    }
-
-    fn update(&mut self, text: &str, words: usize) {
-        let lines = wrap(text, inter(true), self.spot.width);
-        let changed = !continues(&self.lines, &lines);
-        self.lines = lines;
-        if self.lines.len() > self.room {
-            self.room = (self.lines.len() + 2).min(MAX_LINES);
-            self.unsettled = true;
-            self.redraw(words);
-        } else if changed {
-            self.redraw(words);
-        }
-    }
-
-    fn check(&mut self, text: &str, arriving: bool, words: usize) {
-        let room = if arriving { self.room } else { self.lines.len() };
-        let Some((spot, room)) = place(self.screen, text, arriving, Some((self.spot, room))) else { return };
-        // Wait for two successive checks so a passing window doesn't move the answer.
-        let better = spot != self.spot;
-        if better && self.unsettled {
-            (self.spot, self.room, self.since) = (spot, room, Instant::now());
-            self.lines = wrap(text, inter(true), spot.width);
-            self.redraw(words);
-            self.unsettled = false;
-        } else {
-            self.unsettled = better;
-        }
-    }
-
-    fn redraw(&mut self, words: usize) {
-        if let Some(pixmap) = blank(self.spot.width, self.room, self.screen.scale) {
-            self.pixmap = pixmap;
-            draw(&mut self.pixmap, &self.lines, 0..words, self.spot);
-            self.opacity = 0.;
-        }
-    }
-}
-
-// One word clock and one expiry for all panels, even when line wrapping differs.
 struct Shown {
+    screen: Screen,
+    followed: Instant,
     text: String,
+    lines: Vec<String>,
+    /// How long it stays once written out. `None` while more text may arrive.
     stay: Option<Duration>,
+    /// Words written so far.
     words: usize,
     wrote: Instant,
+    pixmap: Pixmap,
+    /// Lines the pixmap has room for.
+    room: usize,
+    spot: Spot,
+    /// A better place seen by the last check. Moving waits for a second one, so a passing change is ignored.
+    unsettled: bool,
     checked: Instant,
+    since: Instant,
     end: Option<Instant>,
-    views: Vec<View>,
 }
 
 impl Shown {
-    fn new(text: String, stay: Option<Duration>) -> Self {
-        let now = Instant::now();
-        Self {
-            text, stay, words: 0, wrote: now, checked: now - RECHECK, end: None, views: Vec::new(),
-        }
+    fn new(text: String, stay: Option<Duration>) -> Option<Self> {
+        let screen = pointer_screen().or_else(|| caption_screen_at(0, 0))?;
+        Self::on_screen(text, stay, screen, place)
     }
 
-    // Preserve existing placements on hotplug. New screens join at the current word.
-    fn sync(&mut self, screens: Vec<Screen>, locate: impl Fn(Screen, &str, bool) -> Option<(Spot, usize)>) -> bool {
-        let screens = distinct_screens(screens);
-        let previous = self.views.len();
-        self.views.retain(|v| screens.contains(&v.screen));
-        let mut changed = self.views.len() != previous;
-        for screen in screens {
-            if !self.views.iter().any(|v| v.screen == screen)
-                && let Some(position) = locate(screen, &self.text, self.stay.is_none())
-                && let Some(mut view) = View::new(screen, &self.text, position)
-            {
-                if self.words > 0 { view.redraw(self.words); }
-                self.views.push(view);
-                changed = true;
-            }
-        }
+    fn on_screen(text: String, stay: Option<Duration>, screen: Screen, locate: Locator) -> Option<Self> {
+        let (spot, room) = locate(screen, &text, stay.is_none(), None)?;
+        let now = Instant::now();
+        Some(Self {
+            lines: wrap(&text, inter(true), spot.width),
+            pixmap: blank(spot.width, room, screen.scale)?,
+            screen, followed: now,
+            text, spot, stay, room, words: 0, wrote: now, unsettled: false, checked: now, since: now, end: None,
+        })
+    }
+
+    // Move the one panel, preserving stream progress and the original expiry.
+    fn follow(&mut self, screen: Screen, locate: Locator) -> bool {
+        if screen == self.screen { return false; }
+        let Some((spot, room)) = locate(screen, &self.text, self.stay.is_none(), None) else { return false };
+        let Some(mut pixmap) = blank(spot.width, room, screen.scale) else { return false };
+        let lines = wrap(&self.text, inter(true), spot.width);
+        draw(&mut pixmap, &lines, 0..self.words, spot);
+        self.screen = screen;
+        self.spot = spot;
+        self.room = room;
+        self.pixmap = pixmap;
+        self.lines = lines;
+        self.unsettled = false;
         self.checked = Instant::now();
-        changed
+        true
     }
 
     fn update(&mut self, text: String, stay: Option<Duration>) {
-        (self.text, self.stay, self.end) = (text, stay, None);
-        for view in &mut self.views {
-            let old_room = view.room;
-            view.update(&self.text, self.words);
-            if view.room > old_room {
-                self.checked = Instant::now() - RECHECK;
-            }
+        let lines = wrap(&text, inter(true), self.spot.width);
+        let changed = !continues(&self.lines, &lines);
+        (self.text, self.lines, self.stay, self.end) = (text, lines, stay, None);
+        if self.lines.len() > self.room {
+            self.room = (self.lines.len() + 2).min(MAX_LINES);
+            // It may now reach content below, so look for a better place right away.
+            (self.checked, self.unsettled) = (Instant::now() - RECHECK, true);
+            self.redraw();
+        } else if changed {
+            self.redraw();
         }
     }
 
-    fn total(&self) -> usize {
-        self.views.iter()
-            .map(|v| v.lines.iter().map(|l| l.split(' ').count()).sum())
-            .max()
-            .unwrap_or(0)
+    /// Looks for a better place. Returns true if the text moved.
+    fn check(&mut self) -> bool {
+        self.checked = Instant::now();
+        // Once the answer is complete, only the lines it uses matter.
+        let room = if self.stay.is_some() { self.lines.len() } else { self.room };
+        let Some((spot, room)) = place(self.screen, &self.text, self.stay.is_none(), Some((self.spot, room))) else { return false };
+        let better = spot != self.spot;
+        let moves = better && self.unsettled;
+        if moves {
+            (self.spot, self.room, self.since) = (spot, room, Instant::now());
+            self.lines = wrap(&self.text, inter(true), spot.width);
+            self.redraw();
+        }
+        self.unsettled = better && !moves;
+        moves
     }
 
+    fn total(&self) -> usize {
+        self.lines.iter().map(|l| l.split(' ').count()).sum()
+    }
+
+    fn redraw(&mut self) {
+        if let Some(pixmap) = blank(self.spot.width, self.room, self.screen.scale) {
+            self.pixmap = pixmap;
+            draw(&mut self.pixmap, &self.lines, 0..self.words, self.spot);
+        }
+    }
+
+    /// Writes the next words, faster when many are waiting. Returns whether any were added.
     fn write(&mut self) -> bool {
         let waiting = self.total().saturating_sub(self.words);
         if waiting == 0 {
@@ -221,9 +204,7 @@ impl Shown {
             return false;
         }
         let next = self.words + 1 + waiting / 12;
-        for v in &mut self.views {
-            draw(&mut v.pixmap, &v.lines, self.words..next, v.spot);
-        }
+        draw(&mut self.pixmap, &self.lines, self.words..next, self.spot);
         (self.words, self.wrote) = (next.min(self.total()), Instant::now());
         true
     }
@@ -237,17 +218,19 @@ fn continues(old: &[String], new: &[String]) -> bool {
 }
 
 fn run(rx: mpsc::Receiver<Message>) {
-    // Reuse native windows between answers so capture filters can exclude them.
-    let mut panels: Vec<Panel> = Vec::new();
-    let hide = |panels: &[Panel]| {
-        for panel in panels { panel.set_visible(false); }
+    let Ok(panel) = Panel::new("", TITLE) else { return };
+    let mut visible = false;
+    let hide = |visible: &mut bool| {
+        panel.set_visible(false);
+        *visible = false;
     };
     let mut shown: Option<Shown> = None;
     // Esc was pressed while the answer was arriving, so the rest of it stays hidden.
     let mut dismissed = false;
+    let mut opacity = 0.;
     loop {
         let busy = shown.as_ref().is_some_and(|s| {
-            s.views.iter().any(|v| v.opacity < 1.) || s.words < s.total() || s.end.is_none_or(|end| Instant::now() + Duration::from_millis(300) > end)
+            opacity < 1. || s.words < s.total() || s.end.is_none_or(|end| Instant::now() + Duration::from_millis(300) > end)
         });
         let wait = if busy { 16 } else if shown.is_some() { 50 } else { 150 };
         let (text, stay) = match rx.recv_timeout(Duration::from_millis(wait)) {
@@ -255,7 +238,7 @@ fn run(rx: mpsc::Receiver<Message>) {
             Ok(Message::Part(text)) => (text.rfind(char::is_whitespace).map(|end| text[..end].to_owned()), None),
             Ok(Message::Whole(text, stay)) => (Some(text), Some(stay)),
             Ok(Message::Clear) => {
-                if shown.take().is_some() { hide(&panels); }
+                if shown.take().is_some() { hide(&mut visible); }
                 dismissed = false;
                 (None, None)
             }
@@ -269,8 +252,9 @@ fn run(rx: mpsc::Receiver<Message>) {
                 match &mut shown {
                     Some(s) if s.stay.is_none() => s.update(text, stay),
                     _ => {
-                        hide(&panels);
-                        shown = Some(Shown::new(text, stay));
+                        hide(&mut visible);
+                        shown = Shown::new(text, stay);
+                        opacity = 0.;
                     }
                 }
             }
@@ -279,34 +263,34 @@ fn run(rx: mpsc::Receiver<Message>) {
         let left = s.end.map_or(f32::MAX, |end| end.saturating_duration_since(Instant::now()).as_secs_f32());
         if left == 0. || (!crate::input::is_synthetic_escape_active() && escape_down()) {
             dismissed = left != 0. && s.stay.is_none();
-            hide(&panels);
+            hide(&mut visible);
             shown = None;
             continue;
         }
-        if s.checked.elapsed() >= RECHECK {
-            if s.sync(caption_screens(), |screen, text, arriving| place(screen, text, arriving, None)) {
-                hide(&panels);
-                for v in &mut s.views { v.opacity = 0.; }
-            }
-            if !cfg!(target_os = "linux") {
-                for v in &mut s.views {
-                    if v.opacity == 1. || v.unsettled {
-                        v.check(&s.text, s.stay.is_none(), s.words);
-                    }
-                }
+        let moved = if s.followed.elapsed() >= FOLLOW {
+            s.followed = Instant::now();
+            pointer_screen().is_some_and(|screen| s.follow(screen, place))
+        } else {
+            false
+        };
+        // The user may switch windows or scroll while reading.
+        if !cfg!(target_os = "linux")
+            && (opacity == 1. || s.unsettled)
+            && s.checked.elapsed() >= RECHECK
+        {
+            if s.check() {
+                hide(&mut visible);
+                opacity = 0.;
             }
         }
         let wrote = s.write();
-        while panels.len() < s.views.len() {
-            let Ok(panel) = Panel::new("", TITLE) else { break };
-            panels.push(panel);
-        }
-        for (v, panel) in s.views.iter_mut().zip(&panels) {
-            let next = (v.since.elapsed().as_secs_f32() / FADE).min(left / FADE).clamp(0.02, 1.);
-            if next != v.opacity || wrote {
-                panel.present_scaled(v.spot.x, v.spot.y, &v.pixmap, v.screen.scale, next);
-                if v.opacity == 0. { panel.set_visible(true); }
-                v.opacity = next;
+        let next = (s.since.elapsed().as_secs_f32() / FADE).min(left / FADE).clamp(0.02, 1.);
+        if moved || next != opacity || wrote {
+            opacity = next;
+            panel.present_scaled(s.spot.x, s.spot.y, &s.pixmap, s.screen.scale, opacity);
+            if !visible {
+                panel.set_visible(true);
+                visible = true;
             }
         }
     }
@@ -386,37 +370,33 @@ fn pick(map: &ScreenMap, text: &str, arriving: bool, current: Option<(Spot, usiz
 }
 
 #[test]
-fn answers_follow_display_changes_without_restarting_the_stream() {
+fn one_answer_follows_the_pointer_during_streaming_and_after_completion() {
     let main = Screen { bounds: (0, 0, 1440, 900), scale: 2. };
     let left = Screen { bounds: (-1280, 0, 0, 720), scale: 1. };
     let above = Screen { bounds: (0, -900, 1600, 0), scale: 1. };
-    let locate = |screen, text: &str, arriving| place_on(screen, None, text, arriving, None);
-    let mut answer = Shown::new("One two three".into(), None);
-    assert!(answer.sync(vec![main, left, main], locate));
-    assert_eq!(answer.views.len(), 2);
-    assert_eq!(answer.views[0].pixmap.width(), 2 * answer.views[1].pixmap.width());
-    assert!(!answer.sync(vec![left, main], locate));
+    let locate: Locator = |screen, text, arriving, current| place_on(screen, None, text, arriving, current);
+    let mut answer = Shown::on_screen("One two three".into(), None, main, locate).unwrap();
+    let width = answer.pixmap.width();
+    assert!(!answer.follow(main, |_, _, _, _| panic!("same display needs no capture")));
     answer.wrote -= PACE;
     assert!(answer.write());
+    assert!(answer.follow(left, locate));
     assert_eq!(answer.words, 1);
-    assert!(answer.sync(vec![left, above], locate));
-    assert_eq!(answer.views.len(), 2);
-    for view in &answer.views {
-        assert_ne!(view.screen, main);
-        let (l, t, r, b) = view.screen.bounds;
-        let (x, y) = (view.spot.x, view.spot.y);
-        assert!(x >= l && x + view.pixmap.width() as i32 <= r);
-        assert!(y >= t && y + view.pixmap.height() as i32 <= b);
-        assert!(view.pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0));
-    }
+    assert_eq!(width, 2 * answer.pixmap.width());
+    assert!(answer.spot.x < 0);
+    assert!(answer.pixmap.pixels().iter().any(|p| p.alpha() > 0));
     answer.update("One two three four".into(), Some(Duration::from_secs(8)));
-    assert_eq!(answer.words, 1);
     for _ in 0..4 {
         answer.wrote -= PACE;
         answer.write();
     }
+    let end = answer.end.unwrap();
+    assert!(answer.follow(above, locate));
+    assert!(answer.spot.y < 0);
+    assert!(answer.follow(main, locate));
     assert_eq!(answer.words, 4);
-    assert!(answer.end.is_some());
+    assert_eq!(answer.end, Some(end));
+    assert_eq!(answer.pixmap.width(), width);
 }
 
 #[test]

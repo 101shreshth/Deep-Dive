@@ -66,9 +66,8 @@ impl Drop for Panel {
         let _ = c.wait();
     }
 }
-pub(crate) fn caption_screens() -> Vec<crate::caption::Screen> {
-    let screens: Vec<_> = crate::screenshot::DESKTOP.call(serde_json::json!(["monitors"])).unwrap_or_default();
-    screens.into_iter().map(|bounds| crate::caption::Screen { bounds, scale: 1. }).collect()
+pub(crate) fn caption_screen_at(x: i32, y: i32) -> Option<crate::caption::Screen> {
+    Some(crate::caption::Screen { bounds: monitor_at(x, y)?, scale: 1. })
 }
 impl Panel {
     pub fn present_scaled(&self, x: i32, y: i32, p: &Pixmap, _scale: f32, opacity: f32) {

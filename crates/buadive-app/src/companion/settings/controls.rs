@@ -70,7 +70,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
             ))
             .children(cfg!(unix).then(|| toggle_row(
                 "Answers on screen",
-                "Show replies on every display instead of in the notch. Skip confirmations of visible actions. Esc hides the reply on all displays.",
+                "Show replies on the display with your pointer instead of in the notch. Replies follow the pointer between displays. Skip confirmations of visible actions. Esc hides the reply.",
                 s.cfg_snapshot.answers_on_screen,
                 "sw-answers-on-screen",
                 |s: &mut CompanionState| {
