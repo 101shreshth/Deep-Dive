@@ -86,16 +86,19 @@ static ICON_STOP: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/>"#,
 };
+#[cfg(not(target_os = "macos"))]
 static ICON_WIN_MIN: Icon = Icon {
     name: "buadive-win-min",
     view: 16.0,
     body: r#"<path d="M3.5 8.5H12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
 };
+#[cfg(not(target_os = "macos"))]
 static ICON_WIN_MAX: Icon = Icon {
     name: "buadive-win-max",
     view: 16.0,
     body: r#"<rect x="4" y="4" width="8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.2" fill="none"/>"#,
 };
+#[cfg(not(target_os = "macos"))]
 static ICON_WIN_CLOSE: Icon = Icon {
     name: "buadive-win-close",
     view: 16.0,
@@ -1483,7 +1486,8 @@ fn welcome_note(providers: &[ProviderStatus]) -> String {
     }
 }
 
-fn build_custom_titlebar(s: &CompanionState) -> El {
+fn build_custom_titlebar(s: &CompanionState, leading: f32, trailing: f32) -> El {
+    #[cfg(not(target_os = "macos"))]
     let win_btn = |key: &'static str, ic: &'static Icon, hover_bg: Color, label: &'static str| {
         row()
             .key(key)
@@ -1537,8 +1541,9 @@ fn build_custom_titlebar(s: &CompanionState) -> El {
         el()
     };
 
-    row()
+    let bar = row()
         .key("custom-titlebar")
+        .pl(leading).pr(trailing)
         .w_full()
         .h(34.0)
         .fill(bg_void())
@@ -1554,7 +1559,13 @@ fn build_custom_titlebar(s: &CompanionState) -> El {
                 .child(status_pill)
                 .child(el().grow(1.0)),
         )
-        .child(kill_switch)
+        .child(kill_switch);
+
+    #[cfg(target_os = "macos")]
+    return bar;
+
+    #[cfg(not(target_os = "macos"))]
+    bar
         .child(
             win_btn("win-min", &ICON_WIN_MIN, bg_hover(), "Minimize")
                 .on_press(|_: &mut CompanionState, tx: &mut Tx| tx.minimize()),
@@ -1681,18 +1692,21 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
 
     let layout = layout::Layout::new(cx.window_size());
     let root = col().w_full().h_full();
+    let insets = cx.chrome_insets();
+    let leading = if layout.compact || s.setup_page.is_some() { insets.leading } else { 0. };
+    let titlebar = build_custom_titlebar(s, leading, insets.trailing);
     if let Some(page) = s.setup_page {
         return root.fill(bg_void())
-            .child(build_custom_titlebar(s))
+            .child(titlebar)
             .child(welcome(s, page, &k, cx.window_size()).grow(1.).shrink().min_h(0.));
     }
 
     let mut content = col().key("workspace").grow(1.).shrink().min_w(0.).h_full()
-        .fill(bg_void()).child(build_custom_titlebar(s));
+        .fill(bg_void()).child(titlebar);
     if layout.compact {
         content = content.child(layout::navigation(s));
         if s.menu_open {
-            return content.child(build_sidebar(s, &k, false).w_full().grow(1.).shrink().min_h(0.));
+            return content.child(build_sidebar(s, &k, false, false).w_full().grow(1.).shrink().min_h(0.));
         }
     }
     if let Some(banner) = speech_model_banner(s, &k) {
@@ -1719,7 +1733,8 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
     } else {
         let glass = (cx.window_backdrop().is_active() || cfg!(target_os = "macos"))
             && !cx.system_reduced_transparency();
-        row().w_full().h_full().child(build_sidebar(s, &k, glass)).child(content)
+        let sidebar = build_sidebar(s, &k, glass, cfg!(target_os = "macos"));
+        row().w_full().h_full().child(sidebar).child(content)
     }
 }
 
@@ -1745,12 +1760,20 @@ fn ultra_shortcut(s: &CompanionState, k: &Kit, key: &'static str) -> El {
             .child(text("Ultra-fast").font(inter_style(13., 500.)).color(ink)))
 }
 
-fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
-    let brand = row().key("sidebar-brand").w_full().h(72.).px(20.).gap(9.)
-        .window_drag().items_center()
+fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titlebar: bool) -> El {
+    let titlebar = has_titlebar.then(|| {
+        row().key("sidebar-titlebar").w_full().h(34.).window_drag()
+    });
+    let brand = row().key("sidebar-brand").w_full().px(20.).gap(9.).items_center()
         .child(crate::art::sidebar_mark(34.))
         .child(text("BUA Dive").font(inter_style(18., 620.).lh(24.)).color(text_primary()))
         .child(pill_badge(APP_SHORT_VERSION, text_muted()));
+    let brand = if has_titlebar {
+        // Preserve the logo center and navigation position below the 34-point strip.
+        brand.h(64.).pb(8.)
+    } else {
+        brand.h(72.).window_drag()
+    };
 
     let model = row().key("sidebar-model").w_full().h(56.).px(11.).gap(8.)
         .items_center().radius(10.).hover(bg_hover()).role("button").label("Change model")
@@ -1908,6 +1931,7 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
         .w(layout::SIDEBAR)
         .h_full()
         .border_sides([0., 1., 0., 0.], text_primary().alpha(0.075))
+        .children(titlebar)
         .child(brand)
         .child(nav)
         .child(text("Recent activity").px(23.).pt(24.).pb(9.)
@@ -4180,9 +4204,13 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         )
     };
 
+    let titlebar = Titlebar::new(34.0).controls(cfg!(target_os = "macos"));
+    #[cfg(target_os = "macos")]
+    let titlebar = titlebar.traffic_lights(10.0, 10.0);
+
     let app = App::new(spec)
         .color_scheme(ColorScheme::Dark)
-        .titlebar(Titlebar::new(34.0).controls(false))
+        .titlebar(titlebar)
         .on_key_capture(handle_key_capture)
         .on_close_request(handle_close_request);
     // Keep the workspace opaque. Only the sidebar reveals the system surface.
@@ -4724,6 +4752,25 @@ mod tests {
         let bounds = |key| elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
         assert_eq!(bounds("sidebar"), [0., 0., layout::SIDEBAR, 720.]);
         assert_eq!(bounds("custom-titlebar")[0], layout::SIDEBAR);
+        #[cfg(target_os = "macos")]
+        {
+            let height = bounds("custom-titlebar")[3];
+            assert_eq!(bounds("sidebar-titlebar")[3], height);
+            assert_eq!(bounds("sidebar-brand")[1], height);
+            let draggable = |x, y| rt.core().primary_target(x, y)
+                .is_some_and(|target| rt.core().bare_drag_region(target));
+            for x in [120., layout::SIDEBAR - 1., layout::SIDEBAR + 12.] {
+                for y in [1., 17., height - 1.] {
+                    assert!(draggable(x, y), "expected draggable strip at ({x}, {y})");
+                }
+                assert!(!draggable(x, height + 1.));
+            }
+            assert!(!draggable(120., 62.));
+            for key in ["win-close", "win-min", "win-max"] {
+                assert!(rt.find(key).is_none());
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
         assert!(bounds("win-close")[0] > 1080.);
         rt.click("new-session-btn");
         assert!(rt.find("home").is_some());
