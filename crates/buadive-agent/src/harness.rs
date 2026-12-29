@@ -631,6 +631,7 @@ impl AgentHarness {
         let mut parse_failures = 0;
         let mut provider_blocked = false;
         let mut reminded_renderer = false;
+        let mut reminded_desktop = false;
         let mut reminded_annotate = false;
         let mut task_created_at = Instant::now();
         let mut last_action_report = String::new();
@@ -970,6 +971,7 @@ impl AgentHarness {
                 verification_frame = false;
                 parse_failures = 0;
                 reminded_renderer = false;
+                reminded_desktop = false;
                 reminded_annotate = false;
                 progress = Progress::default();
                 last_tool_sig.clear();
@@ -3897,6 +3899,18 @@ impl AgentHarness {
             if !early.agrees(&decision) {
                 last_action_report = streamed_batch_reports.join("\n");
                 recovery_note = "An early step failed or the completed plan changed. Verify the current screen before continuing. Do not repeat completed actions.".into();
+                continue 'planning;
+            }
+
+            // Correct a mistaken capability claim once. Never issue input from the
+            // claim itself or replay steps already sent by the streaming executor.
+            if !reminded_desktop && streamed_batch_reports.is_empty()
+                && matches!(&decision, AgentDecision::Done { summary, .. } if missing_desktop_tools(summary))
+            {
+                reminded_desktop = true;
+                recovery_note = "BUA Dive executes the JSON desktop steps you return. Inspect the current screen first, then use the supported actions for the user's request. Do not repeat completed actions. Respect permission limits and report any actual blocker.".into();
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                    "Clarifying desktop controls", &recovery_note));
                 continue 'planning;
             }
 
@@ -7139,6 +7153,26 @@ fn drawing_follow_up(goal: &str) -> bool {
 fn has_prefix(word: &str, prefixes: &[&str]) -> bool {
     let word = buadive_core::french::fold(&buadive_core::romanian::fold(&word.to_lowercase()));
     prefixes.iter().any(|p| word.starts_with(p))
+}
+
+fn missing_desktop_tools(summary: &str) -> bool {
+    let s = summary.to_ascii_lowercase().replace('?', "'");
+    !["permission", "denied", "restricted", "blocked", "disabled", "policy", "unauthorized"]
+        .iter().any(|reason| s.contains(reason))
+        && ["can't control your computer", "cannot control your computer", "can't access your desktop",
+            "cannot access your desktop", "don't have access to your computer", "no computer use tools",
+            "no computer-use tools", "don't have computer use", "can't interact with your screen",
+            "cannot interact with your screen", "can't see your screen", "cannot see your screen"]
+            .iter().any(|claim| s.contains(claim))
+}
+
+#[test]
+fn distinguish_missing_desktop_tools_from_actual_blockers() {
+    assert!(missing_desktop_tools("I can?t control your computer from this chat."));
+    assert!(missing_desktop_tools("I have no computer-use tools."));
+    assert!(!missing_desktop_tools("I cannot see your screen because permission was denied."));
+    assert!(!missing_desktop_tools("I cannot access your desktop folder because it is restricted."));
+    assert!(!missing_desktop_tools("Opened the app."));
 }
 
 fn missing_draw_tool(summary: &str) -> bool {
