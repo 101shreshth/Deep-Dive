@@ -429,7 +429,13 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         buadive_cursor::screenshot::request_screen_recording();
     }
     let cfg = Arc::new(RwLock::new(AppConfig::load()));
-    let hub = SteeringHub::new();
+    let pointer_config = Arc::clone(&cfg);
+    let hub = SteeringHub::new().with_point_reader(move |text| {
+        if !buadive_agent::point::pointing_question(text) || !pointer_config.try_read()?.pointer_context {
+            return None;
+        }
+        buadive_cursor::lens::user_pointer()
+    });
     let traces = TraceStore::new();
     let uia = UiaEngine::start()?;
     let apps = AppCatalog::new_indexed();

@@ -116,6 +116,17 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 )
             }))
             .child(toggle_row(
+                "Use my pointer for questions",
+                "Point at a control and ask “What does this mean?” Its position and accessible label help the model answer.",
+                s.cfg_snapshot.pointer_context,
+                "sw-pointer-context",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.pointer_context = !s.cfg_snapshot.pointer_context;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
                 "Wake with “Hey Dive”",
                 "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before a task. Stop returns to standby.",
                 s.cfg_snapshot.voice.wake_on_hey_dive,
