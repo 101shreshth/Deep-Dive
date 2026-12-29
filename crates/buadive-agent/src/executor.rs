@@ -104,7 +104,6 @@ pub struct ToolExecutor {
 
 /// Linux only moves the overlay for an action with an actual screen target.
 /// A tool that hasn't specified a location can update the notch instead.
-#[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolCue {
     Passive,
@@ -113,7 +112,6 @@ pub(crate) enum ToolCue {
     Spatial,
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn tool_cue(tool: &str) -> ToolCue {
     match tool {
         "hotkey" | "hold_key" | "escape" | "press" | "press_key" | "keypress" | "key"
@@ -127,9 +125,8 @@ pub(crate) fn tool_cue(tool: &str) -> ToolCue {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_cursor_only_tracks_spatial_actions() {
+fn cursor_only_tracks_spatial_actions() {
     for tool in [
         "screenshot", "snippet", "inspect", "watch_dom", "wait", "read_file", "list_apps",
         "list_windows", "memory_search", "clipboard_read",
@@ -142,7 +139,7 @@ fn linux_cursor_only_tracks_spatial_actions() {
     for tool in ["open_app", "open_url", "window_control", "clipboard_write", "unknown"] {
         assert_eq!(tool_cue(tool), ToolCue::Status, "{tool}");
     }
-    for tool in ["click", "toggle", "scroll", "highlight", "drag", "draw_strokes"] {
+    for tool in ["click", "click_number", "drag_drop", "annotate_screen", "toggle", "scroll", "highlight", "drag", "draw_strokes"] {
         assert_eq!(tool_cue(tool), ToolCue::Spatial, "{tool}");
     }
 }
@@ -283,22 +280,17 @@ impl ToolExecutor {
         #[cfg(not(target_os = "linux"))]
         let frame_follows_keys = false;
         let independent = cfg.pointer_independent_mode;
-        #[cfg(target_os = "linux")]
         let check_cancel = || -> Result<()> {
             anyhow::ensure!(!cancel_hub.as_ref().is_some_and(|hub| hub.is_cancelled()), "Cancelled by user");
             Ok(())
         };
         let check_pointer_fallback = || -> Result<()> {
             ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, tool)?;
-            #[cfg(target_os = "linux")]
-            check_cancel()?;
-            Ok(())
+            check_cancel()
         };
-        #[cfg(target_os = "linux")]
         check_cancel()?;
         let started = Instant::now();
         let cursor = self.cursor.as_ref().filter(|_| cfg.animate_cursor);
-        #[cfg(target_os = "linux")]
         let cursor = {
             // End the previous animation before capture, even if a wait has
             // a pre-watch delay or cursor animation has just been disabled.
@@ -398,40 +390,14 @@ impl ToolExecutor {
         };
         let cue = |target: Option<(i32, i32)>, label: &str, ripple: bool| -> Result<()> {
             if let Some(c) = cursor {
-                #[cfg(target_os = "linux")]
                 let Some((x, y)) = target else {
                     c.hide();
                     return Ok(());
                 };
-                #[cfg(not(target_os = "linux"))]
-                let (x, y) = target.unwrap_or_else(|| action_anchor(last_snap));
                 anyhow::ensure!(c.glide_to(x, y, cfg.cursor_glide_ms, label, ripple), "Cancelled by user");
             }
             Ok(())
         };
-        let focus = || last_snap.and_then(|s| s.nodes.iter()
-            .find(|n| n.has_focus && !n.rect.is_empty()).map(UiNode::center));
-        // Cues for non-spatial tools also run on the zero-model-turn path.
-        // Skip cursor glide on `wait` / `watch_dom` so passive waits add 0ms latency and never
-        // stall between `cv_baseline` capture and visual-change polling!
-        #[cfg(not(target_os = "linux"))]
-        if cursor.is_some() {
-            match tool {
-                "open_app" | "open_url" | "switch_tab" | "open_path" | "list_windows" | "list_apps"
-                | "list_files" | "read_file" | "memory_search" | "memory_read" | "memory_save"
-                | "inspect" | "clear_annotations" | "app_control" => {
-                    cue(None, &action_caption(tool, args), false)?;
-                }
-                "clipboard_read" | "clipboard_write" | "clipboard_copy_files" => {
-                    cue(focus(), &action_caption(tool, args), false)?;
-                }
-                // Capture before showing a new cue, including full-screen and region snippets.
-                "screenshot" | "snippet" => {
-                    if let Some(c) = cursor { c.hide(); }
-                }
-                _ => {}
-            }
-        }
         // Record exact monotonic offset right before the native tool operation runs (D4.0).
         #[cfg(target_os = "linux")]
         check_cancel()?;
@@ -892,8 +858,6 @@ impl ToolExecutor {
                             }
                         }
                     }
-                    cue((!target.is_minimized && !target.rect.is_empty()).then(|| target.rect.center()),
-                        action_label(tool), false)?;
                     manage_window_hwnd(target.hwnd, action)?;
                     if is_generic_browser && action_str.eq_ignore_ascii_case("focus") {
                         let deadline = Instant::now() + Duration::from_millis(200);
@@ -1024,7 +988,7 @@ impl ToolExecutor {
                 summary = format!("Clicking \"{}\"", short_label(&target_label, 20));
 
                 let coords = matched_node
-                    .filter(|n| !cfg!(target_os = "linux") || !n.rect.is_empty())
+                    .filter(|n| !n.rect.is_empty())
                     .map(|n| n.center()).or(explicit_xy);
                 if let Some((cx, cy)) = coords {
                     if cfg.animate_cursor {
@@ -1240,14 +1204,6 @@ impl ToolExecutor {
                         ));
                     }
                     let (cx, cy) = node.center();
-                    if cfg.animate_cursor {
-                        if let Some(animator) = cursor.filter(|_| !cfg!(target_os = "linux") || !node.rect.is_empty()) {
-                            let ok = animator.glide_to(cx, cy, cfg.cursor_glide_ms, "Typing", false);
-                            if !ok {
-                                aborted_by_user = true;
-                            }
-                        }
-                    }
                     if !aborted_by_user {
                         // NEVER use UIA `ValuePattern::SetValue` on Chromium/Electron/browser editors
                         // (WhatsApp Web Lexical, Slack, Discord, Docs, Gmail) — Chromium returns S_OK
@@ -1278,7 +1234,6 @@ impl ToolExecutor {
                     if window != 0 {
                         let _ = focus_window_by_hwnd(window);
                     }
-                    cue(focus(), "Typing", false)?;
                 }
 
                 if aborted_by_user {
@@ -1324,7 +1279,7 @@ impl ToolExecutor {
                 }
                 summary = format!("Toggling \"{}\"", short_label(&node.name, 20));
                 if !already_set && cfg.animate_cursor {
-                    if let Some(animator) = cursor.filter(|_| !cfg!(target_os = "linux") || !node.rect.is_empty()) {
+                    if let Some(animator) = cursor.filter(|_| !node.rect.is_empty()) {
                         let (cx, cy) = node.center();
                         if !animator.glide_to(cx, cy, cfg.cursor_glide_ms, &summary, true) {
                             aborted_by_user = true;
@@ -1359,7 +1314,7 @@ impl ToolExecutor {
                     .and_then(|s| s.find_node(id, name))
                     .ok_or_else(|| anyhow!("select target not found"))?;
                 summary = format!("Selecting \"{}\"", short_label(&node.name, 20));
-                cue((!cfg!(target_os = "linux") || !node.rect.is_empty()).then(|| node.center()), &summary, true)?;
+                cue((!node.rect.is_empty()).then(|| node.center()), &summary, true)?;
                 match self.uia.select(&node.id).await {
                     Ok(res) if res.used_pattern => output = res.message,
                     _ => {
@@ -1381,7 +1336,7 @@ impl ToolExecutor {
                     .and_then(|s| s.find_node(id, name))
                     .ok_or_else(|| anyhow!("expand target not found"))?;
                 summary = format!("{} \"{}\"", if expand { "Expanding" } else { "Collapsing" }, short_label(&node.name, 18));
-                cue((!cfg!(target_os = "linux") || !node.rect.is_empty()).then(|| node.center()), &summary, true)?;
+                cue((!node.rect.is_empty()).then(|| node.center()), &summary, true)?;
                 match self.uia.expand(&node.id, expand).await {
                     Ok(res) if res.used_pattern => output = res.message,
                     _ => {
@@ -1416,7 +1371,6 @@ impl ToolExecutor {
                     last_snap.and_then(|snap| viewport_hover_point(snap))
                 });
                 summary = format!("Pressing {}", keys);
-                cue(hover_xy.or_else(focus), &summary, false)?;
                 #[cfg(target_os = "linux")]
                 if frame_follows_keys {
                     // Never steal focus to continue a rapid sequence after a
@@ -1486,7 +1440,8 @@ impl ToolExecutor {
                     )?;
                     scroll_panel_rect = Some(panel_rect);
                     scroll_point = Some(point);
-                    cue(Some(point), &summary, false)?;
+                    // An inferred viewport center is not a visible target.
+                    cue((explicit_xy.is_some() || id.is_some() || name.is_some()).then_some(point), &summary, false)?;
                     // Chromium/Electron UIA ScrollPattern frequently reports success without moving
                     // web scrollers (e.g. LinkedIn/YouTube/Dia). Use hardware SendInput wheel at target
                     // directly for browser/Electron hosts, and UIA ScrollPattern for native Win32 lists.
@@ -1536,7 +1491,7 @@ impl ToolExecutor {
                     let (fg_hwnd, l, t, r, b) = foreground_window_rect()
                         .ok_or_else(|| anyhow!("Scroll requires an active foreground window"))?;
                     let center = explicit_xy.unwrap_or(((l + r) / 2, (t + b) / 2));
-                    cue(Some(center), &summary, false)?;
+                    cue(None, &summary, false)?;
                     ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, tool)?;
                     mouse_scroll(fg_hwnd, center, dir, amount)?;
                     output = format!("Sent scroll {} x{} at ({},{})", dir, amount, center.0, center.1);
@@ -2071,9 +2026,6 @@ impl ToolExecutor {
                     shot.img_height.max(1),
                     extra.join(" ")
                 );
-                #[cfg(not(target_os = "linux"))]
-                cue(Some((shot.orig_left + shot.orig_width as i32 / 2,
-                    shot.orig_top + shot.orig_height as i32 / 2)), action_label(tool), false)?;
                 if attach {
                     let b64_len = shot.base64_data.len() as u64;
                     image_meta = Some(ExecutedImageMeta {
@@ -2608,9 +2560,6 @@ impl ToolExecutor {
                     if extra_note.is_empty() { String::new() } else { format!(" {extra_note}") },
                     som_note
                 );
-                #[cfg(not(target_os = "linux"))]
-                cue(Some((shot.orig_left + shot.orig_width as i32 / 2,
-                    shot.orig_top + shot.orig_height as i32 / 2)), action_label(tool), false)?;
                 let cap_ms = cap_t0.elapsed().as_millis() as u64;
                 let b64_len = shot.base64_data.len() as u64;
                 image_meta = Some(ExecutedImageMeta {
@@ -3769,17 +3718,6 @@ pub(crate) fn parse_draw_strokes_args(args: &Value) -> Result<Vec<Vec<(i32, i32)
         ));
     }
     Ok(strokes)
-}
-
-// Non-spatial actions appear near the upper-left of the active window, away from the notch.
-#[cfg(not(target_os = "linux"))]
-fn action_anchor(snap: Option<&UiSnapshot>) -> (i32, i32) {
-    let bounds = snap.map(|s| &s.window).filter(|w| !w.is_minimized && !w.rect.is_empty())
-        .map(|w| (w.rect.left, w.rect.top, w.rect.right, w.rect.bottom))
-        .or_else(|| foreground_window_rect().map(|(_, l, t, r, b)| (l, t, r, b)));
-    bounds.map_or((96, 144), |(l, t, r, b)| {
-        (l + ((r - l) / 4).min(96), t + ((b - t) / 3).min(154))
-    })
 }
 
 /// Computes a clean, chrome-free content/canvas crop region for Paint, Blender 3D Viewport,
