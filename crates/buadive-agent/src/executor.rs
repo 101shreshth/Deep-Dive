@@ -2210,15 +2210,9 @@ impl ToolExecutor {
                         }
                     }
                 }
-                let anchor = items.first().and_then(|item| match item {
-                    AnnotationItem::Box { x, y, width, height, .. } => Some((x + width, y + height)),
-                    AnnotationItem::Label { x, y, .. } => Some((*x, y + 32)),
-                    AnnotationItem::Arrow { to_x, to_y, .. } => Some((*to_x, *to_y)),
-                    AnnotationItem::Circle { cx, cy, .. } => Some((*cx, *cy)),
-                    AnnotationItem::Line { points, .. } => points.first().copied(),
-                });
-                cue(anchor, "", false)?;
-                let count = show_screen_annotations(items, duration_ms, append)?;
+                let count = buadive_cursor::annotate::show_with_pointer(
+                    items, duration_ms, append, cursor, cfg.cursor_glide_ms,
+                )?;
                 summary = format!("Highlighted {} item(s) on screen", count);
                 output = if duration_ms == 0 {
                     format!("Drew {} persistent click-through annotation(s) on screen.", count)

@@ -72,6 +72,7 @@ enum AnnotateCmd {
         items: Vec<AnnotationItem>,
         duration_ms: u64,
         append: bool,
+        ink: Option<Ink>,
     },
     Clear,
 }
@@ -105,12 +106,32 @@ pub fn show_screen_annotations(
     duration_ms: u64,
     append: bool,
 ) -> Result<usize> {
+    show_with_pointer(items, duration_ms, append, None, 0)
+}
+
+/// Preview the stroke independently of native input. Numbered controls and
+/// large multi-mark overlays appear immediately so they remain usable.
+pub fn show_with_pointer(
+    items: Vec<AnnotationItem>, duration_ms: u64, append: bool,
+    cursor: Option<&crate::CursorAnimator>, glide_ms: u64,
+) -> Result<usize> {
     if items.is_empty() {
         return Err(anyhow!("annotate_screen requires at least one annotation item"));
     }
     let count = items.len();
-    overlay_tx()?
-        .send(AnnotateCmd::Show {
+    let tx = overlay_tx()?;
+    let ink = cursor.and_then(|c| {
+        if count == 1 {
+            if let Some(ink) = Ink::new(&items[0], Instant::now(), glide_ms) {
+                c.trace(ink.clone());
+                return Some(ink);
+            }
+        }
+        c.hide();
+        None
+    });
+    tx.send(AnnotateCmd::Show {
+            ink,
             items,
             duration_ms,
             append,
@@ -127,73 +148,69 @@ pub fn clear_screen_annotations() -> Result<()> {
     Ok(())
 }
 
-fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
-    let font = inter(true);
-    let panel = Panel::new("BUADiveScreenAnnotateClass", "BUADive Screen Annotations")?;
-    let mut active_items: Vec<AnnotationItem> = Vec::new();
-    let mut expires_at: Option<Instant> = None;
-    let mut visible = false;
+/// Render a partially drawn last item without redrawing earlier marks from scratch in time.
+pub fn annotation_frame(
+    items: &[AnnotationItem], ink: Option<&Ink>, now: Instant,
+) -> Option<(i32, i32, Pixmap)> {
+    if let Some(ink) = ink.filter(|ink| now < ink.end()) {
+        let (last, previous) = items.split_last()?;
+        if ink.progress(now) <= 0. {
+            return render_annotations(previous, inter(true));
+        }
+        let mut visible = previous.to_vec();
+        visible.push(ink.partial(last, now));
+        return render_annotations(&visible, inter(true));
+    }
+    render_annotations(items, inter(true))
+}
 
+fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
+    let panel = Panel::new("BUADiveScreenAnnotateClass", "BUADive Screen Annotations")?;
+    let mut items = Vec::new();
+    let mut expires: Option<Instant> = None;
+    let mut ink: Option<Ink> = None;
+    let mut visible = false;
+    let mut cached = None;
     loop {
         pump_messages();
-        let wait = if visible {
-            Duration::from_millis(45)
-        } else {
-            Duration::from_millis(120)
-        };
-
-        let mut dirty = false;
-        match rx.recv_timeout(wait) {
-            Ok(AnnotateCmd::Show {
-                items,
-                duration_ms,
-                append,
-            }) => {
-                if append {
-                    active_items.extend(items);
-                } else {
-                    active_items = items;
-                }
-                expires_at = if duration_ms == 0 {
-                    None
-                } else {
-                    Some(Instant::now() + Duration::from_millis(duration_ms.clamp(500, 120_000)))
-                };
+        let fading = expires.is_some_and(|end| end.saturating_duration_since(Instant::now()) <= Duration::from_millis(175));
+        let wait = if ink.is_some() || fading { 14 } else { 100 };
+        let mut dirty = ink.is_some();
+        match rx.recv_timeout(Duration::from_millis(wait)) {
+            Ok(AnnotateCmd::Show { items: added, duration_ms, append, ink: trace }) => {
+                if !append { items.clear(); }
+                items.extend(added);
+                // Avoid repeatedly uploading a full virtual desktop to a layered window.
+                ink = trace.filter(|_| compute_bounds(&items).is_some_and(|(_,_,w,h)| w*h <= 1_200_000));
+                let end = ink.as_ref().map_or_else(Instant::now, Ink::end);
+                expires = (duration_ms != 0).then(|| end + Duration::from_millis(duration_ms.clamp(500, 120_000)));
                 dirty = true;
             }
-            Ok(AnnotateCmd::Clear) => {
-                active_items.clear();
-                expires_at = None;
-                if visible {
-                    panel.set_visible(false);
-                    visible = false;
-                }
-            }
+            Ok(AnnotateCmd::Clear) => expires = Some(Instant::now()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-
-        if visible {
-            if let Some(exp) = expires_at {
-                if Instant::now() >= exp {
-                    active_items.clear();
-                    expires_at = None;
-                    panel.set_visible(false);
-                    visible = false;
-                    dirty = false;
-                }
-            }
+        let now = Instant::now();
+        let alpha = expires.map_or(1., |end| (end.saturating_duration_since(now).as_secs_f32()/0.16).min(1.));
+        if alpha <= 0. {
+            items.clear();
+            expires = None;
+            ink = None;
+            cached = None;
+        } else if dirty {
+            cached = annotation_frame(&items, ink.as_ref(), now);
+            if ink.as_ref().is_some_and(|stroke| now >= stroke.end()) { ink = None; }
         }
-
-        if dirty && !active_items.is_empty() {
-            if let Some((ox, oy, pixmap)) = render_annotations(&active_items, font) {
-                panel.present(ox, oy, &pixmap, 1.0);
+        if let Some((x,y,frame)) = cached.as_ref() {
+            if dirty || alpha < 1. { panel.present(*x, *y, frame, alpha); }
+            if !visible {
                 panel.raise();
-                if !visible {
-                    panel.set_visible(true);
-                    visible = true;
-                }
+                panel.set_visible(true);
+                visible = true;
             }
+        } else if visible {
+            panel.set_visible(false);
+            visible = false;
         }
     }
     Ok(())
