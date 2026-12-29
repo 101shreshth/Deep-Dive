@@ -469,12 +469,18 @@ fn compact_output_target_h(output: &str, show: bool, font: Option<&Font>, scale:
     reply_height(&compact_output_lines(output, font, scale))
 }
 
+// Keep navigation stationary and avoid leaving a single orphan line on the last page.
+fn reply_page_size(count: usize) -> usize {
+    let pages = count.div_ceil(REPLY_PAGE_LINES).max(1);
+    count.div_ceil(pages).max(1)
+}
+
 fn reply_height(lines: &[String]) -> f32 {
     if lines.is_empty() {
         return 0.0;
     }
     let nav = if lines.len() > REPLY_PAGE_LINES { REPLY_NAV_H } else { 0. };
-    let n = lines.len().min(REPLY_PAGE_LINES) as f32;
+    let n = reply_page_size(lines.len()) as f32;
     (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT + nav).max(34.0)
 }
 
@@ -581,7 +587,8 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
                 }
                 return if cfg!(windows) { NotchHit::TypeBox } else { NotchHit::ToggleMode };
             }
-            return NotchHit::ToggleMode;
+            // Reading or selecting a page must never change the saved notch mode.
+            return NotchHit::None;
         }
         return NotchHit::None;
     }
@@ -1639,7 +1646,8 @@ fn paint_compact_notch(
             let px = 11.8 * scale;
             let pages = lines.len().div_ceil(REPLY_PAGE_LINES);
             let page = rows.output_page.min(pages.saturating_sub(1));
-            if pages > 1 && extra_h >= REPLY_PAGE_LINES as f32 * COMPACT_OUT_LINE_H + 35. {
+            let page_size = reply_page_size(lines.len());
+            if pages > 1 && extra_h >= page_size as f32 * COMPACT_OUT_LINE_H + 35. {
                 let baseline = ((lh - 11.) * scale) as i32;
                 let number = format!("{} / {pages}", page + 1);
                 for (label, x, enabled) in [
@@ -1651,7 +1659,7 @@ fn paint_compact_notch(
                     draw_text(&mut frame, fr, label, px, (x * scale) as i32, baseline, scale_rgb(color, out_alpha));
                 }
             }
-            let visible = lines.chunks(REPLY_PAGE_LINES).nth(page).unwrap_or_default();
+            let visible = lines.chunks(page_size).nth(page).unwrap_or_default();
             for (i, line) in visible.iter().enumerate() {
                 let ly = top_y + COMPACT_OUT_PAD_TOP + 11.5 + (i as f32) * COMPACT_OUT_LINE_H;
                 if ly + 4.0 > lh {
@@ -2217,7 +2225,12 @@ fn reading_drawer_preserves_every_page_and_long_words() {
     let lines = compact_output_lines(&long, None, 1.);
     assert!(lines.len() > 47);
     assert_eq!(lines.concat(), long.replace('\n', ""));
-    assert_eq!(lines.chunks(REPLY_PAGE_LINES).count(), lines.len().div_ceil(REPLY_PAGE_LINES));
+    assert_eq!(reply_page_size(19), 10);
+    for count in 1..512 {
+        let size = reply_page_size(count);
+        assert!(size <= REPLY_PAGE_LINES);
+        assert_eq!(count.div_ceil(size), count.div_ceil(REPLY_PAGE_LINES));
+    }
     assert!(compact_output_target_h(&long, true, None, 1.) < 350.);
 }
 
@@ -2507,8 +2520,12 @@ pub fn preview(path: &str) -> Result<()> {
         "If the target moved, Windows may offer to find it. Check the suggested path before accepting it.\n",
         "For a shortcut to a website, the Web Document tab shows the address instead.\n",
         "If you want the original file, choose Open file location. That opens the folder containing it and selects the file for you.\n",
-        "You can rename a shortcut without changing the name of the original file."
+        "You can rename a shortcut without changing the name of the original file.\n",
+        "To make another shortcut, right-click the file and choose Show more options, then Send to and Desktop (create shortcut).\n",
+        "That gives you another link to the same file. Changes made through either shortcut appear in both places."
+
     );
+    debug_assert!(compact_output_lines(answer, regular, 1.5).len() > REPLY_PAGE_LINES);
     let compact_samples = [
         ("reply", NotchRows {
             compact: true, listening: false, running: false, speaking: false,
