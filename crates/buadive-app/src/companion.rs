@@ -197,6 +197,33 @@ impl AppDeps {
     }
 }
 
+/// One clipboard owner that lives as long as the app.
+///
+/// X11 clipboard contents are served by the owning process. Creating a fresh
+/// `arboard::Clipboard` per copy meant its owner window was destroyed right after
+/// arboard's 100 ms handover wait, so Klipper — which reads the clipboard
+/// synchronously on plasmashell's main thread — could miss it and stall the whole
+/// shell in `QXcbClipboard::waitForClipboardEvent()` (KDE bug 446581). A single
+/// long-lived owner answers clipboard-manager requests immediately and keeps the
+/// copied text available after the click.
+fn write_clipboard(text: &str) -> Result<(), arboard::Error> {
+    static CLIPBOARD: parking_lot::Mutex<Option<arboard::Clipboard>> = parking_lot::Mutex::new(None);
+    let mut guard = CLIPBOARD.lock();
+    if guard.is_none() {
+        *guard = Some(arboard::Clipboard::new()?);
+    }
+    let clipboard = guard.as_mut().expect("clipboard was just initialized");
+    #[cfg(target_os = "linux")]
+    let result = {
+        use arboard::SetExtLinux;
+        // Keep large run data out of Klipper's history (KDE's password-manager hint).
+        clipboard.set().exclude_from_history().text(text.to_owned())
+    };
+    #[cfg(not(target_os = "linux"))]
+    let result = clipboard.set_text(text.to_owned());
+    result
+}
+
 pub struct CompanionState {
     deps: Option<Arc<AppDeps>>,
     app_handle: Option<AppHandle<CompanionState>>,
@@ -658,7 +685,7 @@ impl CompanionState {
     }
 
     fn copy_text(&mut self, payload: &str, label: &str) {
-        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(payload.to_string())) {
+        match write_clipboard(payload) {
             Ok(_) => self.toast = Some(format!("Copied {} to clipboard", label)),
             Err(e) => self.toast = Some(format!("Clipboard error: {}", e)),
         }
