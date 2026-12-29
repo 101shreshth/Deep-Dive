@@ -2629,6 +2629,9 @@ impl AgentHarness {
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
                 turn_prompt.push_str(&snap.to_compact_prompt(90));
             }
+            if cfg.realtime_mode || cfg.reasoning_effort == buadive_core::ReasoningEffort::None {
+                turn_prompt.push_str("\n[REAL-TIME FAST PATH]: Keep reasoning near zero and emit {\"steps\":[...]} immediately. Do not add precautionary wait or snippet/screenshot calls after routine typing or keypresses; batch deterministic actions (e.g., 6-12 directional keys in grid games, or final type_text + done when speech is final).");
+            }
             turn_prompt.push_str("\nReply with ONE JSON object for the next action (or {\"done\":\"<verified summary>\"} only after the action actually succeeded):");
 
             // Dive 5 Phase D5.2b — Tier 0.5 Local Sub-1B CPU Reflex Bridge (`Dive-Reflex-0.6B`).
@@ -2976,47 +2979,25 @@ impl AgentHarness {
                 turn_prompt = format!("Review only. Goal: {}\nExecuted: {}\n{}\nReturn one JSON object. Do not repeat the drawing.",
                     input.text, last_action_report, auto_shot_note.lines().next().unwrap_or(""));
             }
-            // Smart Adaptive Effort in Ultra-Fast mode:
-            // Keep instant zero-think `Off` ONLY for short, single-step, unambiguous DOM turns
-            // (0 prior actions in THIS task, <=8 words, no images/dictation/drawing/highlight/games).
-            // Automatically use `Low` on multi-step, visual, dictation, correction, highlight,
-            // drawing, game, or recovery turns so intelligence stays razor-sharp!
-            let needs_smart_reasoning = {
-                let low = input.text.trim().to_ascii_lowercase();
-                let wc = low.split_whitespace().count();
-                wc > 8
-                    || !pending_images.is_empty()
-                    || crate::plan_guard::goal_is_highlight_only(&input.text)
-                    || drawing_request(&input.text)
-                    || drawing_follow_up(&input.text)
-                    || [
-                        "write ", "type ", "say ", "reply ", "send ", "message ", "color ",
-                        "colour ", "chess", "play ", "not ", "no,", "wrong", "instead",
-                        "highlight", "annotate", "screenshot", "snippet", " and ", " then ",
-                    ]
-                    .iter()
-                    .any(|kw| low.contains(kw))
-            };
+            // Respect explicit Effort=Off (`ReasoningEffort::None`) in Ultra-Fast / Real-Time mode!
+            // Previously bumping on `task_actions_taken >= 1` or common verbs ("type", "play", "and",
+            // "color", >8 words) forced Low thinking (3.5s-7.8s/turn) on nearly every normal turn.
+            // Only step up Off -> Low when actually recovering from a failure/repeat/parse error!
             let adaptive_effort_bump = cfg.ultra_fast_mode
                 && cfg.reasoning_effort == buadive_core::ReasoningEffort::None
-                && (!recovery_note.is_empty()
-                    || repeat_count > 0
-                    || parse_failures > 0
-                    || task_actions_taken >= 1
-                    || needs_smart_reasoning);
+                && (!recovery_note.is_empty() || repeat_count > 0 || parse_failures > 0);
             let turn_effort = if adaptive_effort_bump {
                 self.traces.push_event(
                     &run_id,
                     TraceEvent::new(
                         step,
                         TraceEventKind::LocalDecision,
-                        "Adaptive effort → Low",
+                        "Adaptive effort → Low (recovery)",
                         format!(
-                            "Ultra-Fast stepped up Off → Low (task_actions={}, smart={}, recovery={}, repeats={}) to preserve accuracy.",
-                            task_actions_taken,
-                            needs_smart_reasoning,
+                            "Stepped up Off → Low for recovery (recovery={}, repeats={}, parse_failures={}).",
                             !recovery_note.is_empty(),
-                            repeat_count
+                            repeat_count,
+                            parse_failures
                         ),
                     ),
                 );
@@ -8265,12 +8246,49 @@ fn track_scroll(
             action.output.push_str(" [unchanged at probable boundary, do not repeat]");
         }
         _ => {
-            if prior.is_some() {
-                if let Some(t) = record.verified_scroll.as_mut() { t.consecutive_unchanged += 1; }
-            } else { record.invalidate_scroll_target(); }
-            action.output.push_str(" [movement unconfirmed. Check the panel before repeating.]");
+            // Virtualized Electron/web views (e.g. T3 Code Conversation, Google Docs, PDFs) often
+            // omit per-line UIA rows inside the scrollable pane even though pixels visibly scrolled.
+            // Accept strong CV tile movement (>=8/48 tiles, well above 1-3 tile tooltips/clocks)
+            // as verified visual scroll so local scroll commands finish cleanly in 0 cloud calls!
+            if !action.aborted_by_user
+                && action.cv_checked
+                && parse_cv_changed_tiles(&action.output).is_some_and(|tiles| tiles >= 8)
+            {
+                action.observed_effect = true;
+                action.output.push_str(" [verified visual scroll]");
+                record.record_verified_scroll(crate::task_record::VerifiedScrollTarget {
+                    hwnd: new.window.hwnd,
+                    document_url: url,
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                    point_x: x,
+                    point_y: y,
+                    last_direction: direction.to_string(),
+                    visible_rows: Vec::new(),
+                    opener_name: None,
+                    generation,
+                    verified_at_ms: panel_clock_ms(),
+                    consecutive_unchanged: 0,
+                });
+            } else {
+                if prior.is_some() {
+                    if let Some(t) = record.verified_scroll.as_mut() { t.consecutive_unchanged += 1; }
+                } else { record.invalidate_scroll_target(); }
+                action.output.push_str(" [movement unconfirmed. Check the panel before repeating.]");
+            }
         }
     }
+}
+
+/// Extracts changed tile count `N` from `[CV: screen changed (N/48 tiles, ...)]`.
+fn parse_cv_changed_tiles(output: &str) -> Option<usize> {
+    let marker = "[CV: screen changed (";
+    let start = output.find(marker)? + marker.len();
+    let rest = &output[start..];
+    let slash = rest.find('/')?;
+    rest[..slash].trim().parse::<usize>().ok()
 }
 
 /// Limit the optimization to an explicitly planned image after bare keys.
@@ -8487,4 +8505,18 @@ fn standby_session_prewarm_waits_for_rollover_window() {
     for turn in 6..=10 {
         assert!(should_prewarm_standby_session(turn, 7));
     }
+}
+
+#[test]
+fn parses_cv_changed_tile_counts_for_visual_scroll_verification() {
+    assert_eq!(
+        parse_cv_changed_tiles(
+            "Sent scroll down x3 at (1536,912) [CV: screen changed (20/48 tiles, onset 18ms, settled in 271ms)]"
+        ),
+        Some(20)
+    );
+    assert_eq!(
+        parse_cv_changed_tiles("Sent scroll down x3 [CV: no visual screen change in 110ms]"),
+        None
+    );
 }
