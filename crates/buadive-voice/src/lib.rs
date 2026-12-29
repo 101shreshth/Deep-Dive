@@ -12,6 +12,8 @@ pub mod ring;
 pub mod silero;
 pub mod speaker;
 pub mod speech_out;
+mod playback;
+pub use playback::play_speech;
 pub mod steerer;
 pub mod vad;
 
