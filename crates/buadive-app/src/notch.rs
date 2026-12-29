@@ -111,6 +111,7 @@ struct NotchRows<'a> {
     output: &'a str,
     show_compact_output: bool,
     output_page: usize,
+    reply_lines: &'a [String],
     network_badge: Option<&'a str>,
     cli_startup: Option<&'a str>,
     speaking: bool,
@@ -227,6 +228,8 @@ struct NotchWindowState {
     tracking_mouse: bool,
     output_page: usize,
     page_timestamp: Option<Instant>,
+    page_scale: f32,
+    reply_lines: Vec<String>,
     dismissed_output_at: Option<Instant>,
     animation_origin: Instant,
     mic_until: Option<Instant>,
@@ -287,6 +290,8 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         tracking_mouse: false,
         output_page: 0,
         page_timestamp: None,
+        page_scale: 0.,
+        reply_lines: Vec::new(),
         dismissed_output_at: None,
         animation_origin: Instant::now(),
         mic_until: None,
@@ -461,7 +466,10 @@ fn compact_output_target_h(output: &str, show: bool, font: Option<&Font>, scale:
     if !show {
         return 0.0;
     }
-    let lines = compact_output_lines(output, font, scale);
+    reply_height(&compact_output_lines(output, font, scale))
+}
+
+fn reply_height(lines: &[String]) -> f32 {
     if lines.is_empty() {
         return 0.0;
     }
@@ -552,7 +560,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
                 return NotchHit::HideOutput;
             }
             if ly >= total_h - REPLY_NAV_H && ly <= total_h {
-                let count = compact_output_lines(&live.output_text, st.font_reg, st.scale).len();
+                let count = st.reply_lines.len();
                 if count > REPLY_PAGE_LINES {
                     return if lx < 90. && st.output_page > 0 {
                         NotchHit::ReplyPage(st.output_page - 1)
@@ -912,6 +920,14 @@ fn tick_notch_animation(hwnd: Window) {
         if st.page_timestamp != live.output_updated_at {
             st.output_page = 0;
             st.page_timestamp = live.output_updated_at;
+            st.reply_lines.clear();
+        }
+        if !compact_output_visible {
+            st.reply_lines.clear();
+        } else if st.reply_lines.is_empty() || st.page_scale != st.scale {
+            st.page_scale = st.scale;
+            st.reply_lines = compact_output_lines(&live.output_text, st.font_reg, st.scale);
+            st.output_page = st.output_page.min(st.reply_lines.len().div_ceil(REPLY_PAGE_LINES).saturating_sub(1));
         }
         let output_active = compact_output_visible;
         let compact = is_effective_compact(st, live.running, listening, output_active, cli_booting);
@@ -936,6 +952,7 @@ fn tick_notch_animation(hwnd: Window) {
             tools: &live.tool_text,
             tool_history: &live.tool_history,
             output: &live.output_text,
+            reply_lines: &st.reply_lines,
             output_page: st.output_page,
             show_compact_output: compact && compact_output_visible,
             partial: voice.partial_transcript.trim(),
@@ -951,7 +968,7 @@ fn tick_notch_animation(hwnd: Window) {
         let target_extra = if !st.expanded {
             0.0
         } else if compact {
-            compact_output_target_h(&live.output_text, compact_output_visible, st.font_reg, st.scale)
+            reply_height(&st.reply_lines)
         } else {
             target_extra_height(st.expanded_row, &rows, st.font_reg, st.scale)
         };
@@ -1075,6 +1092,7 @@ fn render_and_present(hwnd: Window) {
         tools,
         tool_history: &live.tool_history,
         output: &live.output_text,
+        reply_lines: &st.reply_lines,
         output_page: st.output_page,
         show_compact_output: compact && compact_output_visible,
         partial: voice.partial_transcript.trim(),
@@ -1613,7 +1631,11 @@ fn paint_compact_notch(
 
         // Wrapped monochrome agent reply text
         if let Some(fr) = face_reg {
-            let lines = compact_output_lines(rows.output, Some(fr), scale);
+            let fallback;
+            let lines = if rows.reply_lines.is_empty() {
+                fallback = compact_output_lines(rows.output, Some(fr), scale);
+                &fallback[..]
+            } else { rows.reply_lines };
             let px = 11.8 * scale;
             let pages = lines.len().div_ceil(REPLY_PAGE_LINES);
             let page = rows.output_page.min(pages.saturating_sub(1));
@@ -2127,6 +2149,7 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         tools: "",
         tool_history: &[],
         output: "",
+        reply_lines: &[],
         output_page: 0,
         show_compact_output: false,
         partial: "",
@@ -2424,6 +2447,7 @@ pub fn preview(path: &str) -> Result<()> {
         tools: "Drawing the roof and windows",
         tool_history: &history,
         output: "Drew the house in Paint with a red roof and two windows.",
+        reply_lines: &[],
         output_page: 0,
         show_compact_output: false,
         partial: "",
