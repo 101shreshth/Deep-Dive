@@ -40,7 +40,8 @@ const COMPACT_H: i32 = 36;
 const COMPACT_OUT_PAD_TOP: f32 = 8.0;
 const COMPACT_OUT_LINE_H: f32 = 16.0;
 const COMPACT_OUT_PAD_BOT: f32 = 11.0;
-const COMPACT_OUT_MAX_LINES: usize = 5;
+const REPLY_PAGE_LINES: usize = 18;
+const REPLY_NAV_H: f32 = 28.;
 const EXP_W: i32 = 492;
 const EXP_BASE_H: i32 = 114;
 const ROW1_Y0: f32 = 6.0;
@@ -109,6 +110,7 @@ struct NotchRows<'a> {
     tool_history: &'a [String],
     output: &'a str,
     show_compact_output: bool,
+    output_page: usize,
     network_badge: Option<&'a str>,
     cli_startup: Option<&'a str>,
     speaking: bool,
@@ -127,6 +129,7 @@ enum NotchHit {
     Mic,
     TypeBox,
     HideOutput,
+    ReplyPage(usize),
     ToggleMode,
 }
 
@@ -222,6 +225,8 @@ struct NotchWindowState {
     hovered_stop: bool,
     hovered_hide: bool,
     tracking_mouse: bool,
+    output_page: usize,
+    page_timestamp: Option<Instant>,
     dismissed_output_at: Option<Instant>,
     animation_origin: Instant,
     mic_until: Option<Instant>,
@@ -280,6 +285,8 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         hovered_stop: false,
         hovered_hide: false,
         tracking_mouse: false,
+        output_page: 0,
+        page_timestamp: None,
         dismissed_output_at: None,
         animation_origin: Instant::now(),
         mic_until: None,
@@ -447,7 +454,7 @@ fn compact_output_lines(output: &str, font: Option<&Font>, scale: f32) -> Vec<St
     }
     let max_w = (COMPACT_W as f32 - 74.0) * scale;
     let px = 11.8 * scale;
-    wrap_text_lines(trimmed, font, px, max_w, COMPACT_OUT_MAX_LINES)
+    wrap_text_lines(trimmed, font, px, max_w, usize::MAX)
 }
 
 fn compact_output_target_h(output: &str, show: bool, font: Option<&Font>, scale: f32) -> f32 {
@@ -458,8 +465,9 @@ fn compact_output_target_h(output: &str, show: bool, font: Option<&Font>, scale:
     if lines.is_empty() {
         return 0.0;
     }
-    let n = lines.len().clamp(1, COMPACT_OUT_MAX_LINES) as f32;
-    (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT).max(34.0)
+    let nav = if lines.len() > REPLY_PAGE_LINES { REPLY_NAV_H } else { 0. };
+    let n = lines.len().min(REPLY_PAGE_LINES) as f32;
+    (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT + nav).max(34.0)
 }
 
 fn compact_hide_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
@@ -542,6 +550,18 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
             let (hx0, hy0, hx1, hy1) = compact_hide_button_bounds(lw);
             if lx >= hx0 - 4.0 && lx <= hx1 + 4.0 && ly >= hy0 - 3.0 && ly <= hy1 + 4.0 {
                 return NotchHit::HideOutput;
+            }
+            if ly >= total_h - REPLY_NAV_H && ly <= total_h {
+                let count = compact_output_lines(&live.output_text, st.font_reg, st.scale).len();
+                if count > REPLY_PAGE_LINES {
+                    return if lx < 90. && st.output_page > 0 {
+                        NotchHit::ReplyPage(st.output_page - 1)
+                    } else if lx > lw - 90. && st.output_page + 1 < count.div_ceil(REPLY_PAGE_LINES) {
+                        NotchHit::ReplyPage(st.output_page + 1)
+                    } else {
+                        NotchHit::None
+                    };
+                }
             }
         }
         if lx >= 0.0 && lx <= lw && ly >= 0.0 && ly <= total_h {
@@ -664,6 +684,11 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
             }
             st.stop_flash_until = Some(Instant::now() + Duration::from_millis(240));
             start_animation(hwnd, st);
+            drop(guard);
+            render_and_present(hwnd);
+        }
+        NotchHit::ReplyPage(page) => {
+            st.output_page = page;
             drop(guard);
             render_and_present(hwnd);
         }
@@ -884,6 +909,10 @@ fn tick_notch_animation(hwnd: Window) {
             live.output_updated_at,
             st.dismissed_output_at,
         );
+        if st.page_timestamp != live.output_updated_at {
+            st.output_page = 0;
+            st.page_timestamp = live.output_updated_at;
+        }
         let output_active = compact_output_visible;
         let compact = is_effective_compact(st, live.running, listening, output_active, cli_booting);
         #[cfg(target_os = "linux")]
@@ -907,6 +936,7 @@ fn tick_notch_animation(hwnd: Window) {
             tools: &live.tool_text,
             tool_history: &live.tool_history,
             output: &live.output_text,
+            output_page: st.output_page,
             show_compact_output: compact && compact_output_visible,
             partial: voice.partial_transcript.trim(),
             network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
@@ -1045,6 +1075,7 @@ fn render_and_present(hwnd: Window) {
         tools,
         tool_history: &live.tool_history,
         output: &live.output_text,
+        output_page: st.output_page,
         show_compact_output: compact && compact_output_visible,
         partial: voice.partial_transcript.trim(),
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
@@ -1584,7 +1615,22 @@ fn paint_compact_notch(
         if let Some(fr) = face_reg {
             let lines = compact_output_lines(rows.output, Some(fr), scale);
             let px = 11.8 * scale;
-            for (i, line) in lines.iter().enumerate() {
+            let pages = lines.len().div_ceil(REPLY_PAGE_LINES);
+            let page = rows.output_page.min(pages.saturating_sub(1));
+            if pages > 1 && extra_h >= REPLY_PAGE_LINES as f32 * COMPACT_OUT_LINE_H + 35. {
+                let baseline = ((lh - 11.) * scale) as i32;
+                let number = format!("{} / {pages}", page + 1);
+                for (label, x, enabled) in [
+                    ("Previous", 16., page > 0),
+                    (number.as_str(), lw / 2. - 14., false),
+                    ("Next", lw - 45., page + 1 < pages),
+                ] {
+                    let color = if enabled { (239, 239, 241) } else { (133, 133, 142) };
+                    draw_text(&mut frame, fr, label, px, (x * scale) as i32, baseline, scale_rgb(color, out_alpha));
+                }
+            }
+            let visible = lines.chunks(REPLY_PAGE_LINES).nth(page).unwrap_or_default();
+            for (i, line) in visible.iter().enumerate() {
                 let ly = top_y + COMPACT_OUT_PAD_TOP + 11.5 + (i as f32) * COMPACT_OUT_LINE_H;
                 if ly + 4.0 > lh {
                     break;
@@ -2081,6 +2127,7 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         tools: "",
         tool_history: &[],
         output: "",
+        output_page: 0,
         show_compact_output: false,
         partial: "",
         network_badge: None,
@@ -2139,6 +2186,16 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
     assert_eq!(resolve_compact_phase(&reading).1, "Capturing screen");
     let planning = NotchRows { activity: Activity::Thinking, thinking: "Find the controls tab.\nNext.", ..reading };
     assert_eq!(resolve_compact_phase(&planning).1, "Find the controls tab.");
+}
+
+#[test]
+fn reading_drawer_preserves_every_page_and_long_words() {
+    let long = format!("{}{}", "A new line.\n".repeat(47), "end".repeat(70));
+    let lines = compact_output_lines(&long, None, 1.);
+    assert!(lines.len() > 47);
+    assert_eq!(lines.concat(), long.replace('\n', ""));
+    assert_eq!(lines.chunks(REPLY_PAGE_LINES).count(), lines.len().div_ceil(REPLY_PAGE_LINES));
+    assert!(compact_output_target_h(&long, true, None, 1.) < 350.);
 }
 
 #[test]
@@ -2367,6 +2424,7 @@ pub fn preview(path: &str) -> Result<()> {
         tools: "Drawing the roof and windows",
         tool_history: &history,
         output: "Drew the house in Paint with a red roof and two windows.",
+        output_page: 0,
         show_compact_output: false,
         partial: "",
         network_badge: None,

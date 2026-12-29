@@ -122,6 +122,7 @@ fn caption(frame: u32, motion: &mut NotchMotion) -> Pixmap {
         speech: "",
         partial: "",
         tool_history: &[],
+        output_page: 0,
         show_compact_output: false,
         network_badge: None,
         cli_startup: None,
