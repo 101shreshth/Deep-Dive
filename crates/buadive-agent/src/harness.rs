@@ -3148,7 +3148,7 @@ impl AgentHarness {
             #[cfg(target_os = "linux")]
             let directions_bg = Arc::clone(&directions);
             let snap_for_spec = last_snap.clone();
-            let cursor_for_spec = self.executor.cursor.clone();
+            let cursor_for_spec = self.executor.cursor.clone().filter(|_| cfg.animate_cursor);
             let spec_glide_ms = if cfg.realtime_mode { 0 } else { cfg.cursor_glide_ms.min(120) };
             let allow_thought_nav = cfg.speculative_thought_nav && stream_enabled && pinned_hwnd.is_none();
             let thought_nav_dedup: Arc<parking_lot::Mutex<Option<String>>> = Arc::new(parking_lot::Mutex::new(None));
