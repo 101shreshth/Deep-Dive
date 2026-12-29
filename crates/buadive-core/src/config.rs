@@ -266,6 +266,9 @@ pub struct VoiceConfig {
     /// Auto-start always-on mic on app launch (pressing Alt+Shift+Space always toggles always-on mic ON/OFF)
     #[serde(default = "default_false")]
     pub always_listening: bool,
+    /// Keep local recognition in command-only standby when normal listening is off.
+    #[serde(default)]
+    pub wake_on_hey_dive: bool,
     /// Preferred microphone device name (`None` = system default input device)
     #[serde(default)]
     pub input_device: Option<String>,
@@ -366,6 +369,7 @@ impl Default for VoiceConfig {
         Self {
             enabled: true,
             always_listening: false,
+            wake_on_hey_dive: false,
             input_device: None,
             raw_microphone: false,
             transcribe_dll_path,
@@ -1221,6 +1225,7 @@ mod tests {
         assert_eq!(cfg.voice.steer_word_stride, 3);
         assert!(cfg.voice.contextual_correction);
         assert!(!cfg.voice.speaker_filter_enabled);
+        assert!(!cfg.voice.wake_on_hey_dive);
         assert_eq!(cfg.voice.feedback_mode, VoiceFeedbackMode::Silent);
         assert!(cfg.streaming_execution);
         assert_eq!(cfg.pointer_independent_mode, cfg!(windows));
