@@ -178,6 +178,14 @@ impl NotchMotion {
         Self { lift, ..Self::default() }
     }
 
+    // Idle repaints can run without an animation tick, e.g. after losing focus.
+    // Keep the painted silhouette and platform inset on the same saved setting.
+    fn sync_idle_lift(&mut self, floating: bool) {
+        if self.open.value == 0. && !self.pressed {
+            self.lift = Self::new(floating).lift;
+        }
+    }
+
     fn advance(&mut self, expanded: bool, compact: bool, extra: f32, dt: f32, reduced: bool) -> bool {
         // A held idle notch grows by about 22 x 3 points, below the content reveal.
         // Release retargets these same springs so even a quick tap carries its velocity.
@@ -192,6 +200,22 @@ impl NotchMotion {
         let detail = self.detail.advance(detail_target, dt, reduced);
         let drawer = self.drawer.advance(extra, dt, reduced);
         open && detail && drawer
+    }
+
+    // Follow the visible layout on reversals. Both layouts meet at the wave.
+    fn shows_compact(self) -> bool {
+        self.detail.value < 0.58 * self.open.value
+    }
+
+    fn compact_opacity(self) -> f32 {
+        reveal(self.open.value, 0.48) * (1. - reveal(self.detail.value / 0.58, 0.12))
+    }
+
+    fn header_y(self) -> f32 {
+        let idle = IDLE_H as f32 * 0.5;
+        let compact = COMPACT_H as f32 * 0.5;
+        let detailed = ROW1_Y0 + ROW1_H * 0.5;
+        idle + (compact - idle) * self.open.value + (detailed - compact) * self.detail.value
     }
 
     // Detailed mode extends the compact shell. Both contributions decay on collapse.
@@ -319,7 +343,7 @@ fn start_animation(hwnd: Window, st: &mut NotchWindowState) {
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
-        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+        st.mic_until = on.then(|| Instant::now() + Duration::from_millis(1400));
         if on {
             // DIVE2 §1: Trigger concurrent UIA, readiness, and network preparation on mic activation!
             st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
@@ -466,7 +490,7 @@ fn stop_icon_bounds(motion: NotchMotion, compact: bool) -> (f32, f32, f32, f32) 
     let w = motion.width();
     if compact {
         let cx = w - 20.0;
-        let cy = (motion.height() - motion.drawer.value) * 0.5;
+        let cy = motion.header_y();
         return (cx - 17.0, cy - 17.0, cx + 17.0, cy + 17.0);
     }
     // Compact 24x24 circular stop icon button on top-right (Row 1), with generous click target
@@ -492,36 +516,18 @@ fn compute_row_geometry(expanded_row: Option<usize>, extra_h: f32) -> RowGeometr
 }
 
 fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> NotchHit {
-    if st.motion.open.value < 0.75 {
-        return NotchHit::None;
+    // The body can reverse a transition before the individual controls appear.
+    if st.motion.open.value <= 0.48 {
+        return NotchHit::ToggleMode;
     }
     let live = live_status(st);
     let listening = st.shared.voice.is_listening();
-    let active_provider = st.shared.config.read().provider.clone();
-    let cli_booting = st
-        .shared
-        .harness
-        .providers
-        .startup_status_for(&active_provider)
-        .is_some()
-        || live.activity == Activity::StartingCli;
     let compact_out = is_compact_output_visible(
         &live.output_text,
         live.output_updated_at,
         st.dismissed_output_at,
     );
-    let detailed_out = live.output_updated_at.is_some_and(|at| {
-        st.dismissed_output_at != Some(at)
-            && !live.output_text.trim().is_empty()
-            && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-    });
-    let compact = is_effective_compact(
-        st,
-        live.running,
-        listening,
-        compact_out || detailed_out,
-        cli_booting,
-    );
+    let compact = st.motion.shows_compact();
     let lx = client_x as f32 / st.scale.max(0.5);
     let ly = client_y as f32 / st.scale.max(0.5);
     // Always show / hit-test the Stop kill-switch button whenever a task is running OR mic is listening!
@@ -651,6 +657,7 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.hub.request_cancel();
             st.shared.voice.stop_listening();
+            st.mic_until = None;
             st.shared.harness.lens.clear();
             st.expanded_row = None;
             st.hovered_stop = false;
@@ -990,7 +997,11 @@ fn render_and_present(hwnd: Window) {
     let Some(st) = guard.as_mut() else { return };
     // Presenting would show the window again. The animation tick still runs while hidden,
     // because it is also what watches for Esc during a task.
-    if st.shared.config.read().hide_notch {
+    let (hidden, floating) = {
+        let cfg = st.shared.config.read();
+        (cfg.hide_notch, cfg.floating_notch)
+    };
+    if hidden {
         st.press_origin = None;
         st.motion.pressed = false;
         st.tracking_mouse = false;
@@ -1000,6 +1011,9 @@ fn render_and_present(hwnd: Window) {
         drop(guard);
         hide(hwnd);
         return;
+    }
+    if !st.timer_running {
+        st.motion.sync_idle_lift(floating);
     }
     let voice = st.shared.voice.ui_state();
     let live = live_status(st);
@@ -1011,29 +1025,12 @@ fn render_and_present(hwnd: Window) {
         .providers
         .startup_status_for(&active_provider)
         .or_else(|| voice.reloading.then(|| "Loading speech model…".to_string()));
-    let cli_booting = cli_startup.is_some() || live.activity == Activity::StartingCli;
     let compact_output_visible = is_compact_output_visible(
         &live.output_text,
         live.output_updated_at,
         st.dismissed_output_at,
     );
-    let detailed_output_fresh = live.output_updated_at.is_some_and(|at| {
-        st.dismissed_output_at != Some(at)
-            && !live.output_text.trim().is_empty()
-            && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-    });
-    let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
-    let output_active = if pref_compact {
-        compact_output_visible
-    } else {
-        detailed_output_fresh
-    };
-    // Keep the outgoing compact layout while a passive startup pill closes.
-    let compact = if !st.expanded && st.motion.open.value > 0. {
-        st.motion.detail.value < st.motion.open.value * 0.5
-    } else {
-        is_effective_compact(st, live.running, listening, output_active, cli_booting)
-    };
+    let compact = st.motion.shows_compact();
     #[cfg(target_os = "linux")]
     let speaking = listening && voice.last_voice_frame.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
     #[cfg(not(target_os = "linux"))]
@@ -1087,7 +1084,7 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
-        present(hwnd, &frame, st.scale, if st.motion.open.value < 0.01 { 0.0 } else { st.motion.lift.value });
+        present(hwnd, &frame, st.scale, st.motion.lift.value);
     }
 }
 
@@ -1235,70 +1232,20 @@ fn paint_compact_notch(
     regular: Option<&Font>,
     bold: Option<&Font>,
 ) -> Option<Pixmap> {
-    let t = motion.open.value;
     let extra_h = motion.drawer.value;
     let lw = motion.width();
     let lh = motion.height();
-    let base_h = lh - extra_h;
-    let w = (lw * scale).round().max(1.0);
-    let h = (lh * scale).round().max(1.0);
-    let mut frame = Pixmap::new(w as u32, h as u32)?;
-
-    let bottom_r = (13.0 + t * 5.0 + (extra_h / 40.0).min(1.0) * 3.0) * scale;
-    let body = notch_path(w, h, bottom_r, motion.lift.value)?;
+    let mut frame = paint_shell(motion, scale)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::BLACK);
-    paint.anti_alias = true;
-    frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-
     let transform = Transform::from_scale(scale, scale);
-    let cy = base_h * 0.5;
+    let cy = motion.header_y();
     let (phase, primary_label, sub_label) = resolve_compact_phase(rows);
     let sec = rows.seconds;
 
-    // Crisp BUA logo on left — zero glow or ring behind logo!
-    let logo_size = (15.0 + t * 3.0) * scale;
-    let logo_cx = 20.0 + t * 2.0;
-    let logo_scale = logo_size / 256.0;
-    frame.draw_pixmap(
-        0,
-        0,
-        bua_logo_pixmap().as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..Default::default()
-        },
-        Transform::from_row(
-            logo_scale,
-            0.0,
-            0.0,
-            logo_scale,
-            logo_cx * scale - logo_size * 0.5,
-            cy * scale - logo_size * 0.5,
-        ),
-        None,
-    );
-
-    let alpha_f = reveal(t, 0.48);
-    if alpha_f < 1. {
-        // Idle collapsed pill monochrome resting wave
-        let bars = 16usize;
-        let wave_x0 = (IDLE_W as f32 * 0.5 - 12.0) * (1.0 - t) + 40.0 * t;
-        for i in 0..bars {
-            let u = i as f32 / (bars - 1) as f32;
-            let a = wave[i];
-            let ease_w = (u * std::f32::consts::PI).sin();
-            let active_amp = if rows.listening { a } else { a * 0.25 };
-            let height = 2.2 + t * (2.0 + active_amp * 10.5) * ease_w;
-            let bx = wave_x0 + i as f32 * 2.8;
-            let by = cy - height * 0.5;
-            let level = (108.0 + t * 78.0) as u8;
-            paint.set_color(Color::from_rgba8(level, level, level, (240. * (1. - alpha_f)) as u8));
-            if let Some(bar) = rounded_rect(bx, by, 1.5, height, 0.75) {
-                frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
-            }
-        }
-        if alpha_f == 0. { return Some(frame); }
+    let alpha_f = motion.compact_opacity();
+    paint_wave(&mut frame, motion, scale, wave, rows.listening, 1. - alpha_f);
+    if alpha_f == 0. {
+        return Some(frame);
     }
     let alpha = (alpha_f * 255.0) as u8;
 
@@ -1623,37 +1570,136 @@ fn paint_compact_notch(
 }
 
 #[test]
+fn idle_redraw_after_collapse_preserves_the_floating_preference() {
+    for compact in [true, false] {
+        for floating in [true, false] {
+            let mut motion = NotchMotion::new(!floating);
+            motion.advance(true, compact, 0., 0., true);
+            motion.advance(false, compact, 0., 0., true);
+            motion.sync_idle_lift(floating);
+            let frame = paint_shell(motion, 2.).unwrap();
+            assert_eq!(motion.lift.value, if floating { 1. } else { 0. });
+            assert_eq!(frame.pixel(10, 0).unwrap().alpha(), if floating { 0 } else { 255 });
+            assert_eq!(frame.pixel(frame.width() / 2, 0).unwrap().alpha(), 255);
+        }
+    }
+}
+
+#[test]
 fn idle_drop_has_a_transparent_silhouette_and_blue_mark() {
-    let frame = paint_idle_drop(2.0).unwrap();
+    let frame = paint_shell(NotchMotion::default(), 2.0).unwrap();
     assert_eq!((frame.width(), frame.height()), (IDLE_W as u32 * 2, IDLE_H as u32 * 2));
     assert_eq!(frame.pixel(0, 59).unwrap().alpha(), 0);
     assert_eq!(frame.pixel(60, 0).unwrap(), Color::BLACK.to_color_u8().premultiply());
     assert!(frame.pixels().iter().any(|p| p.blue() > 200 && p.red() < 120));
 }
 
-fn paint_idle_drop(scale: f32) -> Option<Pixmap> {
-    let mut frame = Pixmap::new((IDLE_W as f32 * scale).round() as u32, (IDLE_H as f32 * scale).round() as u32)?;
-    // Concave shoulders meet the display edge, then flow into a rounded chin.
-    let mut path = PathBuilder::new();
-    path.move_to(0.0, 0.0);
-    path.line_to(60.0, 0.0);
-    path.cubic_to(54.0, 0.0, 53.0, 3.0, 52.0, 9.0);
-    path.cubic_to(50.0, 23.0, 44.0, 30.0, 30.0, 30.0);
-    path.cubic_to(16.0, 30.0, 10.0, 23.0, 8.0, 9.0);
-    path.cubic_to(7.0, 3.0, 6.0, 0.0, 0.0, 0.0);
-    path.close();
+#[test]
+fn floating_mark_stays_centered_after_collapse_and_during_press() {
+    for scale in [1., 2., 3.] {
+        let mut motion = NotchMotion::new(true);
+        motion.advance(true, false, 0., 0., true);
+        for _ in 0..60 {
+            if motion.advance(false, false, 0., 1. / 60., false) { break; }
+        }
+        assert!(!motion.moving());
+        motion.sync_idle_lift(true);
+        for pressed in [false, true] {
+            motion.pressed = pressed;
+            motion.advance(false, true, 0., 0., true);
+            let frame = paint_shell(motion, scale).unwrap();
+            let (w, h) = (frame.width(), frame.height());
+            let (mut top, mut bottom) = (h, 0);
+            let (mut weight, mut moment) = (0., 0.);
+            for (i, pixel) in frame.pixels().iter().enumerate() {
+                let (x, y) = (i as u32 % w, i as u32 / w);
+                let brightness = 0.21 * pixel.red() as f32 + 0.72 * pixel.green() as f32
+                    + 0.07 * pixel.blue() as f32;
+                weight += brightness;
+                moment += brightness * (x as f32 + 0.5);
+                if pixel.blue() > 32 {
+                    top = top.min(y);
+                    bottom = bottom.max(y + 1);
+                }
+            }
+            assert!(weight > 0. && top < bottom);
+            assert!((moment / weight - w as f32 * 0.5).abs() < 0.5);
+            assert!(top.abs_diff(h - bottom) <= 1);
+        }
+    }
+}
+
+// The same silhouette and mark follow the springs through press, release and reversal.
+fn paint_shell(motion: NotchMotion, scale: f32) -> Option<Pixmap> {
+    let w = (motion.width() * scale).round();
+    let h = (motion.height() * scale).round();
+    let mut frame = Pixmap::new(w as u32, h as u32)?;
+    let t = motion.open.value;
+    let detail = motion.detail.value;
+    let radius = 15. + 3. * t + 4. * detail
+        + 3. * (motion.drawer.value / 40.).min(1.) * (1. - detail);
+    let body = notch_path(w, h, radius * scale, motion.lift.value, t)?;
     let mut paint = Paint::default();
     paint.set_color(Color::BLACK);
-    frame.fill_path(&path.finish()?, &paint, FillRule::Winding, Transform::from_scale(scale, scale), None);
+    paint.anti_alias = true;
+    frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
 
-    static LOGO: OnceLock<Option<Pixmap>> = OnceLock::new();
-    let logo = LOGO.get_or_init(|| Pixmap::decode_png(include_bytes!("../../../assets/cursor.png")).ok()).as_ref()?;
-    let ratio = 17.0 * scale / logo.height() as f32;
-    let tx = 29.0 * scale - logo.width() as f32 * ratio * 0.5;
-    frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
-        quality: FilterQuality::Bicubic, ..Default::default()
-    }, Transform::from_row(ratio, 0.0, 0.0, ratio, tx, 5.0 * scale), None);
+    // Keep the mark centered during the press preview, then lead the content in.
+    let progress = reveal(t / 0.48, 0.13);
+    let size = (17. + t) * scale;
+    // The arrow is heavier on the right. Align its brightness centroid (x ≈ 46.6)
+    // horizontally and its visible bounds (y = 42) vertically in the 96×96 asset.
+    let lift = motion.lift.value;
+    let idle_x = w * 0.5 - scale * (1. - lift) + size * (1.4 / 96.) * lift;
+    let idle_y = (motion.header_y() - 1.5) * scale * (1. - lift)
+        + (h * 0.5 + size * (6. / 96.)) * lift;
+    let cx = idle_x * (1. - progress) + (22. + 2. * detail) * scale * progress;
+    let cy = idle_y * (1. - progress) + motion.header_y() * scale * progress;
+    let mut stamp = |logo: &Pixmap, opacity: f32| {
+        let ratio = size / logo.height() as f32;
+        let x = cx - logo.width() as f32 * ratio * 0.5;
+        frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
+            quality: FilterQuality::Bicubic, opacity, ..Default::default()
+        }, Transform::from_row(ratio, 0., 0., ratio, x, cy - size * 0.5), None);
+    };
+    if progress < 1. {
+        static LOGO: OnceLock<Option<Pixmap>> = OnceLock::new();
+        let logo = LOGO.get_or_init(|| Pixmap::decode_png(include_bytes!("../../../assets/cursor.png")).ok());
+        stamp(logo.as_ref()?, 1. - progress);
+    }
+    if progress > 0. {
+        stamp(bua_logo_pixmap(), progress);
+    }
     Some(frame)
+}
+
+fn paint_wave(
+    frame: &mut Pixmap,
+    motion: NotchMotion,
+    scale: f32,
+    wave: &[f32; 16],
+    listening: bool,
+    opacity: f32,
+) {
+    let t = motion.open.value;
+    let alpha = (245. * reveal(t / 0.65, 0.55) * opacity) as u8;
+    if alpha == 0 {
+        return;
+    }
+    let mut paint = Paint::default();
+    let transform = Transform::from_scale(scale, scale);
+    for (i, &sample) in wave.iter().enumerate() {
+        let u = i as f32 / (wave.len() - 1) as f32;
+        let amp = if listening { sample } else { sample * 0.25 };
+        let height = 2.2 + t * (2.2 + amp * 13.5) * (u * std::f32::consts::PI).sin();
+        let x = 40. + i as f32 * (2.8 + t * 0.35);
+        let y = motion.header_y() - height * 0.5;
+        let level = (101. + t * (67. + 72. * amp.min(1.))) as u8;
+        paint.set_color(Color::from_rgba8(level, level, level, alpha));
+        if let Some(bar) = rounded_rect(x, y, 1.5, height, 0.75) {
+            frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1670,10 +1716,6 @@ fn paint_notch(
     regular: Option<&Font>,
     bold: Option<&Font>,
 ) -> Option<Pixmap> {
-    let t = motion.open.value;
-    if t < 0.01 {
-        return paint_idle_drop(scale);
-    }
     if rows.compact {
         return paint_compact_notch(
             motion,
@@ -1689,56 +1731,12 @@ fn paint_notch(
     }
     let extra_h = motion.drawer.value;
     let lw = motion.width();
-    let lh = motion.height();
-    let w = (lw * scale).round().max(1.0);
-    let h = (lh * scale).round().max(1.0);
-    let mut frame = Pixmap::new(w as u32, h as u32)?;
-
-    // Pure borderless obsidian MacBook notch — ZERO white outline!
-    let body = notch_path(w, h, (13.0 + t * 9.0) * scale, motion.lift.value)?;
+    let mut frame = paint_shell(motion, scale)?;
+    let w = frame.width() as f32;
     let mut paint = Paint::default();
-    paint.set_color(Color::BLACK);
-    paint.anti_alias = true;
-    frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-
     let transform = Transform::from_scale(scale, scale);
 
-    // Crisp BUA PNG logo on the left (present in both idle pill and Row 1 of expanded notch!)
-    let logo_size = (15.0 + t * 3.0) * scale;
-    let logo_x = (14.0 + t * 1.0) * scale;
-    let logo_y = ((IDLE_H as f32 * 0.5) * (1.0 - t) + (ROW1_Y0 + ROW1_H * 0.5) * t) * scale
-        - logo_size * 0.5;
-    let logo_scale = logo_size / 256.0;
-    frame.draw_pixmap(
-        0,
-        0,
-        bua_logo_pixmap().as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..Default::default()
-        },
-        Transform::from_row(logo_scale, 0.0, 0.0, logo_scale, logo_x, logo_y),
-        None,
-    );
-
-    // Monochrome level meter.
-    let bars = 16usize;
-    let wave_x0 = (IDLE_W as f32 * 0.5 - 12.0) * (1.0 - t) + 40.0 * t;
-    let wave_cy = (IDLE_H as f32 * 0.5) * (1.0 - t) + (ROW1_Y0 + ROW1_H * 0.5) * t;
-    for i in 0..bars {
-        let u = i as f32 / (bars - 1) as f32;
-        let a = wave[i];
-        let ease = (u * std::f32::consts::PI).sin();
-        let active_amp = if rows.listening { a } else { a * 0.25 };
-        let height = 2.2 + t * (2.2 + active_amp * 13.5) * ease;
-        let bx = wave_x0 + i as f32 * (2.8 + t * 0.35);
-        let by = wave_cy - height * 0.5;
-        let level = (101. + t * (67. + 72. * active_amp.min(1.))) as u8;
-        paint.set_color(Color::from_rgba8(level, level, level, 245));
-        let bar = rounded_rect(bx, by, 1.5, height, 0.75)?;
-        frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
-    }
-
+    paint_wave(&mut frame, motion, scale, wave, rows.listening, 1.);
     if motion.detail.value <= 0.58 {
         return Some(frame);
     }
@@ -2072,8 +2070,12 @@ fn notch_mode_changes_are_continuous_and_frame_rate_independent() {
     let mut motion = sample(60);
     let fast = sample(120);
     assert!((motion.width() - fast.width()).abs() < 0.001);
+    assert!(!motion.shows_compact());
+    assert_eq!(motion.compact_opacity(), 0.);
     assert!((motion.height() - fast.height()).abs() < 0.001);
     assert!(motion.advance(true, true, 35., 0., true));
+    assert!(motion.shows_compact());
+    assert_eq!(motion.compact_opacity(), 1.);
     assert_eq!((motion.width(), motion.height()), (COMPACT_W as f32, COMPACT_H as f32 + 35.));
     assert!(!motion.moving());
 }
@@ -2305,7 +2307,7 @@ fn floating_notch_rounds_the_top_without_changing_the_default() {
     for floating in [false, true] {
         for (w, h, r) in [(166, 26, 13.), (720, 240, 44.)] {
             let mut frame = Pixmap::new(w, h).unwrap();
-            let path = notch_path(w as f32, h as f32, r, NotchMotion::new(floating).lift.value).unwrap();
+            let path = notch_path(w as f32, h as f32, r, NotchMotion::new(floating).lift.value, 1.).unwrap();
             frame.fill_path(&path, &Paint::default(), FillRule::Winding, Transform::identity(), None);
             for x in [0, w - 1] {
                 assert_eq!(frame.pixel(x, 0).unwrap().alpha(), if floating { 0 } else { 255 });
@@ -2316,20 +2318,29 @@ fn floating_notch_rounds_the_top_without_changing_the_default() {
     }
 }
 
-fn notch_path(w: f32, h: f32, bottom_r: f32, lift: f32) -> Option<tiny_skia::Path> {
-    // Round the top as it detaches, keeping the lower corners clear of the upper ones.
+fn notch_path(w: f32, h: f32, bottom_r: f32, lift: f32, open: f32) -> Option<tiny_skia::Path> {
+    // Blend the docked drop's concave shoulders into the panel's corners.
+    // A floating panel stays rounded even at rest.
+    let drop = (1. - lift) * (1. - reveal(open / 0.35, 0.));
     let top = bottom_r.min(w * 0.5).min(h * 0.5) * lift;
     let r = bottom_r.min(w * 0.45).min(h * 0.85).min(h - top);
+    // Scale the original 60 × 30 drop control points by its remaining weight.
+    let inset = h * drop / IDLE_H as f32;
+    let shoulder = top + 9. * inset;
+    let side = (h - r) * (1. - drop) + 9. * inset;
+    let chin = r * (1. - drop) + w * 0.5 * drop;
     let mut pb = PathBuilder::new();
     pb.move_to(top, 0.);
     pb.line_to(w - top, 0.);
-    pb.quad_to(w, 0., w, top);
-    pb.line_to(w, h - r);
-    pb.quad_to(w, h, w - r, h);
-    pb.line_to(r, h);
-    pb.quad_to(0., h, 0., h - r);
-    pb.line_to(0., top);
-    pb.quad_to(0., 0., top, 0.);
+    pb.cubic_to(w - 0.448 * top - 6. * inset, 0., w - 7. * inset, 0.448 * top + 3. * inset, w - 8. * inset, shoulder);
+    pb.line_to(w - 8. * inset, side);
+    let x = 0.448 * r * (1. - drop) + 16. * inset;
+    let y = h - 0.448 * r * (1. - drop) - 7. * inset;
+    pb.cubic_to(w - 10. * inset, y, w - x, h, w - chin, h);
+    pb.line_to(chin, h);
+    pb.cubic_to(x, h, 10. * inset, y, 8. * inset, side);
+    pb.line_to(8. * inset, shoulder);
+    pb.cubic_to(7. * inset, 0.448 * top + 3. * inset, 0.448 * top + 6. * inset, 0., top, 0.);
     pb.close();
     pb.finish()
 }
@@ -2433,7 +2444,7 @@ pub fn preview(path: &str) -> Result<()> {
 
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
-    paint_idle_drop(3.0).ok_or_else(|| anyhow!("Idle droplet render failed"))?
+    paint_shell(NotchMotion::new(floating), 3.0).ok_or_else(|| anyhow!("Idle droplet render failed"))?
         .save_png(format!("{stem}-idle.png"))?;
     let compact_samples = [
         ("typing", NotchRows {

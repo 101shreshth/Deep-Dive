@@ -454,6 +454,32 @@ mod tests {
     }
 
     #[test]
+    fn floating_press_keeps_the_pointer_inside_until_release() {
+        let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1512., 982.));
+        let visible = NSRect::new(NSPoint::ZERO, NSSize::new(1512., 945.));
+        let pointer = NSPoint::new(756., 933.);
+        for compact in [true, false] {
+            let mut motion = NotchMotion::new(true);
+            for (pressed, expanded) in [(false, false), (true, false), (false, true), (false, false)] {
+                motion.pressed = pressed;
+                for _ in 0..40 {
+                    let settled = motion.advance(expanded, compact, 0., 1. / 60., false);
+                    let frame = paint_shell(motion, 1.).unwrap();
+                    let size = NSSize::new(frame.width().into(), frame.height().into());
+                    let inset = notch_inset(screen, visible, 32., motion.lift.value);
+                    let rect = below_camera(screen, inset, size);
+                    assert_eq!(rect.origin.y + size.height, 935.);
+                    assert!(contains_pointer(rect, pointer));
+                    assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
+                    if settled { break; }
+                }
+                assert!(!motion.moving());
+            }
+            assert_eq!(motion.width(), IDLE_W as f32);
+        }
+    }
+
+    #[test]
     fn hangs_from_the_camera_housing() {
         let screen = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1512.0, 982.0));
         let at = |camera| below_camera(screen, camera, NSSize::new(166.0, 26.0)).origin;
