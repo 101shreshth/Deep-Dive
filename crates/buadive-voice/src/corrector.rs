@@ -116,6 +116,9 @@ impl ContextSpeechCorrector {
             || ["كلمة السر", "كلمه السر", "كلمة المرور", "كلمه المرور", "رمز التحقق", "الرقم السري"]
                 .iter()
                 .any(|kw| buadive_core::arabic::normalize(&original).contains(kw))
+            || ["mot de passe", "code secret", "code pin", "code de verification", "cle api", "code de confirmation"]
+                .iter()
+                .any(|kw| buadive_core::french::fold(&original).contains(kw))
         {
             return CorrectionOutcome {
                 raw_transcript: original.clone(),

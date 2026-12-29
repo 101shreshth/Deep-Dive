@@ -374,6 +374,16 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
             "plateste",
             "finalizeaza",
         ];
+        // French, without accents
+        const HELD_FRENCH: &[&str] = &[
+            "deconnexion", "deconnecter", "se connecter", "changer de compte", "changer d'utilisateur",
+            "supprimer", "envoyer", "publier", "payer", "acheter", "commander", "confirmer", "valider",
+            "resilier", "paiement", "virement",
+        ];
+        let french = buadive_core::french::fold(&node.name);
+        if HELD_FRENCH.iter().any(|kw| french.contains(kw)) {
+            return false;
+        }
         if HELD_ACCOUNT_OR_COMMIT.iter().any(|kw| low.contains(kw)) || is_consequential_label(&node.name) {
             return false;
         }

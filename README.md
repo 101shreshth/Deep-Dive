@@ -149,6 +149,10 @@ Pick **Qwen3 (ID+EN)** in the same place. BUA Dive downloads [Qwen3-ASR 0.6B](ht
 
 Pick **Romanian + 24 European** under **Speech recognition** in the voice settings. BUA Dive downloads [Parakeet Ultra](https://huggingface.co/handy-computer/parakeet-ultra-gguf) by Moondream (463 MiB, CC-BY-4.0) and checks its SHA-256 hash. It detects the language itself, so you can switch between Romanian and English. Stop, scrolling, tab control and opening common apps also work in Romanian without a model turn, with or without diacritics: “Oprește”, “Derulează în jos”, “Închide tabul”, “Deschide calculatorul”. “Anulează” drops the current task. Buttons such as “Trimite”, “Șterge” and “Plătește” ask for confirmation, and you can answer “Da” or “Nu”. The model sometimes writes short Romanian words in another alphabet (“Стоп” for “Stop”). If you speak only Romanian and English, turn on **Romanian speech (Română)** below the model list to get Romanian letters. The provider receives your original words.
 
+### Speak French
+
+Pick **Cohere Transcribe 2 Nano** or **Romanian + 24 European** under **Speech recognition** in the voice settings. Both understand French. Stop, scrolling, tab control, volume, web searches and opening apps also work in French without a model turn, with or without accents: “Arrête”, “Descends”, “Ferme l’onglet”, “Monte le son”, “Ouvre la calculatrice”, “Cherche des recettes sur YouTube”. “Annule” drops the current task. Buttons such as “Envoyer”, “Supprimer” and “Payer” ask for confirmation, and you can answer “Oui” or “Non”. The provider receives your original words.
+
 ### Speak Arabic
 
 If short Vietnamese commands are transcribed in another language, select **Cohere Transcribe 2 Nano** in **Settings → Voice** and enable **Vietnamese speech (Tiếng Việt)**. This sets the input language to Vietnamese for local transcription. Turn it off for automatic language detection when switching languages. Other speech models ignore this setting.

@@ -110,6 +110,9 @@ pub fn classify_voice_approval(transcript: &str) -> Option<ConfirmOutcome> {
     if let Some(approved) = buadive_core::romanian::answer(transcript) {
         return Some(if approved { ConfirmOutcome::Approved } else { ConfirmOutcome::Denied });
     }
+    if let Some(approved) = buadive_core::french::answer(transcript) {
+        return Some(if approved { ConfirmOutcome::Approved } else { ConfirmOutcome::Denied });
+    }
     let norm: String = transcript
         .to_ascii_lowercase()
         .replace('’', "'")
@@ -896,6 +899,19 @@ pub fn request_human_confirmation_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn french_refusals_win_and_only_a_clear_yes_approves() {
+        for no in ["Non", "Non merci", "OK, non", "Oui mais n'envoie pas", "N'envoie pas", "Annule", "Arrête", "Attends", "Surtout pas"] {
+            assert_eq!(classify_voice_approval(no), Some(ConfirmOutcome::Denied), "{no}");
+        }
+        for yes in ["Oui", "Oui, s'il te plaît", "Oui, envoie-le", "D'accord", "Vas-y", "C'est bon", "Pas de problème"] {
+            assert_eq!(classify_voice_approval(yes), Some(ConfirmOutcome::Approved), "{yes}");
+        }
+        for unclear in ["Oui mais ça fait quoi ?", "Envoie un message", "C'est quoi ça"] {
+            assert_eq!(classify_voice_approval(unclear), None, "{unclear}");
+        }
+    }
 
     #[test]
     fn voice_yes_no_and_bypass_phrases_classify_accurately() {
