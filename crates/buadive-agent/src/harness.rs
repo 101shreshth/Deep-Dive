@@ -574,6 +574,7 @@ impl AgentHarness {
             cfg.account_id(&cfg.provider)
         );
         let mut active_lens_prompt: Option<String> = None;
+        let mut last_point = None;
         let mut pending_images: Vec<ChatImage> = Vec::new();
         let mut view_baseline = ViewBaseline::default();
         if last_snap.is_some() {
@@ -1493,6 +1494,8 @@ impl AgentHarness {
                             .then(|| crate::local::click_visible_button(&input.text, last_snap.as_ref()?))
                             .flatten()
                     });
+                // A question about the user's pointer is for the planner, not a local click.
+                let direct = direct.filter(|_| input.pointer.is_none());
                 // Only classify an unresolved, complete request. Cache the hint over
                 // the one cold-readiness retry, never over a change of intent.
                 #[cfg(target_os = "linux")]
@@ -2592,6 +2595,13 @@ impl AgentHarness {
             }
             if let Some(lens_block) = active_lens_prompt.take() {
                 turn_prompt.push_str(&lens_block);
+                last_point = input.pointer;
+            } else if cfg.pointer_context && input.pointer != last_point && pinned_hwnd.is_none() {
+                last_point = input.pointer;
+                if let Some(point) = input.pointer {
+                    let context = crate::point::describe(point, last_snap.as_ref(), &cfg, &self.executor.uia).await;
+                    turn_prompt.push_str(&context);
+                }
             }
             if !steer_notes.is_empty() {
                 turn_prompt.push_str(&steer_notes.join("\n"));

@@ -6,6 +6,9 @@
 //!   and linear backoff, writing lock-free at exact offsets into a pre-allocated `.part` file.
 //! - Falls back cleanly to single-stream download with 3x retry when Range isn't supported.
 //! - Verifies full SHA-256 digest before atomic replace and skips already-verified files on disk.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub mod piper;
+
 use anyhow::{Context, Result, anyhow, ensure};
 use buadive_core::{SpeechModel, VoiceConfig, paths::{ONNX_LIB, TRANSCRIBE_LIB}};
 use sha2::{Digest, Sha256};

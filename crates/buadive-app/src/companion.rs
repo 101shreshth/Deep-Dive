@@ -224,6 +224,14 @@ fn write_clipboard(text: &str) -> Result<(), arboard::Error> {
     result
 }
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+enum SpeechPack {
+    Missing,
+    Installing(u8),
+    Ready,
+    Failed(String),
+}
+
 pub struct CompanionState {
     deps: Option<Arc<AppDeps>>,
     app_handle: Option<AppHandle<CompanionState>>,
@@ -281,6 +289,8 @@ pub struct CompanionState {
     connection_note: Option<String>,
     installing: Option<u8>,
     setup_error: Option<String>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    speech_pack: SpeechPack,
     onejev_installing: Option<u8>,
     onejev_error: Option<String>,
     reflex_installing: Option<u8>,
@@ -357,6 +367,10 @@ impl CompanionState {
             connection_note: None,
             installing: None,
             setup_error: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            speech_pack: if crate::install::piper::directory().is_ok_and(|p| crate::install::piper::ready(&p)) {
+                SpeechPack::Ready
+            } else { SpeechPack::Missing },
             onejev_installing: None,
             onejev_error: None,
             reflex_installing: None,
@@ -504,6 +518,8 @@ impl CompanionState {
             connection_note: None,
             installing: None,
             setup_error: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            speech_pack: SpeechPack::Missing,
             onejev_installing: None,
             onejev_error: None,
             reflex_installing: None,
@@ -988,6 +1004,39 @@ impl CompanionState {
         });
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn read_replies(&mut self, enabled: bool) {
+        use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
+        let mode = if enabled { Conversational } else { Silent };
+        self.cfg_snapshot.voice.feedback_mode = mode;
+        if let Some(deps) = &self.deps {
+            deps.voice.speech_guard().set_mode(mode);
+        }
+        self.commit_config(true);
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn install_speech_pack(&mut self) {
+        use crate::install::piper;
+        let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
+        if matches!(self.speech_pack, SpeechPack::Installing(_)) { return; }
+        self.speech_pack = SpeechPack::Installing(0);
+        deps.runtime.spawn(async move {
+            let result = async {
+                piper::install(piper::directory()?, |percent| {
+                    handle.update(move |s, _| s.speech_pack = SpeechPack::Installing(percent));
+                }).await
+            }.await;
+            handle.update(move |s, _| match result {
+                Ok(()) => {
+                    s.speech_pack = SpeechPack::Ready;
+                    s.read_replies(true);
+                }
+                Err(e) => s.speech_pack = SpeechPack::Failed(format!("{e:#}")),
+            });
+        });
+    }
+
     fn install_onejev(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
         if self.onejev_installing.is_some() || self.ultra_fast_installing.is_some() { return; }
@@ -1150,10 +1199,15 @@ impl CompanionState {
             let _ = buadive_cursor::emergency_release_all_inputs();
             deps.harness.lens.clear();
             deps.hub.request_cancel();
+            deps.voice.speech_guard().cancel_on_barge_in();
             deps.voice.stop_listening();
             self.voice_ui = deps.companion_voice();
             crate::notch::wake();
-            self.toast = Some("Stopped execution and muted microphone".into());
+            self.toast = Some(if self.cfg_snapshot.voice.wake_on_hey_dive {
+                "Stopped · Back in wake standby"
+            } else {
+                "Stopped · Microphone muted"
+            }.into());
         }
     }
 
@@ -1784,8 +1838,9 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     if open_req { pulse_handle.open(); }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
-                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.last_error.clone());
+                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone());
                     let voice_changed = voice_state.as_ref() != Some(&next);
+                    if voice_changed { crate::notch::wake(); }
                     voice_state = Some(next);
                     // Voice can change this setting. Without this, the next save here would undo it.
                     let hidden = pulse_deps.config.read().hide_notch;
@@ -1945,7 +2000,20 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.cfg_snapshot.model = "gpt-5.4-mini".into();
             state.model_edit = TextEdit::new("gpt-5.4-mini");
         }
-        "voice" => { state.tab = ActiveTab::Models; state.settings_page = 1; }
+        "voice" | "voice-ready" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 1;
+            state.live_status.running = false;
+            if screen == "voice-ready" {
+                state.cfg_snapshot.voice.wake_on_hey_dive = true;
+                state.voice_ui.monitoring = true;
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                {
+                    state.speech_pack = SpeechPack::Ready;
+                    state.cfg_snapshot.voice.feedback_mode = buadive_core::VoiceFeedbackMode::Conversational;
+                }
+            }
+        }
         _ => {}
     }
     let w_pt = 1180.0f32;
@@ -2377,6 +2445,38 @@ mod tests {
             rt.invalidate();
             rt.frame(0.1);
             assert!(rt.find("speech-model-banner").is_none());
+        }
+    }
+
+    #[test]
+    fn wake_and_pointer_settings_are_independent_of_reading_aloud() {
+        let mut state = CompanionState::preview_demo();
+        state.tab = ActiveTab::Models;
+        state.settings_page = 1;
+        state.cfg_snapshot.voice.always_listening = true;
+        let mut rt = preview_runtime(state, (1140., 1000.), 1.);
+        rt.frame(0.);
+        rt.click("sw-wake");
+        assert!(rt.state.cfg_snapshot.voice.wake_on_hey_dive);
+        assert!(!rt.state.cfg_snapshot.voice.always_listening);
+        rt.frame(0.3);
+        rt.click("sw-pointer-context");
+        assert!(!rt.state.cfg_snapshot.pointer_context);
+        rt.frame(0.3);
+        rt.click("sw-always-listen");
+        assert!(rt.state.cfg_snapshot.voice.always_listening);
+        assert!(!rt.state.cfg_snapshot.voice.wake_on_hey_dive);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
+            assert!(rt.find("install-piper").is_some());
+            rt.update(|s, _| s.speech_pack = SpeechPack::Ready);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Conversational);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Silent);
         }
     }
 

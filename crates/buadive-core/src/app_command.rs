@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppCommand {
     StopListening,
+    HideOutput,
+    StopSpeaking,
     HideNotch,
     ShowNotch,
     OpenWindow,
@@ -94,7 +96,6 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(ShowNotch, &["arata", "arata mi", "afiseaza"], &notch_ro, "");
     add(OpenWindow, &["deschide", "arata"],
         &["bua dive", "buadive", "aplicatia bua dive", "fereastra bua dive", "setarile bua dive"], "");
-
     // French, without accents or apostrophes: "arrête d'écouter" arrives here as "arrete decouter".
     // "Coupe le micro" often means the one in a call, so that verb needs "ton".
     let notch_fr: Vec<String> = ["notch", "noch", "encoche"].iter()
@@ -109,6 +110,15 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(ShowNotch, &["montre", "montrer", "affiche", "afficher", "remets", "remettre"], &notch_fr, "");
     add(OpenWindow, &["ouvre", "ouvrir", "montre", "affiche", "afficher"],
         &["bua dive", "buadive", "ta fenetre", "tes parametres", "tes reglages", "la fenetre de bua dive"], "");
+    add(HideOutput, &["hide", "dismiss", "close"], &[
+        "output", "the output", "the notch output", "notch output", "the reply", "reply", "the answer",
+    ], "");
+    for phrase in ["done reading", "im done reading", "finished reading"] {
+        out.push((phrase.into(), HideOutput));
+    }
+    for phrase in ["shush", "quiet", "be quiet", "stop speaking", "stop reading aloud"] {
+        out.push((phrase.into(), StopSpeaking));
+    }
     out
 });
 
@@ -207,6 +217,10 @@ mod tests {
     #[test]
     fn natural_variations_map_to_app_commands() {
         for (text, want) in [
+            ("Hide the output, please.", vec![HideOutput]),
+            ("Done reading.", vec![HideOutput]),
+            ("Quiet!", vec![StopSpeaking]),
+            ("Shush and hide the reply.", vec![StopSpeaking, HideOutput]),
             ("Stop listening.", vec![StopListening]),
             ("You can stop listening now.", vec![StopListening]),
             ("Don't listen any more.", vec![StopListening]),
