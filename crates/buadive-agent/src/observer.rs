@@ -190,7 +190,7 @@ impl ObservationRing {
 
                             if let Some(shot) = shot {
                                 if let Ok(Ok(eye)) = tokio::time::timeout(
-                                    Duration::from_millis(1600),
+                                    Duration::from_millis(4500),
                                     buadive_providers::shared_onejev().describe_screen_live(
                                         &win_title,
                                         &goal,
@@ -243,7 +243,7 @@ impl ObservationRing {
             .and_then(Result::ok);
             let Some(shot) = shot else { return };
             if let Ok(Ok(eye)) = tokio::time::timeout(
-                Duration::from_millis(1600),
+                Duration::from_millis(4500),
                 buadive_providers::shared_onejev().describe_screen_live(
                     &win_title,
                     "",

@@ -643,7 +643,7 @@ impl OneJevClient {
                 "prompt_string": prompt_str,
                 "multimodal_data": [img_base64]
             },
-            "n_predict": 52,
+            "n_predict": 64,
             "temperature": 0.0,
             "top_k": 1,
             "cache_prompt": true,

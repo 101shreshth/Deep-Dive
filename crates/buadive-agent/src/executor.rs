@@ -5369,7 +5369,7 @@ async fn ground_visual_foveated(
         hint_rect?
     };
     let (coarse_pt, ms1) = tokio::time::timeout(
-        Duration::from_millis(1600),
+        Duration::from_millis(4000),
         buadive_providers::shared_onejev().locate_visual_point(
             desc,
             &shot.base64_data,
@@ -5380,10 +5380,12 @@ async fn ground_visual_foveated(
     .ok()?
     .ok()??;
 
-    // Stage 2: 1:1 native pixel crop refinement when the window is larger than our crop tile.
+    // Stage 2: 1:1 native pixel crop refinement on large/high-DPI/4K windows (>1600x1050) where
+    // 480p downscales >2x. On standard <=1600x1050 windows, Dive-Vision v2.5's single-stage 480p
+    // pass already achieves 90.7% zero-shot ScreenSpot with 2x faster latency!
     let win_w = effective_rect.2 - effective_rect.0;
     let win_h = effective_rect.3 - effective_rect.1;
-    if win_w > 560 || win_h > 560 {
+    if win_w > 1600 || win_h > 1050 {
         let crop_rect = compute_foveated_crop(coarse_pt, effective_rect, 448);
         let scope = ScreenshotScope::Region {
             left: crop_rect.0,
@@ -5397,7 +5399,7 @@ async fn ground_visual_foveated(
         .await
         {
             if let Ok(Ok(Some((fine_pt, ms2)))) = tokio::time::timeout(
-                Duration::from_millis(1400),
+                Duration::from_millis(2000),
                 buadive_providers::shared_onejev().locate_visual_point(
                     desc,
                     &zoom_shot.base64_data,
