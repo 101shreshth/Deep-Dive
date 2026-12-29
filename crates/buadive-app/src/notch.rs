@@ -32,9 +32,9 @@ pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
 /// Sleek, compact MacBook-Pro–style Dynamic Notch dimensions (logical px, DPI-scaled cleanly).
-const IDLE_W: i32 = 42;
+const IDLE_W: i32 = 60;
 const FLOATING_GAP: f32 = 10.0;
-const IDLE_H: i32 = 48;
+const IDLE_H: i32 = 30;
 const COMPACT_W: i32 = 342;
 const COMPACT_H: i32 = 36;
 const COMPACT_OUT_PAD_TOP: f32 = 8.0;
@@ -954,7 +954,7 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
-        present(hwnd, &frame, st.scale, rows.floating);
+        present(hwnd, &frame, st.scale, rows.floating && st.anim_progress >= 0.01);
     }
 }
 
@@ -1515,42 +1515,33 @@ fn paint_compact_notch(
 fn idle_drop_has_a_transparent_silhouette_and_blue_mark() {
     let frame = paint_idle_drop(2.0).unwrap();
     assert_eq!((frame.width(), frame.height()), (IDLE_W as u32 * 2, IDLE_H as u32 * 2));
-    assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
-    assert!(frame.pixel(42, 24).unwrap().alpha() > 220);
+    assert_eq!(frame.pixel(0, 59).unwrap().alpha(), 0);
+    assert_eq!(frame.pixel(60, 0).unwrap(), Color::BLACK.to_color_u8().premultiply());
     assert!(frame.pixels().iter().any(|p| p.blue() > 200 && p.red() < 120));
 }
 
 fn paint_idle_drop(scale: f32) -> Option<Pixmap> {
-    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
-    let mut frame = Pixmap::new((42.0 * scale).round() as u32, (48.0 * scale).round() as u32)?;
+    let mut frame = Pixmap::new((IDLE_W as f32 * scale).round() as u32, (IDLE_H as f32 * scale).round() as u32)?;
+    // Concave shoulders meet the display edge, then flow into a rounded chin.
     let mut path = PathBuilder::new();
-    path.move_to(21.0, 1.0);
-    path.cubic_to(24.0, 8.0, 40.0, 16.0, 40.0, 28.0);
-    path.cubic_to(40.0, 53.0, 2.0, 53.0, 2.0, 28.0);
-    path.cubic_to(2.0, 16.0, 18.0, 8.0, 21.0, 1.0);
+    path.move_to(0.0, 0.0);
+    path.line_to(60.0, 0.0);
+    path.cubic_to(54.0, 0.0, 53.0, 3.0, 52.0, 9.0);
+    path.cubic_to(50.0, 23.0, 44.0, 30.0, 30.0, 30.0);
+    path.cubic_to(16.0, 30.0, 10.0, 23.0, 8.0, 9.0);
+    path.cubic_to(7.0, 3.0, 6.0, 0.0, 0.0, 0.0);
     path.close();
-    let path = path.finish()?;
-    let transform = Transform::from_scale(scale, scale);
     let mut paint = Paint::default();
-    paint.shader = LinearGradient::new(
-        Point::from_xy(10.0, 6.0), Point::from_xy(28.0, 44.0),
-        vec![
-            GradientStop::new(0.0, Color::from_rgba8(54, 56, 66, 250)),
-            GradientStop::new(0.52, Color::from_rgba8(15, 16, 21, 253)),
-            GradientStop::new(1.0, Color::from_rgba8(3, 3, 5, 255)),
-        ], SpreadMode::Pad, Transform::identity(),
-    )?;
-    frame.fill_path(&path, &paint, FillRule::Winding, transform, None);
-    paint.set_color_rgba8(229, 233, 255, 65);
-    frame.stroke_path(&path, &paint, &Stroke { width: 0.8, ..Default::default() }, transform, None);
+    paint.set_color(Color::BLACK);
+    frame.fill_path(&path.finish()?, &paint, FillRule::Winding, Transform::from_scale(scale, scale), None);
 
     static LOGO: OnceLock<Option<Pixmap>> = OnceLock::new();
     let logo = LOGO.get_or_init(|| Pixmap::decode_png(include_bytes!("../../../assets/cursor.png")).ok()).as_ref()?;
-    let ratio = 21.0 * scale / logo.height() as f32;
-    let tx = 20.0 * scale - logo.width() as f32 * ratio * 0.5;
+    let ratio = 17.0 * scale / logo.height() as f32;
+    let tx = 29.0 * scale - logo.width() as f32 * ratio * 0.5;
     frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
         quality: FilterQuality::Bicubic, ..Default::default()
-    }, Transform::from_row(ratio, 0.0, 0.0, ratio, tx, 17.0 * scale), None);
+    }, Transform::from_row(ratio, 0.0, 0.0, ratio, tx, 5.0 * scale), None);
     Some(frame)
 }
 
