@@ -464,11 +464,13 @@ mod tests {
                 motion.pressed = pressed;
                 for _ in 0..40 {
                     let settled = motion.advance(expanded, compact, 0., 1. / 60., false);
-                    let size = NSSize::new(motion.width().round().into(), motion.height().round().into());
+                    let frame = paint_shell(motion, 1.).unwrap();
+                    let size = NSSize::new(frame.width().into(), frame.height().into());
                     let inset = notch_inset(screen, visible, 32., motion.lift.value);
                     let rect = below_camera(screen, inset, size);
                     assert_eq!(rect.origin.y + size.height, 935.);
                     assert!(contains_pointer(rect, pointer));
+                    assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
                     if settled { break; }
                 }
                 assert!(!motion.moving());
