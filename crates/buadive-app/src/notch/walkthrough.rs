@@ -82,7 +82,10 @@ fn screen(dir: &Path, background: &Pixmap, tab: ActiveTab, name: &str) -> Result
         "Set BUADIVE_SNAP_SIZE=1160x770"
     );
     let mut pm = background.clone();
-    layer(&mut pm, X, Y, &image, 1.);
+    let mut clip = tiny_skia::Mask::new(W, H).unwrap();
+    let outline = rounded_rect(X as f32, Y as f32, 1160., 770., 10.).unwrap();
+    clip.fill_path(&outline, FillRule::Winding, true, Transform::identity());
+    pm.draw_pixmap(X, Y, image.as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&clip));
     Ok(pm)
 }
 
@@ -151,7 +154,7 @@ fn mark(frame: u32) -> Option<AnnotationItem> {
             width: 91,
             height: 44,
             color: None,
-            label: Some("Compact".into()),
+            label: None,
             fill_alpha: Some(26),
         },
         363 => AnnotationItem::Arrow {
@@ -160,7 +163,7 @@ fn mark(frame: u32) -> Option<AnnotationItem> {
             to_x: X + 937,
             to_y: Y + 228,
             color: None,
-            label: Some("Notch style".into()),
+            label: Some("Compact mode".into()),
         },
         425 => AnnotationItem::Circle {
             cx: X + 1091,
@@ -273,6 +276,8 @@ fn record_walkthrough() -> Result<()> {
         let notch = caption(i, &mut motion);
         layer(&mut frame, ((W - notch.width()) / 2) as i32, 0, &notch, 1.);
         let still = match i {
+            11 => Some("idle"),
+            440 => Some("glide"),
             65 => Some("plan"),
             155 => Some("click"),
             205 => Some("capture"),
