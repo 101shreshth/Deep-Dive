@@ -1108,38 +1108,12 @@ fn paint_compact_notch(
     let h = (lh * scale).round().max(1.0);
     let mut frame = Pixmap::new(w as u32, h as u32)?;
 
-    // Skydive-style frosted dark slate pill with crisp 1px translucent rim (or 2px FocusHalo when typing)
     let bottom_r = (13.0 + t * 5.0 + (extra_h / 40.0).min(1.0) * 3.0) * scale;
     let body = notch_path(w, h, bottom_r, rows.floating)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(24, 27, 34, 245));
+    paint.set_color(Color::BLACK);
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-    if rows.typing_active {
-        paint.set_color(Color::from_rgba8(146, 199, 249, 205));
-        frame.stroke_path(
-            &body,
-            &paint,
-            &Stroke {
-                width: 2.0 * scale,
-                ..Stroke::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    } else {
-        paint.set_color(Color::from_rgba8(255, 255, 255, 36));
-        frame.stroke_path(
-            &body,
-            &paint,
-            &Stroke {
-                width: 1.0 * scale,
-                ..Stroke::default()
-            },
-            Transform::identity(),
-            None,
-        );
-    }
 
     let transform = Transform::from_scale(scale, scale);
     let cy = base_h * 0.5;
@@ -1586,20 +1560,9 @@ fn paint_notch(
     // Skydive-style frosted dark slate notch with crisp 1px translucent rim
     let body = notch_path(w, h, (13.0 + t * 9.0) * scale, rows.floating)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(24, 27, 34, 245));
+    paint.set_color(Color::BLACK);
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-    paint.set_color(Color::from_rgba8(255, 255, 255, 36));
-    frame.stroke_path(
-        &body,
-        &paint,
-        &Stroke {
-            width: 1.0 * scale,
-            ..Stroke::default()
-        },
-        Transform::identity(),
-        None,
-    );
 
     let transform = Transform::from_scale(scale, scale);
 
@@ -2238,7 +2201,7 @@ pub fn preview(path: &str) -> Result<()> {
         .save_png(format!("{stem}-idle.png"))?;
     let compact_samples = [
         ("typing", NotchRows {
-            compact: true, floating: true, typing_active: true, listening: false,
+            compact: true, floating: false, typing_active: true, listening: false,
             speech: "", output: "", draft: "Open my calendar", ..rows
         }, 0.0),
         (
