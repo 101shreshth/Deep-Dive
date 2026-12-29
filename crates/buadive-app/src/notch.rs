@@ -32,9 +32,9 @@ pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
 /// Sleek, compact MacBook-Pro–style Dynamic Notch dimensions (logical px, DPI-scaled cleanly).
-const IDLE_W: i32 = 166;
+const IDLE_W: i32 = 42;
 const FLOATING_GAP: f32 = 10.0;
-const IDLE_H: i32 = 26;
+const IDLE_H: i32 = 48;
 const COMPACT_W: i32 = 342;
 const COMPACT_H: i32 = 36;
 const COMPACT_OUT_PAD_TOP: f32 = 8.0;
@@ -1511,6 +1511,40 @@ fn paint_compact_notch(
     Some(frame)
 }
 
+fn paint_idle_drop(scale: f32) -> Option<Pixmap> {
+    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
+    let mut frame = Pixmap::new((42.0 * scale).round() as u32, (48.0 * scale).round() as u32)?;
+    let mut path = PathBuilder::new();
+    path.move_to(21.0, 1.0);
+    path.cubic_to(24.0, 8.0, 40.0, 16.0, 40.0, 28.0);
+    path.cubic_to(40.0, 53.0, 2.0, 53.0, 2.0, 28.0);
+    path.cubic_to(2.0, 16.0, 18.0, 8.0, 21.0, 1.0);
+    path.close();
+    let path = path.finish()?;
+    let transform = Transform::from_scale(scale, scale);
+    let mut paint = Paint::default();
+    paint.shader = LinearGradient::new(
+        Point::from_xy(10.0, 6.0), Point::from_xy(28.0, 44.0),
+        vec![
+            GradientStop::new(0.0, Color::from_rgba8(54, 56, 66, 250)),
+            GradientStop::new(0.52, Color::from_rgba8(15, 16, 21, 253)),
+            GradientStop::new(1.0, Color::from_rgba8(3, 3, 5, 255)),
+        ], SpreadMode::Pad, Transform::identity(),
+    )?;
+    frame.fill_path(&path, &paint, FillRule::Winding, transform, None);
+    paint.set_color_rgba8(229, 233, 255, 65);
+    frame.stroke_path(&path, &paint, &Stroke { width: 0.8, ..Default::default() }, transform, None);
+
+    static LOGO: OnceLock<Option<Pixmap>> = OnceLock::new();
+    let logo = LOGO.get_or_init(|| Pixmap::decode_png(include_bytes!("../../../assets/cursor.png")).ok()).as_ref()?;
+    let ratio = 21.0 * scale / logo.height() as f32;
+    let tx = 20.0 * scale - logo.width() as f32 * ratio * 0.5;
+    frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
+        quality: FilterQuality::Bicubic, ..Default::default()
+    }, Transform::from_row(ratio, 0.0, 0.0, ratio, tx, 17.0 * scale), None);
+    Some(frame)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_notch(
     t: f32,
@@ -1526,6 +1560,9 @@ fn paint_notch(
     regular: Option<&Font>,
     bold: Option<&Font>,
 ) -> Option<Pixmap> {
+    if t < 0.01 {
+        return paint_idle_drop(scale);
+    }
     if rows.compact {
         return paint_compact_notch(
             t,
