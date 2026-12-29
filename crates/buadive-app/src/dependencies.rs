@@ -199,7 +199,12 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
     if !logout && signed_in(kind, &path, id).await == Some(true) {
         return Ok(format!("{} is signed in.", kind.short_name()));
     }
-    let args = auth_args(kind, logout)?;
+    let mut args = auth_args(kind, logout)?;
+    // A stale OpenCode background service can stall the integration picker.
+    // Older CLIs lack --standalone, so only use it when advertised.
+    if *kind == ProviderKind::OpenCode && !logout && opencode_standalone(&path).await {
+        args.push("--standalone");
+    }
     // The vendor owns the interactive OAuth browser/device flow. Never put
     // tokens in the UI, command line, trace, or the parent process environment.
     let env = account_env(kind, id)?;
@@ -250,6 +255,28 @@ fn unfinished(kind: &ProviderKind, logout: bool, exit: Option<i32>) -> String {
     }
 }
 
+fn advertises_standalone(help: &[u8]) -> bool {
+    String::from_utf8_lossy(help).split_whitespace().any(|arg| arg == "--standalone")
+}
+
+async fn opencode_standalone(path: &std::path::Path) -> bool {
+    let mut cmd = buadive_providers::discovery::spawn_cli_command(path, &["auth", "login", "--help"]);
+    cmd.current_dir(std::env::temp_dir()).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    match tokio::time::timeout(std::time::Duration::from_secs(3), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => advertises_standalone(&out.stdout) || advertises_standalone(&out.stderr),
+        _ => false,
+    }
+}
+
+#[test]
+fn standalone_login_requires_an_advertised_flag() {
+    assert!(advertises_standalone(b"  --standalone    Run with a private server"));
+    assert!(!advertises_standalone(b"--standalone-test"));
+    assert!(!advertises_standalone(b"login [provider]"));
+}
+
 /// A GUI parent can supply null or redirected standard handles even with
 /// CREATE_NEW_CONSOLE. Leave STARTF_USESTDHANDLES unset so Windows creates
 /// all three console handles. OpenCode's integration picker requires a TTY.
@@ -259,7 +286,7 @@ fn opencode_console(
 ) -> Result<Option<i32>> {
     use std::os::windows::{ffi::OsStrExt, io::{FromRawHandle, OwnedHandle}};
     use windows::{core::{PCWSTR, PWSTR}, Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*}};
-    ensure!(matches!(args.as_slice(), ["auth", "login" | "logout"]), "Invalid OpenCode command");
+    ensure!(matches!(args.as_slice(), ["auth", "login" | "logout"] | ["auth", "login", "--standalone"]), "Invalid OpenCode command");
     // Fixed shell script for npm .cmd launchers. Expand the quoted path once.
     env.retain(|name, _| !name.eq_ignore_ascii_case("BUA_AUTH_CLI"));
     env.insert("BUA_AUTH_CLI".into(), path.into_os_string().into_string().map_err(|_| anyhow::anyhow!("Invalid CLI path"))?);
@@ -271,7 +298,7 @@ fn opencode_console(
     }
     block.push(0);
     let cwd: Vec<_> = std::env::temp_dir().as_os_str().encode_wide().chain([0]).collect();
-    let mut line: Vec<_> = format!("cmd.exe /D /V:OFF /S /C \"\"%BUA_AUTH_CLI%\" auth {}\"\0", args[1])
+    let mut line: Vec<_> = format!("cmd.exe /D /V:OFF /S /C \"\"%BUA_AUTH_CLI%\" {}\"\0", args.join(" "))
         .encode_utf16().collect();
     let startup = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
     let mut info = PROCESS_INFORMATION::default();
@@ -300,7 +327,7 @@ fn opencode_picker_gets_interactive_handles() {
     std::fs::create_dir(&dir).unwrap();
     let script = dir.join("probe.cmd");
     std::fs::write(&script, r#"@powershell.exe -NoProfile -Command "if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {exit 1} else {exit 42}""#).unwrap();
-    let result = opencode_console(script.clone(), vec!["auth", "login"], std::env::vars().collect());
+    let result = opencode_console(script.clone(), vec!["auth", "login", "--standalone"], std::env::vars().collect());
     std::fs::remove_file(script).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(result.unwrap(), Some(42));
