@@ -64,7 +64,7 @@ impl SpeechFeedbackGuard {
         let spoken = match g.mode {
             VoiceFeedbackMode::Silent => return None,
             VoiceFeedbackMode::Brief => clean.chars().take(90).collect::<String>(),
-            VoiceFeedbackMode::Conversational => clean.chars().take(280).collect::<String>(),
+            VoiceFeedbackMode::Conversational => clean.to_owned(),
         };
         g.speaking = true;
         g.last_spoken_text = spoken.clone();
@@ -91,6 +91,12 @@ impl SpeechFeedbackGuard {
             g.cancel_count += 1;
         }
         was_speaking
+    }
+
+    /// Gate the entire mic utterance, including audio already in the capture buffer.
+    pub fn suppress_commands(&self) -> bool {
+        let g = self.state.lock();
+        g.speaking || g.echo_suppress_until.is_some_and(|until| Instant::now() <= until)
     }
 
     pub fn is_speaking(&self) -> bool {
@@ -122,6 +128,16 @@ impl SpeechFeedbackGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_replies_are_preserved_and_echo_is_gated_past_playback() {
+        let guard = SpeechFeedbackGuard::new(VoiceFeedbackMode::Conversational);
+        let text = "Please explain this. ".repeat(100);
+        assert_eq!(guard.begin_utterance(&text, 200).as_deref(), Some(text.trim()));
+        assert!(guard.suppress_commands());
+        guard.finish_utterance();
+        assert!(!guard.is_speaking() && guard.suppress_commands());
+    }
 
     #[test]
     fn defaults_to_silent_suppresses_self_echo_and_cancels_on_barge_in() {
