@@ -14,7 +14,8 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 
 pub(super) use buadive_cursor::panel::escape_down;
 
-const FRAME: Duration = Duration::from_millis(16);
+static DISPLAY_HZ: AtomicU32 = AtomicU32::new(60);
+pub(super) static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 // Only poll between frames on multi-display setups. Keep the slower refresh for
 // display reconfiguration, menu bar changes and single-display desktops.
 const POINTER_CHECK: Duration = Duration::from_millis(100);
@@ -197,10 +198,30 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         } else {
             next_check
         };
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        // Service a due frame even when the pointer event queue never empties.
+        let now = Instant::now();
+        if animating && now >= next_frame {
+            let moving = state_slot().lock().as_mut().is_some_and(|st| {
+                st.scale = f32::from_bits(BACKING_SCALE.load(Ordering::Relaxed)).max(1.0);
+                st.motion.moving()
+            });
+            let hz = DISPLAY_HZ.load(Ordering::Relaxed);
+            let interval = Duration::from_secs_f64(1. / f64::from(if moving { hz } else { hz.min(60) }));
+            next_frame += interval;
+            if next_frame <= now { next_frame = now + interval; }
+            next_check = now + IDLE_CHECK;
+            tick_notch_animation(Window);
+            // A slow paint must not starve clicks or wake events.
+            for input in rx.try_iter().take(16) {
+                handle(input);
+            }
+            continue;
+        }
+        match rx.recv_timeout(deadline.saturating_duration_since(now)) {
             Ok(input) => handle(input),
             Err(RecvTimeoutError::Timeout) => {
-                if !animating && Instant::now() < next_check {
+                if animating { continue; }
+                if Instant::now() < next_check {
                     if buadive_cursor::input::is_synthetic_pointer_active()
                         || FOLLOW_BOUNDS.lock().is_none_or(|rect| contains_pointer(rect, NSEvent::mouseLocation()))
                     {
@@ -211,12 +232,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
                     st.scale = f32::from_bits(BACKING_SCALE.load(Ordering::Relaxed)).max(1.0);
                 }
                 next_check = Instant::now() + IDLE_CHECK;
-                if animating {
-                    next_frame = Instant::now() + FRAME;
-                    tick_notch_animation(Window);
-                } else {
-                    render_and_present(Window);
-                }
+                render_and_present(Window);
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -230,8 +246,7 @@ fn handle(input: Input) {
         Input::ToggleMode => toggle_notch_mode(Window),
         Input::Wake => {
             if let Some(st) = state_slot().lock().as_mut() {
-                st.last_tick = Instant::now();
-                ensure_timer(Window, st, true);
+                start_animation(Window, st);
             }
         }
         Input::Click(x, y) => {
@@ -296,6 +311,11 @@ pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
     on_main(|mtm| {
         let Some((frame, scale)) = NEXT_FRAME.lock().take() else { return };
         let Some(screen) = pointer_screen(mtm) else { return };
+        DISPLAY_HZ.store(screen.maximumFramesPerSecond().clamp(30, 120) as u32, Ordering::Relaxed);
+        REDUCE_MOTION.store(
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            Ordering::Relaxed,
+        );
         let backing = (screen.backingScaleFactor() as f32).max(1.0);
         if BACKING_SCALE.swap(backing.to_bits(), Ordering::Relaxed) != backing.to_bits() {
             wake();

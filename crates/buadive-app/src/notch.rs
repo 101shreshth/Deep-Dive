@@ -135,14 +135,68 @@ struct RowGeometry {
     total_h: f32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Spring {
+    value: f32,
+    velocity: f32,
+}
+
+impl Spring {
+    // Exact critically damped solution. Retarget without resetting the current velocity.
+    fn advance(&mut self, target: f32, dt: f32, reduced: bool) -> bool {
+        let rate = std::f32::consts::TAU / 0.31;
+        let decay = (-rate * dt).exp();
+        let offset = self.value - target;
+        let slope = self.velocity + rate * offset;
+        self.value = target + (offset + slope * dt) * decay;
+        self.velocity = (self.velocity - rate * slope * dt) * decay;
+        if reduced || ((self.value - target).abs() < 0.0005 && self.velocity.abs() < 0.01) {
+            self.value = target;
+            self.velocity = 0.;
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct NotchMotion {
+    open: Spring,
+    detail: Spring,
+    drawer: Spring,
+}
+
+impl NotchMotion {
+    fn advance(&mut self, expanded: bool, compact: bool, extra: f32, dt: f32, reduced: bool) -> bool {
+        let open = self.open.advance(if expanded { 1. } else { 0. }, dt, reduced);
+        let detail = self.detail.advance(if expanded && !compact { 1. } else { 0. }, dt, reduced);
+        let drawer = self.drawer.advance(extra, dt, reduced);
+        open && detail && drawer
+    }
+
+    // Detailed mode extends the compact shell. Both contributions decay on collapse.
+    fn width(self) -> f32 {
+        IDLE_W as f32 + (COMPACT_W - IDLE_W) as f32 * self.open.value
+            + (EXP_W - COMPACT_W) as f32 * self.detail.value
+    }
+
+    fn height(self) -> f32 {
+        IDLE_H as f32 + (COMPACT_H - IDLE_H) as f32 * self.open.value
+            + (EXP_BASE_H - COMPACT_H) as f32 * self.detail.value + self.drawer.value
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn moving(self) -> bool {
+        self.open.velocity != 0. || self.detail.velocity != 0. || self.drawer.velocity != 0.
+    }
+}
+
 struct NotchWindowState {
     shared: Arc<NotchShared>,
     font_bold: Option<&'static Font>,
     font_reg: Option<&'static Font>,
     expanded: bool,
-    anim_progress: f32,
-    extra_h: f32,
-    extra_vel: f32,
+    motion: NotchMotion,
     expanded_row: Option<usize>,
     hovered_row: Option<usize>,
     hovered_stop: bool,
@@ -152,7 +206,6 @@ struct NotchWindowState {
     animation_origin: Instant,
     mic_until: Option<Instant>,
     last_tick: Instant,
-    velocity: f32,
     scale: f32,
     wave: [f32; 16],
     timer_running: bool,
@@ -197,9 +250,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         font_bold: inter(true),
         font_reg: inter(false),
         expanded: false,
-        anim_progress: 0.0,
-        extra_h: 0.0,
-        extra_vel: 0.0,
+        motion: NotchMotion::default(),
         expanded_row: None,
         hovered_row: None,
         hovered_stop: false,
@@ -209,7 +260,6 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         animation_origin: Instant::now(),
         mic_until: None,
         last_tick: Instant::now(),
-        velocity: 0.0,
         scale: 1.0,
         wave: [0.0; 16],
         timer_running: false,
@@ -230,6 +280,13 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
     Ok(())
 }
 
+fn start_animation(hwnd: Window, st: &mut NotchWindowState) {
+    if !st.timer_running {
+        st.last_tick = Instant::now();
+        ensure_timer(hwnd, st, true);
+    }
+}
+
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
@@ -240,8 +297,7 @@ fn toggle_mic(hwnd: Window) {
         } else {
             st.expanded_row = None;
         }
-        st.last_tick = Instant::now();
-        ensure_timer(hwnd, st, true);
+        start_animation(hwnd, st);
     }
 }
 
@@ -264,8 +320,7 @@ fn trigger_dive_lens_point(hwnd: Window) {
         if !st.shared.voice.is_listening() && st.shared.voice.ui_state().ready {
             st.shared.voice.start_listening();
         }
-        st.last_tick = Instant::now();
-        ensure_timer(hwnd, st, true);
+        start_animation(hwnd, st);
     }
 }
 
@@ -281,8 +336,7 @@ fn toggle_notch_mode(hwnd: Window) {
     if next_mode == NotchMode::Compact {
         st.expanded_row = None;
     }
-    st.last_tick = Instant::now();
-    ensure_timer(hwnd, st, true);
+    start_animation(hwnd, st);
     drop(guard);
     render_and_present(hwnd);
 }
@@ -379,14 +433,13 @@ fn compact_hide_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
     (x0, y0, x1, y1)
 }
 
-fn stop_icon_bounds(anim_progress: f32, compact: bool) -> (f32, f32, f32, f32) {
+fn stop_icon_bounds(motion: NotchMotion, compact: bool) -> (f32, f32, f32, f32) {
+    let w = motion.width();
     if compact {
-        let w = IDLE_W as f32 + (COMPACT_W - IDLE_W) as f32 * anim_progress;
         let cx = w - 20.0;
-        let cy = (IDLE_H as f32 + (COMPACT_H - IDLE_H) as f32 * anim_progress) * 0.5;
+        let cy = (motion.height() - motion.drawer.value) * 0.5;
         return (cx - 17.0, cy - 17.0, cx + 17.0, cy + 17.0);
     }
-    let w = IDLE_W as f32 + (EXP_W - IDLE_W) as f32 * anim_progress;
     // Compact 24x24 circular stop icon button on top-right (Row 1), with generous click target
     let cx = w - 22.0;
     let cy = ROW1_Y0 + ROW1_H * 0.5;
@@ -410,7 +463,7 @@ fn compute_row_geometry(expanded_row: Option<usize>, extra_h: f32) -> RowGeometr
 }
 
 fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> NotchHit {
-    if st.anim_progress < 0.75 {
+    if st.motion.open.value < 0.75 {
         return NotchHit::None;
     }
     let live = live_status(st);
@@ -444,15 +497,15 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
     let ly = client_y as f32 / st.scale.max(0.5);
     // Always show / hit-test the Stop kill-switch button whenever a task is running OR mic is listening!
     if live.running || listening {
-        let (sx0, sy0, sx1, sy1) = stop_icon_bounds(st.anim_progress, compact);
+        let (sx0, sy0, sx1, sy1) = stop_icon_bounds(st.motion, compact);
         if lx >= sx0 && lx <= sx1 && ly >= sy0 && ly <= sy1 {
             return NotchHit::Stop;
         }
     }
     if compact {
-        let lw = IDLE_W as f32 + (COMPACT_W - IDLE_W) as f32 * st.anim_progress;
-        let total_h = COMPACT_H as f32 + st.extra_h;
-        if compact_out && st.extra_h > 12.0 {
+        let lw = st.motion.width();
+        let total_h = st.motion.height();
+        if compact_out && st.motion.drawer.value > 12.0 {
             let (hx0, hy0, hx1, hy1) = compact_hide_button_bounds(lw);
             if lx >= hx0 - 4.0 && lx <= hx1 + 4.0 && ly >= hy0 - 3.0 && ly <= hy1 + 4.0 {
                 return NotchHit::HideOutput;
@@ -463,7 +516,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         }
         return NotchHit::None;
     }
-    let g = compute_row_geometry(st.expanded_row, st.extra_h);
+    let g = compute_row_geometry(st.expanded_row, st.motion.drawer.value);
     if lx >= 0.0 && lx <= EXP_W as f32 && ly >= 0.0 && ly <= g.total_h {
         return NotchHit::ToggleMode;
     }
@@ -501,8 +554,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                     st.shared.harness.set_status_text("Stopping…");
                 }
                 st.stop_flash_until = Some(Instant::now() + Duration::from_millis(240));
-                st.last_tick = Instant::now();
-                ensure_timer(hwnd, st, true);
+                start_animation(hwnd, st);
                 drop(guard);
                 render_and_present(hwnd);
             }
@@ -510,8 +562,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                 let live = live_status(st);
                 st.dismissed_output_at = live.output_updated_at;
                 st.hovered_hide = false;
-                st.last_tick = Instant::now();
-                ensure_timer(hwnd, st, true);
+                start_animation(hwnd, st);
                 drop(guard);
                 render_and_present(hwnd);
             }
@@ -537,8 +588,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                 }
                 st.expanded_row = None;
                 st.hovered_hide = false;
-                st.last_tick = Instant::now();
-                ensure_timer(hwnd, st, true);
+                start_animation(hwnd, st);
                 drop(guard);
                 render_and_present(hwnd);
             }
@@ -598,6 +648,11 @@ fn target_extra_height(
     EXPAND_PAD_TOP + n * EXPAND_LINE_H + EXPAND_PAD_BOT
 }
 
+fn reveal(progress: f32, start: f32) -> f32 {
+    let t = ((progress - start) / (1. - start)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 fn tick_notch_animation(hwnd: Window) {
     {
         let mut guard = state_slot().lock();
@@ -650,17 +705,6 @@ fn tick_notch_animation(hwnd: Window) {
                 || st.wave.iter().any(|&v| v > 0.18));
         let mic_feedback = st.mic_until.is_some_and(|end| Instant::now() < end);
         st.expanded = mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
-        let target = if st.expanded { 1.0 } else { 0.0 };
-
-        // Critically damped spring for width/base expansion
-        let diff = st.anim_progress - target;
-        let rate = 24.0;
-        let decay = (-rate * dt).exp();
-        let v = st.velocity + rate * diff;
-        st.anim_progress = target + (diff + v * dt) * decay;
-        st.velocity = (st.velocity - rate * v * dt) * decay;
-
-        // Smooth spring for vertical expansion (compact output drawer OR detailed row drawer)
         let speech_str = resolve_speech_text(&voice, &live, st.stop_flash_until);
         let rows = NotchRows {
             speech: &speech_str,
@@ -689,22 +733,17 @@ fn tick_notch_animation(hwnd: Window) {
         } else {
             target_extra_height(st.expanded_row, &rows, st.font_reg, st.scale)
         };
-        let ediff = st.extra_h - target_extra;
-        let ev = st.extra_vel + rate * ediff;
-        st.extra_h = (target_extra + (ediff + ev * dt) * decay).max(0.0);
-        st.extra_vel = (st.extra_vel - rate * ev * dt) * decay;
+        #[cfg(target_os = "macos")]
+        let reduced = platform::REDUCE_MOTION.load(Ordering::Relaxed);
+        #[cfg(not(target_os = "macos"))]
+        let reduced = false;
+        let settled = st.motion.advance(st.expanded, compact, target_extra, dt, reduced);
 
         for (bar, level) in st.wave.iter_mut().zip(voice.waveform) {
             *bar += (level - *bar) * (1.0 - (-22.0 * dt).exp());
         }
 
-        let base_settled = (target - st.anim_progress).abs() < 0.001 && st.velocity.abs() < 0.04;
-        let extra_settled = (target_extra - st.extra_h).abs() < 0.2 && st.extra_vel.abs() < 0.5;
-        if base_settled && extra_settled {
-            st.anim_progress = target;
-            st.velocity = 0.0;
-            st.extra_h = target_extra;
-            st.extra_vel = 0.0;
+        if settled {
             let keep_ticking = mic_feedback || live.running
                 || listening
                 || cli_booting
@@ -787,7 +826,12 @@ fn render_and_present(hwnd: Window) {
     } else {
         detailed_output_fresh
     };
-    let compact = is_effective_compact(st, live.running, listening, output_active, cli_booting);
+    // Keep the outgoing compact layout while a passive startup pill closes.
+    let compact = if !st.expanded && st.motion.open.value > 0. {
+        st.motion.detail.value < st.motion.open.value * 0.5
+    } else {
+        is_effective_compact(st, live.running, listening, output_active, cli_booting)
+    };
     #[cfg(target_os = "linux")]
     let speaking = listening && voice.last_voice_frame.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
     #[cfg(not(target_os = "linux"))]
@@ -823,8 +867,7 @@ fn render_and_present(hwnd: Window) {
     };
     let flashing = st.stop_flash_until.is_some_and(|until| Instant::now() < until);
     if let Some(frame) = paint_notch(
-        st.anim_progress,
-        st.extra_h,
+        st.motion,
         st.scale,
         &st.wave,
         &rows,
@@ -972,8 +1015,7 @@ fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, on: bool)
 
 #[allow(clippy::too_many_arguments)]
 fn paint_compact_notch(
-    t: f32,
-    extra_h: f32,
+    motion: NotchMotion,
     scale: f32,
     wave: &[f32; 16],
     rows: &NotchRows<'_>,
@@ -983,9 +1025,11 @@ fn paint_compact_notch(
     regular: Option<&Font>,
     bold: Option<&Font>,
 ) -> Option<Pixmap> {
-    let lw = IDLE_W as f32 + (COMPACT_W - IDLE_W) as f32 * t;
-    let base_h = IDLE_H as f32 + (COMPACT_H - IDLE_H) as f32 * t;
-    let lh = base_h + extra_h * t;
+    let t = motion.open.value;
+    let extra_h = motion.drawer.value;
+    let lw = motion.width();
+    let lh = motion.height();
+    let base_h = lh - extra_h;
     let w = (lw * scale).round().max(1.0);
     let h = (lh * scale).round().max(1.0);
     let mut frame = Pixmap::new(w as u32, h as u32)?;
@@ -1026,7 +1070,8 @@ fn paint_compact_notch(
         None,
     );
 
-    if t <= 0.68 {
+    let alpha_f = reveal(t, 0.48);
+    if alpha_f < 1. {
         // Idle collapsed pill monochrome resting wave
         let bars = 16usize;
         let wave_x0 = (IDLE_W as f32 * 0.5 - 12.0) * (1.0 - t) + 40.0 * t;
@@ -1039,15 +1084,13 @@ fn paint_compact_notch(
             let bx = wave_x0 + i as f32 * 2.8;
             let by = cy - height * 0.5;
             let level = (108.0 + t * 78.0) as u8;
-            paint.set_color(Color::from_rgba8(level, level, level, 240));
+            paint.set_color(Color::from_rgba8(level, level, level, (240. * (1. - alpha_f)) as u8));
             if let Some(bar) = rounded_rect(bx, by, 1.5, height, 0.75) {
                 frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
             }
         }
-        return Some(frame);
+        if alpha_f == 0. { return Some(frame); }
     }
-
-    let alpha_f = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
     let alpha = (alpha_f * 255.0) as u8;
 
     // Clean modern 100% monotone vector animations driven by the open-source `keyframe` crate!
@@ -1349,8 +1392,7 @@ fn paint_compact_notch(
 
 #[allow(clippy::too_many_arguments)]
 fn paint_notch(
-    t: f32,
-    extra_h: f32,
+    motion: NotchMotion,
     scale: f32,
     wave: &[f32; 16],
     rows: &NotchRows<'_>,
@@ -1364,8 +1406,7 @@ fn paint_notch(
 ) -> Option<Pixmap> {
     if rows.compact {
         return paint_compact_notch(
-            t,
-            extra_h,
+            motion,
             scale,
             wave,
             rows,
@@ -1376,8 +1417,10 @@ fn paint_notch(
             bold,
         );
     }
-    let lw = IDLE_W as f32 + (EXP_W - IDLE_W) as f32 * t;
-    let lh = IDLE_H as f32 + (EXP_BASE_H - IDLE_H) as f32 * t + extra_h * t;
+    let t = motion.open.value;
+    let extra_h = motion.drawer.value;
+    let lw = motion.width();
+    let lh = motion.height();
     let w = (lw * scale).round().max(1.0);
     let h = (lh * scale).round().max(1.0);
     let mut frame = Pixmap::new(w as u32, h as u32)?;
@@ -1427,11 +1470,11 @@ fn paint_notch(
         frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
     }
 
-    if t <= 0.72 {
+    if motion.detail.value <= 0.58 {
         return Some(frame);
     }
 
-    let alpha_f = ((t - 0.72) / 0.28).clamp(0.0, 1.0);
+    let alpha_f = reveal(motion.detail.value, 0.58);
     let alpha = (alpha_f * 255.0) as u8;
     let g = compute_row_geometry(expanded_row, extra_h);
 
@@ -1695,6 +1738,42 @@ fn paint_notch(
         }
     }
     Some(frame)
+}
+
+#[test]
+fn notch_reverses_from_live_velocity_and_settles_at_idle() {
+    let mut motion = NotchMotion::default();
+    motion.advance(true, false, 60., 0.05, false);
+    let before = motion.width();
+    motion.advance(false, false, 0., 0.001, false);
+    assert!(motion.width() > before && motion.width() - before < 3.);
+    for _ in 0..90 {
+        motion.advance(false, false, 0., 1. / 120., false);
+        assert!(motion.width() >= IDLE_W as f32 && motion.height() >= IDLE_H as f32);
+    }
+    assert!(!motion.moving());
+    assert_eq!((motion.width(), motion.height()), (IDLE_W as f32, IDLE_H as f32));
+}
+
+#[test]
+fn notch_mode_changes_are_continuous_and_frame_rate_independent() {
+    let sample = |hz| {
+        let mut motion = NotchMotion::default();
+        motion.advance(true, true, 0., 0., true);
+        for _ in 0..hz / 10 {
+            motion.advance(true, false, 0., 1. / hz as f32, false);
+        }
+        assert!((COMPACT_W as f32..EXP_W as f32).contains(&motion.width()));
+        assert!((COMPACT_H as f32..EXP_BASE_H as f32).contains(&motion.height()));
+        motion
+    };
+    let mut motion = sample(60);
+    let fast = sample(120);
+    assert!((motion.width() - fast.width()).abs() < 0.001);
+    assert!((motion.height() - fast.height()).abs() < 0.001);
+    assert!(motion.advance(true, true, 35., 0., true));
+    assert_eq!((motion.width(), motion.height()), (COMPACT_W as f32, COMPACT_H as f32 + 35.));
+    assert!(!motion.moving());
 }
 
 #[test]
@@ -1985,10 +2064,14 @@ pub fn preview(path: &str) -> Result<()> {
         running: false,
         listening: true,
     };
+    let preview_motion = |compact, extra| {
+        let mut motion = NotchMotion::default();
+        motion.advance(true, compact, extra, 0., true);
+        motion
+    };
     // Render detailed 4-row preview
     paint_notch(
-        1.0,
-        0.0,
+        preview_motion(false, 0.0),
         1.5,
         &levels,
         &rows,
@@ -2011,7 +2094,7 @@ pub fn preview(path: &str) -> Result<()> {
             tools: if activity == Activity::Watching { "Watching for changes…" } else { "Drawing the house…" },
             ..rows
         };
-        paint_notch(1., 0., 1.5, &levels, &sample, None, None, false, false, false,
+        paint_notch(preview_motion(false, 0.), 1.5, &levels, &sample, None, None, false, false, false,
             regular, bold).ok_or_else(|| anyhow!("Could not paint activity"))?
             .save_png(format!("{}-{name}.png", path.trim_end_matches(".png")))?;
     }
@@ -2126,7 +2209,7 @@ pub fn preview(path: &str) -> Result<()> {
         ),
     ];
     for (suffix, sample, eh) in compact_samples {
-        paint_notch(1.0, eh, 1.5, &levels, &sample, None, None, false, false, false, regular, bold)
+        paint_notch(preview_motion(true, eh), 1.5, &levels, &sample, None, None, false, false, false, regular, bold)
             .ok_or_else(|| anyhow!("Could not paint {suffix}"))?
             .save_png(format!("{stem}-{suffix}.png"))?;
     }
@@ -2139,8 +2222,7 @@ pub fn preview(path: &str) -> Result<()> {
         format!("{}-expanded.png", path)
     };
     paint_notch(
-        1.0,
-        extra,
+        preview_motion(false, extra),
         1.5,
         &levels,
         &rows,
