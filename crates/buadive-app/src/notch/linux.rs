@@ -184,9 +184,9 @@ pub(super) fn hide(_: Window) {
         p.set_visible(false)
     }
 }
-pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
+pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, lift: f32) {
     if let Some(p) = PANEL.get() {
-        let gap = if floating { (FLOATING_GAP * scale).round() as i32 } else { 0 };
+        let gap = (FLOATING_GAP * scale * lift).round() as i32;
         p.present(0, gap, frame, 1.0)
     }
 }
