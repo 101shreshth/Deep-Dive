@@ -211,6 +211,7 @@ impl VoiceEngine {
     }
 
     pub fn shutdown(&self) {
+        self.speech_guard.cancel_on_barge_in();
         self.listening_flag.store(false, Ordering::SeqCst);
         let _ = self.tx.send(VoiceCmd::Shutdown);
     }
