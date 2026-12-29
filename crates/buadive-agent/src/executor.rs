@@ -672,7 +672,14 @@ impl ToolExecutor {
                     };
                 } else {
                     summary = format!("Opening {}", short_label(app, 22));
-                    output = self.apps.launch_app(app, extra_args)?;
+                    let launch = self.apps.launch_app(app, extra_args);
+                    #[cfg(windows)]
+                    let launch = if extra_args.is_none() && !app.contains([':', '/', '\\']) {
+                        launch.context("If the requested app is not already open, press hotkey(win), verify Start is focused, type only the app name, inspect results and click the matching installed app. Never run a command or select an uncertain match.")
+                    } else {
+                        launch
+                    };
+                    output = launch?;
                     if observe_after {
                         let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 1500 };
                         let settle_after_ms = if is_slow_launch_app(&app_low) { 500 } else { 260 };
