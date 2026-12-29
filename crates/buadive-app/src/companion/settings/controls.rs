@@ -387,6 +387,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                         TextInput::new(&s.hotkey_edit)
                             .width(None)
                             .on_edit(|s: &mut CompanionState| &mut s.hotkey_edit)
+                            .on_submit(|s: &mut CompanionState, _| s.apply_typed_hotkey())
                             .label("Type a shortcut, e.g. Cmd+Shift+K")
                             .build(k)
                             .key("manual-mic-shortcut"),
@@ -394,10 +395,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     .child(Button::new("Apply shortcut")
                         .variant(ButtonVariant::Neutral)
                         .control_size(ControlSize::Regular)
-                        .on_press(|s: &mut CompanionState| {
-                            let chord = s.hotkey_edit.text.split('+').map(str::trim).collect::<Vec<_>>().join("+");
-                            s.apply_recorded_hotkey(chord);
-                        })
+                        .on_press(|s: &mut CompanionState| s.apply_typed_hotkey())
                         .build(k)
                         .key("apply-mic-shortcut"))
             } else { col() }),

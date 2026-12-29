@@ -12,6 +12,12 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
     actions = actions.child(Button::new("Save").variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Large)
         .on_press(|s: &mut CompanionState| {
+            if cfg!(target_os = "macos") && s.settings_page == 2 && !s.recording_hotkey
+                && s.hotkey_edit.text != s.cfg_snapshot.hotkeys.toggle_notch
+            {
+                s.apply_typed_hotkey();
+                return;
+            }
             s.commit_config(true);
             if s.toast.is_none() {
                 s.toast = Some("Saved settings".into());

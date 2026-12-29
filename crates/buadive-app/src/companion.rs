@@ -1052,6 +1052,14 @@ impl CompanionState {
         }
     }
 
+    fn apply_typed_hotkey(&mut self) {
+        let typed = self.hotkey_edit.text.trim()
+            .replace('?', "Cmd+").replace('?', "Alt+")
+            .replace('?', "Shift+").replace('?', "Ctrl+");
+        let chord = typed.split('+').map(str::trim).collect::<Vec<_>>().join("+");
+        self.apply_recorded_hotkey(chord);
+    }
+
     fn apply_recorded_hotkey(&mut self, chord: String) {
         self.recording_hotkey = false;
         self.hotkey_error = None;
@@ -2309,6 +2317,17 @@ mod tests {
             assert_eq!(rt.find("permission-reset-ScreenCapture").is_some(), !allowed);
             assert_eq!(rt.find("permission-open-ScreenCapture").is_some(), !allowed);
             assert!(rt.find("permission-reset-Accessibility").is_none());
+        }
+    }
+
+    #[test]
+    fn typed_shortcut_normalizes_mac_symbols_and_spaces() {
+        let mut s = CompanionState::preview_demo();
+        for (typed, expected) in [("??K", "Cmd+Shift+K"), (" Ctrl + Alt + Space ", "Ctrl+Alt+Space")] {
+            s.hotkey_edit = TextEdit::new(typed);
+            s.apply_typed_hotkey();
+            assert_eq!(s.cfg_snapshot.hotkeys.toggle_notch, expected);
+            assert_eq!(s.hotkey_edit.text, expected);
         }
     }
 
