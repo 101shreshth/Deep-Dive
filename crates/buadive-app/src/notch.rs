@@ -51,8 +51,6 @@ const EXPAND_LINE_H: f32 = 15.5;
 const EXPAND_PAD_BOT: f32 = 10.0;
 const MAX_EXPAND_LINES: usize = 7;
 
-/// Keep notch gently visible for 14s after BUADive finishes answering so the user can read Output!
-const OUTPUT_HOLD_SECS: u64 = 14;
 
 static LENS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Whether the tray icon is up. Without it, a window hidden to the tray could not be reopened.
@@ -382,7 +380,9 @@ pub fn dismiss_output() {
 fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, output_fresh: bool, cli_booting: bool) -> bool {
     let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
     // Always use the sleek compact pill for passive background CLI cold-starts when idle!
-    st.typing_active || !st.draft.is_empty() || pref_compact || (cli_booting && !running && !listening && !output_fresh)
+    // Both modes share the reading drawer after a run. Keep detailed progress during work.
+    st.typing_active || !st.draft.is_empty() || pref_compact
+        || (!running && (output_fresh || (cli_booting && !listening)))
 }
 
 /// The agent's status as the notch shows it. A reply written on the screen doesn't hold the notch open.
@@ -519,16 +519,11 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         live.output_updated_at,
         st.dismissed_output_at,
     );
-    let detailed_out = live.output_updated_at.is_some_and(|at| {
-        st.dismissed_output_at != Some(at)
-            && !live.output_text.trim().is_empty()
-            && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-    });
     let compact = is_effective_compact(
         st,
         live.running,
         listening,
-        compact_out || detailed_out,
+        compact_out,
         cli_booting,
     );
     let lx = client_x as f32 / st.scale.max(0.5);
@@ -889,17 +884,7 @@ fn tick_notch_animation(hwnd: Window) {
             live.output_updated_at,
             st.dismissed_output_at,
         );
-        let detailed_output_fresh = live.output_updated_at.is_some_and(|at| {
-            st.dismissed_output_at != Some(at)
-                && !live.output_text.trim().is_empty()
-                && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-        });
-        let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
-        let output_active = if pref_compact {
-            compact_output_visible
-        } else {
-            detailed_output_fresh
-        };
+        let output_active = compact_output_visible;
         let compact = is_effective_compact(st, live.running, listening, output_active, cli_booting);
         #[cfg(target_os = "linux")]
         let speaking = listening && voice.last_voice_frame.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
@@ -956,8 +941,7 @@ fn tick_notch_animation(hwnd: Window) {
             let keep_ticking = st.typing_active || mic_feedback || live.running
                 || listening
                 || cli_booting
-                || st.stop_flash_until.is_some_and(|u| Instant::now() < u)
-                || (!pref_compact && detailed_output_fresh);
+                || st.stop_flash_until.is_some_and(|u| Instant::now() < u);
             if !st.expanded || !keep_ticking {
                 ensure_timer(hwnd, st, false);
             }
@@ -1026,17 +1010,7 @@ fn render_and_present(hwnd: Window) {
         live.output_updated_at,
         st.dismissed_output_at,
     );
-    let detailed_output_fresh = live.output_updated_at.is_some_and(|at| {
-        st.dismissed_output_at != Some(at)
-            && !live.output_text.trim().is_empty()
-            && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-    });
-    let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
-    let output_active = if pref_compact {
-        compact_output_visible
-    } else {
-        detailed_output_fresh
-    };
+    let output_active = compact_output_visible;
     // Keep the outgoing compact layout while a passive startup pill closes.
     let compact = if !st.expanded && st.motion.open.value > 0. {
         st.motion.detail.value < st.motion.open.value * 0.5
