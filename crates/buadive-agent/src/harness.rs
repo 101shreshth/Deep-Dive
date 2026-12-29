@@ -309,8 +309,8 @@ impl AgentHarness {
         self.live_status.write().status_text = text.into();
     }
 
-    async fn retry_offline(&self, attempt: u8, run_id: &str, step: usize) {
-        let label = format!("Offline - retrying {attempt}/3");
+    async fn retry_network(&self, attempt: u8, run_id: &str, step: usize) {
+        let label = format!("Connection interrupted - retrying {attempt}/3");
         {
             let mut st = self.live_status.write();
             st.network_prompt = Some(label.clone());
@@ -319,7 +319,7 @@ impl AgentHarness {
             st.thinking_text = label.clone();
         }
         self.traces.push_event(run_id, TraceEvent::new(
-            step, TraceEventKind::StatusUpdate, "Offline retry", &label,
+            step, TraceEventKind::StatusUpdate, "Network retry", &label,
         ));
         tokio::select! {
             _ = self.hub.cancelled() => {}
@@ -763,7 +763,7 @@ impl AgentHarness {
             .map(|p| p.pending_tasks.clone()).unwrap_or_default();
         let mut transition: Option<Change> = None;
         let mut round = 0usize;
-        let mut offline_attempts = 0u8;
+        let mut retry_attempts = 0u8;
         let linux_independent = cfg!(target_os = "linux") && cfg.pointer_independent_mode;
         let readiness_ttl = Duration::from_secs(cfg.readiness_ttl_secs.max(15));
         let mut model_ready = cfg.saves_model_requests() || providers.is_ready_cached(
@@ -1060,6 +1060,7 @@ impl AgentHarness {
                 if self.hub.is_cancelled() { continue; }
             }
             round += 1;
+            let actions_before_turn = local_actions_count + streamed_actions_count;
             let continuous_mode = is_continuous_until_stop_goal(&input.text);
             if !continuous_mode && cfg.max_steps > 0 && round > cfg.max_steps {
                 break;
@@ -1651,15 +1652,15 @@ impl AgentHarness {
                                 st.network_badge = net.notch_badge();
                                 st.network_prompt = net.user_prompt();
                             }
-                            // Only restart an untouched first turn. Re-enter planning to drain
+                            // Retry only when this turn dispatched nothing. Re-enter planning to drain
                             // new speech and rebuild the request, never replay a committed tool.
-                            if cfg.network_health_monitoring && retry_initial_turn(
-                                &diag, offline_attempts, round, local_actions_count + streamed_actions_count,
+                            if retry_network_turn(
+                                &diag, retry_attempts, local_actions_count + streamed_actions_count != actions_before_turn,
                             ) {
-                                offline_attempts += 1;
+                                retry_attempts += 1;
                                 providers.invalidate_readiness(&cfg.provider);
                                 model_ready = false;
-                                self.retry_offline(offline_attempts, &run_id, step).await;
+                                self.retry_network(retry_attempts, &run_id, step).await;
                                 if pinned_hwnd.is_none() { last_snap = None; }
                                 round -= 1;
                                 continue 'planning;
@@ -3785,15 +3786,17 @@ impl AgentHarness {
                     ) {
                         providers.invalidate_readiness(&cfg.provider);
                     }
-                    // Only restart an untouched first turn. Re-enter planning to drain
+                    // Retry only when this turn dispatched nothing. Re-enter planning to drain
                     // new speech and rebuild the request, never replay a committed tool.
-                    if cfg.network_health_monitoring && retry_initial_turn(
-                        &diag, offline_attempts, round, local_actions_count + streamed_actions_count,
+                    if retry_network_turn(
+                        &diag, retry_attempts, local_actions_count + streamed_actions_count != actions_before_turn,
                     ) {
-                        offline_attempts += 1;
+                        retry_attempts += 1;
                         providers.invalidate_readiness(&cfg.provider);
                         model_ready = false;
-                        self.retry_offline(offline_attempts, &run_id, step).await;
+                        // A failed request consumed no planning turn.
+                        if !continuous_mode { progress.idle = progress.idle.saturating_sub(1); }
+                        self.retry_network(retry_attempts, &run_id, step).await;
                         if pinned_hwnd.is_none() { last_snap = None; }
                         round -= 1;
                         continue 'planning;
@@ -8047,8 +8050,9 @@ fn should_visually_verify_missing_claim(summary: &str) -> bool {
     .any(|p| low.contains(p))
 }
 
-fn retry_initial_turn(diag: &FailureDiagnosis, attempts: u8, round: usize, dispatched: usize) -> bool {
-    matches!(diag, FailureDiagnosis::Offline) && attempts < 3 && round == 1 && dispatched == 0
+fn retry_network_turn(diag: &FailureDiagnosis, attempts: u8, dispatched: bool) -> bool {
+    use FailureDiagnosis::*;
+    !dispatched && attempts < 3 && matches!(diag, Offline | WeakInternet | ProviderTimeout | TransportError)
 }
 
 #[test]
@@ -8141,16 +8145,17 @@ fn rejects_zero_action_hallucinated_done_for_action_goals() {
 }
 
 #[test]
-fn offline_retries_are_bounded_and_never_replay_actions() {
+fn network_retries_are_bounded_and_never_replay_actions() {
     use FailureDiagnosis::*;
-    for n in 0..3 {
-        assert!(retry_initial_turn(&Offline, n, 1, 0));
+    for reason in [Offline, WeakInternet, ProviderTimeout, TransportError] {
+        for attempt in 0..3 {
+            assert!(retry_network_turn(&reason, attempt, false));
+            assert!(!retry_network_turn(&reason, attempt, true));
+        }
+        assert!(!retry_network_turn(&reason, 3, false));
     }
-    assert!(!retry_initial_turn(&Offline, 3, 1, 0));
-    assert!(!retry_initial_turn(&Offline, 0, 1, 1));
-    assert!(!retry_initial_turn(&Offline, 0, 2, 0));
-    for reason in [InvalidModel, AuthRequired, QuotaExceeded] {
-        assert!(!retry_initial_turn(&reason, 0, 1, 0));
+    for reason in [InvalidModel, AuthRequired, QuotaExceeded, ProviderSlow] {
+        assert!(!retry_network_turn(&reason, 0, false));
     }
 }
 
