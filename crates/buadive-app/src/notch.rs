@@ -1511,6 +1511,15 @@ fn paint_compact_notch(
     Some(frame)
 }
 
+#[test]
+fn idle_drop_has_a_transparent_silhouette_and_blue_mark() {
+    let frame = paint_idle_drop(2.0).unwrap();
+    assert_eq!((frame.width(), frame.height()), (IDLE_W as u32 * 2, IDLE_H as u32 * 2));
+    assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
+    assert!(frame.pixel(42, 24).unwrap().alpha() > 220);
+    assert!(frame.pixels().iter().any(|p| p.blue() > 200 && p.red() < 120));
+}
+
 fn paint_idle_drop(scale: f32) -> Option<Pixmap> {
     use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
     let mut frame = Pixmap::new((42.0 * scale).round() as u32, (48.0 * scale).round() as u32)?;
