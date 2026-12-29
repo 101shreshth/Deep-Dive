@@ -73,29 +73,98 @@ impl CursorAnimator {
     }
 }
 
+type Point = (f32, f32);
+
 struct Motion {
     start: Instant,
-    from: (f32, f32),
-    to: (f32, f32),
+    from: Point,
+    to: Point,
+    velocity: Point,
     duration: f32,
     ripple: bool,
     tracking: bool,
+    initial_alpha: f32,
+}
+
+struct Sample {
+    pos: Point,
+    velocity: Point,
+    pulse: f32,
+    alpha: f32,
 }
 
 impl Motion {
-    fn sample(&self, now: Instant) -> ((f32, f32), f32, f32) {
+    fn sample(&self, now: Instant) -> Sample {
         let ms = now.saturating_duration_since(self.start).as_secs_f32() * 1000.;
         let t = (ms / self.duration).min(1.);
-        let u = 1. - (1. - t).powi(3);
         let (dx, dy) = (self.to.0 - self.from.0, self.to.1 - self.from.1);
-        let arc = if self.tracking { 0. } else {
-            4. * u * (1. - u) * 0.085f32.min(48. / dx.hypot(dy).max(1.))
-        };
-        let pos = (self.from.0 + dx * u - dy * arc, self.from.1 + dy * u + dx * arc);
+        // Cubic Hermite interpolation carries momentum through a change of target.
+        // The perpendicular offset and its slope both vanish at each end.
+        let u = t*t*(3. - 2.*t);
+        let du = 6.*t*(1.-t) / self.duration;
+        let carry = t*(1.-t).powi(2) * self.duration;
+        let dc = (1.-t)*(1.-3.*t);
+        let arc = if self.tracking { 0. } else { 16. * 0.07f32.min(42. / dx.hypot(dy).max(1.)) };
+        let bend = arc*t*t*(1.-t).powi(2);
+        let db = 2.*arc*t*(1.-t)*(1.-2.*t) / self.duration;
+        let (vx, vy) = self.velocity;
         let arrival = ms - self.duration;
-        let pulse = if self.ripple { (arrival / 320.).clamp(0., 1.) } else { 0. };
-        let alpha = ((820. - arrival) / 190.).clamp(0., 1.);
-        (pos, pulse, alpha)
+        let fade_in = self.initial_alpha + (1.-self.initial_alpha)*(ms / 65.).min(1.);
+        Sample {
+            pos: (self.from.0 + dx*u + vx*carry - dy*bend, self.from.1 + dy*u + vy*carry + dx*bend),
+            velocity: (dx*du + vx*dc - dy*db, dy*du + vy*dc + dx*db),
+            pulse: if self.ripple { (arrival / 310.).clamp(0., 1.) } else { 0. },
+            alpha: fade_in * ((630. - arrival) / 175.).clamp(0., 1.),
+        }
+    }
+}
+
+/// Time-based presentation used by the live overlay and deterministic captures.
+#[derive(Default)]
+pub struct PointerMotion {
+    motion: Option<Motion>,
+    last: Option<(Point, Instant)>,
+}
+
+impl PointerMotion {
+    pub fn target(&mut self, now: Instant, x: i32, y: i32, ms: u64, ripple: bool) {
+        self.retarget(now, (x as f32, y as f32), ms, ripple, false);
+    }
+
+    fn retarget(&mut self, now: Instant, to: Point, ms: u64, ripple: bool, tracking: bool) {
+        let current = self.motion.as_ref().map(|m| m.sample(now));
+        let previous = self.last.filter(|(_, at)| now.saturating_duration_since(*at) < Duration::from_secs(5));
+        let from = current.as_ref().filter(|s| s.alpha > 0.).map(|s| s.pos)
+            .or_else(|| previous.map(|(pt, _)| pt)).unwrap_or(to);
+        let distance = (to.0 - from.0).hypot(to.1 - from.1);
+        let duration = if distance < 1. { 1. } else if tracking { 29. } else {
+            let base = ms.clamp(75, 340) as f32;
+            (base * (0.54 + distance.sqrt()/47.).min(1.32)).clamp(62., 360.)
+        };
+        let (vx, vy) = current.as_ref().map_or((0.,0.), |s| s.velocity);
+        // Limit overshoot when an abrupt reversal is very close to the old target.
+        let gain = (distance * 1.6 / (duration * vx.hypot(vy)).max(0.001)).min(1.);
+        self.motion = Some(Motion {
+            start: now, from, to, duration, ripple, tracking,
+            velocity: (vx*gain, vy*gain),
+            initial_alpha: current.map_or(0., |s| s.alpha),
+        });
+    }
+
+    pub fn hide(&mut self) {
+        self.motion = None;
+    }
+
+    pub fn frame(&mut self, now: Instant) -> Option<(i32, i32, Pixmap, f32)> {
+        let m = self.motion.as_ref()?;
+        let sample = m.sample(now);
+        if sample.alpha == 0. && now > m.start {
+            self.hide();
+            return None;
+        }
+        self.last = Some((sample.pos, now));
+        let frame = pointer_frame(sample.pulse, sample.velocity)?;
+        Some((sample.pos.0.round() as i32 - TIP, sample.pos.1.round() as i32 - TIP, frame, sample.alpha))
     }
 }
 
@@ -105,16 +174,13 @@ fn run_overlay_loop(
     _human_override: bool,
 ) -> Result<()> {
     let panel = Panel::new("BUADiveCursorOverlayClass", "BUADive Cursor")?;
-    let mut motion: Option<Motion> = None;
+    let mut pointer = PointerMotion::default();
     let mut visible = false;
     let mut next_frame = Instant::now();
-    // Retain the agent's own position across fades, independently of the OS cursor.
-    #[cfg(target_os = "linux")]
-    let mut position = None;
     let mut pending = None;
     'worker: loop {
         pump_messages();
-        let timeout = if motion.is_some() {
+        let timeout = if pointer.motion.is_some() || pending.is_some() {
             next_frame.saturating_duration_since(Instant::now())
         } else { Duration::from_millis(100) };
         match rx.recv_timeout(timeout) {
@@ -123,17 +189,9 @@ fn run_overlay_loop(
                 for cmd in std::iter::once(first).chain(rx.try_iter().take(256)) {
                     match cmd {
                         CursorCmd::Shutdown => break 'worker,
-                        CursorCmd::Hide => { motion = None; pending = None; }
+                        CursorCmd::Hide => { pointer.hide(); pending = None; }
                         CursorCmd::GlideTo { x, y, duration_ms, ripple } => {
-                            let now = Instant::now();
-                            let to = (x as f32, y as f32);
-                            let from = motion.as_ref().map(|m| m.sample(now).0);
-                            #[cfg(target_os = "linux")]
-                            let from = from.or(position);
-                            let from = from.unwrap_or((to.0 - 76., to.1 + 40.));
-                            motion = Some(Motion { start: now, from, to,
-                                duration: duration_ms.clamp(85, 340) as f32,
-                                ripple, tracking: false });
+                            pointer.target(Instant::now(), x, y, duration_ms, ripple);
                             pending = None;
                         }
                         CursorCmd::Follow(x, y) => pending = Some((x as f32, y as f32)),
@@ -144,34 +202,22 @@ fn run_overlay_loop(
         }
         if visible && is_escape_pressed() { hub.request_cancel(); }
         let now = Instant::now();
-        if hub.is_cancelled() { motion = None; pending = None; }
-        if let Some(m) = &mut motion {
+        if hub.is_cancelled() { pointer = PointerMotion::default(); pending = None; }
+        if pointer.motion.is_some() || pending.is_some() {
             if now < next_frame { continue; }
-            let (pos, pulse, alpha) = m.sample(now);
-            #[cfg(target_os = "linux")]
-            {
-                position = Some(pos);
-            }
             if let Some(target) = pending.take() {
-                m.from = pos;
-                m.to = target;
-                m.start = now;
-                m.duration = 47.;
-                m.ripple = false;
-                m.tracking = true;
+                pointer.retarget(now, target, 0, false, true);
             }
-            if alpha > 0. {
-                if let Some(frame) = pointer_frame(pulse, (0., 0.)) {
-                    panel.present(pos.0.round() as i32 - TIP, pos.1.round() as i32 - TIP, &frame, alpha);
-                }
+            if let Some((x, y, frame, alpha)) = pointer.frame(now) {
+                panel.present(x, y, &frame, alpha);
                 if !visible {
                     panel.set_visible(true);
                     visible = true;
                 }
-                next_frame = now + Duration::from_millis(14);
-            } else { motion = None; }
+                next_frame = now + Duration::from_micros(13_889);
+            }
         }
-        if visible && motion.is_none() {
+        if visible && pointer.motion.is_none() {
             panel.set_visible(false);
             visible = false;
         }
@@ -183,11 +229,11 @@ fn run_overlay_loop(
 fn glide_reaches_target_before_pulse_and_fades_even_without_hide() {
     let start = Instant::now();
     let m = Motion { start, from: (10., 20.), to: (-600., 90.), duration: 180.,
-        ripple: true, tracking: false };
-    assert_eq!(m.sample(start).0, m.from);
-    assert_eq!(m.sample(start + Duration::from_millis(180)).0, m.to);
-    assert!(m.sample(start + Duration::from_millis(250)).1 > 0.);
-    assert_eq!(m.sample(start + Duration::from_millis(1100)).2, 0.);
+        ripple: true, tracking: false, velocity: (0.,0.), initial_alpha: 1. };
+    assert_eq!(m.sample(start).pos, m.from);
+    assert_eq!(m.sample(start + Duration::from_millis(180)).pos, m.to);
+    assert!(m.sample(start + Duration::from_millis(250)).pulse > 0.);
+    assert_eq!(m.sample(start + Duration::from_millis(1100)).alpha, 0.);
 }
 
 /// The hot spot stays at the center of the overlay even during a press or a turn.
