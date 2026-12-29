@@ -1,6 +1,6 @@
 //! Answers written straight onto the screen, without a panel behind them.
 use crate::placement::{CELL, NOTCH, ScreenMap};
-use crate::panel::{escape_down, main_scale, monitor_at, Panel};
+use crate::panel::{caption_screens, escape_down, Panel};
 use crate::screenshot::capture_without;
 use crate::typography::{draw_outlined, inter, measure_text};
 use fontdue::Font;
@@ -34,7 +34,7 @@ pub fn reading_time(text: &str) -> Duration {
     Duration::from_millis((5000 + 380 * text.split_whitespace().count() as u64).clamp(8000, 45_000))
 }
 
-/// Writes click-through text word by word on the emptiest part of the main display, moving if that
+/// Writes click-through text word by word in a quiet area of each display, moving if that
 /// fills up. Finishes an answer started with `stream_caption`. Esc hides it.
 pub fn show_caption(text: &str, duration: Duration) {
     send(Message::Whole(text.to_owned(), duration));
@@ -75,79 +75,140 @@ struct Spot {
     busy: bool,
 }
 
-struct Shown {
-    text: String,
-    lines: Vec<String>,
-    /// How long it stays once written out. `None` while more text may arrive.
-    stay: Option<Duration>,
-    /// Words written so far.
-    words: usize,
-    wrote: Instant,
-    pixmap: Pixmap,
-    /// Lines the pixmap has room for.
-    room: usize,
-    spot: Spot,
-    /// A better place seen by the last check. Moving waits for a second one, so a passing change is ignored.
-    unsettled: bool,
-    checked: Instant,
-    since: Instant,
-    end: Option<Instant>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Screen {
+    /// Global left, top, right and bottom in desktop coordinates.
+    pub bounds: (i32, i32, i32, i32),
+    pub scale: f32,
 }
 
-impl Shown {
-    fn new(text: String, stay: Option<Duration>) -> Option<Self> {
-        let (spot, room) = place(&text, stay.is_none(), None)?;
-        let now = Instant::now();
+fn distinct_screens(screens: Vec<Screen>) -> Vec<Screen> {
+    let mut result = Vec::new();
+    for screen in screens {
+        let (l, t, r, b) = screen.bounds;
+        if r > l && b > t && !result.iter().any(|s: &Screen| s.bounds == screen.bounds) {
+            result.push(screen);
+        }
+    }
+    result
+}
+
+// Each display chooses its own column, contrast and backing resolution.
+struct View {
+    screen: Screen,
+    lines: Vec<String>,
+    pixmap: Pixmap,
+    room: usize,
+    spot: Spot,
+    unsettled: bool,
+    since: Instant,
+    opacity: f32,
+}
+
+impl View {
+    fn new(screen: Screen, text: &str, (spot, room): (Spot, usize)) -> Option<Self> {
         Some(Self {
-            lines: wrap(&text, inter(true), spot.width),
-            pixmap: blank(spot.width, room)?,
-            text, spot, stay, room, words: 0, wrote: now, unsettled: false, checked: now, since: now, end: None,
+            screen, spot, room,
+            lines: wrap(text, inter(true), spot.width),
+            pixmap: blank(spot.width, room, screen.scale)?,
+            unsettled: false, since: Instant::now(), opacity: 0.,
         })
     }
 
-    fn update(&mut self, text: String, stay: Option<Duration>) {
-        let lines = wrap(&text, inter(true), self.spot.width);
+    fn update(&mut self, text: &str, words: usize) {
+        let lines = wrap(text, inter(true), self.spot.width);
         let changed = !continues(&self.lines, &lines);
-        (self.text, self.lines, self.stay, self.end) = (text, lines, stay, None);
+        self.lines = lines;
         if self.lines.len() > self.room {
             self.room = (self.lines.len() + 2).min(MAX_LINES);
-            // It may now reach content below, so look for a better place right away.
-            (self.checked, self.unsettled) = (Instant::now() - RECHECK, true);
-            self.redraw();
+            self.unsettled = true;
+            self.redraw(words);
         } else if changed {
-            self.redraw();
+            self.redraw(words);
         }
     }
 
-    /// Looks for a better place. Returns true if the text moved.
-    fn check(&mut self) -> bool {
-        self.checked = Instant::now();
-        // Once the answer is complete, only the lines it uses matter.
-        let room = if self.stay.is_some() { self.lines.len() } else { self.room };
-        let Some((spot, room)) = place(&self.text, self.stay.is_none(), Some((self.spot, room))) else { return false };
+    fn check(&mut self, text: &str, arriving: bool, words: usize) {
+        let room = if arriving { self.room } else { self.lines.len() };
+        let Some((spot, room)) = place(self.screen, text, arriving, Some((self.spot, room))) else { return };
+        // Wait for two successive checks so a passing window doesn't move the answer.
         let better = spot != self.spot;
-        let moves = better && self.unsettled;
-        if moves {
+        if better && self.unsettled {
             (self.spot, self.room, self.since) = (spot, room, Instant::now());
-            self.lines = wrap(&self.text, inter(true), spot.width);
-            self.redraw();
+            self.lines = wrap(text, inter(true), spot.width);
+            self.redraw(words);
+            self.unsettled = false;
+        } else {
+            self.unsettled = better;
         }
-        self.unsettled = better && !moves;
-        moves
+    }
+
+    fn redraw(&mut self, words: usize) {
+        if let Some(pixmap) = blank(self.spot.width, self.room, self.screen.scale) {
+            self.pixmap = pixmap;
+            draw(&mut self.pixmap, &self.lines, 0..words, self.spot);
+            self.opacity = 0.;
+        }
+    }
+}
+
+// One word clock and one expiry for all panels, even when line wrapping differs.
+struct Shown {
+    text: String,
+    stay: Option<Duration>,
+    words: usize,
+    wrote: Instant,
+    checked: Instant,
+    end: Option<Instant>,
+    views: Vec<View>,
+}
+
+impl Shown {
+    fn new(text: String, stay: Option<Duration>) -> Self {
+        let now = Instant::now();
+        Self {
+            text, stay, words: 0, wrote: now, checked: now - RECHECK, end: None, views: Vec::new(),
+        }
+    }
+
+    // Preserve existing placements on hotplug. New screens join at the current word.
+    fn sync(&mut self, screens: Vec<Screen>, locate: impl Fn(Screen, &str, bool) -> Option<(Spot, usize)>) -> bool {
+        let screens = distinct_screens(screens);
+        let previous = self.views.len();
+        self.views.retain(|v| screens.contains(&v.screen));
+        let mut changed = self.views.len() != previous;
+        for screen in screens {
+            if !self.views.iter().any(|v| v.screen == screen)
+                && let Some(position) = locate(screen, &self.text, self.stay.is_none())
+                && let Some(mut view) = View::new(screen, &self.text, position)
+            {
+                if self.words > 0 { view.redraw(self.words); }
+                self.views.push(view);
+                changed = true;
+            }
+        }
+        self.checked = Instant::now();
+        changed
+    }
+
+    fn update(&mut self, text: String, stay: Option<Duration>) {
+        (self.text, self.stay, self.end) = (text, stay, None);
+        for view in &mut self.views {
+            let old_room = view.room;
+            view.update(&self.text, self.words);
+            if view.room > old_room {
+                self.checked = Instant::now() - RECHECK;
+            }
+        }
     }
 
     fn total(&self) -> usize {
-        self.lines.iter().map(|l| l.split(' ').count()).sum()
+        self.views.iter()
+            .map(|v| v.lines.iter().map(|l| l.split(' ').count()).sum())
+            .max()
+            .unwrap_or(0)
     }
 
-    fn redraw(&mut self) {
-        if let Some(pixmap) = blank(self.spot.width, self.room) {
-            self.pixmap = pixmap;
-            draw(&mut self.pixmap, &self.lines, 0..self.words, self.spot);
-        }
-    }
-
-    /// Writes the next words, faster when many are waiting. Returns whether any were added.
     fn write(&mut self) -> bool {
         let waiting = self.total().saturating_sub(self.words);
         if waiting == 0 {
@@ -160,14 +221,12 @@ impl Shown {
             return false;
         }
         let next = self.words + 1 + waiting / 12;
-        draw(&mut self.pixmap, &self.lines, self.words..next, self.spot);
+        for v in &mut self.views {
+            draw(&mut v.pixmap, &v.lines, self.words..next, v.spot);
+        }
         (self.words, self.wrote) = (next.min(self.total()), Instant::now());
         true
     }
-}
-
-fn screen() -> (i32, i32, i32, i32) {
-    monitor_at(0, 0).unwrap_or((0, 0, 1280, 720))
 }
 
 /// True if `new` only adds words after `old`, so what is already written can stay.
@@ -178,19 +237,17 @@ fn continues(old: &[String], new: &[String]) -> bool {
 }
 
 fn run(rx: mpsc::Receiver<Message>) {
-    let Ok(panel) = Panel::new("", TITLE) else { return };
-    let mut visible = false;
-    let hide = |visible: &mut bool| {
-        panel.set_visible(false);
-        *visible = false;
+    // Reuse native windows between answers so capture filters can exclude them.
+    let mut panels: Vec<Panel> = Vec::new();
+    let hide = |panels: &[Panel]| {
+        for panel in panels { panel.set_visible(false); }
     };
     let mut shown: Option<Shown> = None;
     // Esc was pressed while the answer was arriving, so the rest of it stays hidden.
     let mut dismissed = false;
-    let mut opacity = 0.;
     loop {
         let busy = shown.as_ref().is_some_and(|s| {
-            opacity < 1. || s.words < s.total() || s.end.is_none_or(|end| Instant::now() + Duration::from_millis(300) > end)
+            s.views.iter().any(|v| v.opacity < 1.) || s.words < s.total() || s.end.is_none_or(|end| Instant::now() + Duration::from_millis(300) > end)
         });
         let wait = if busy { 16 } else if shown.is_some() { 50 } else { 150 };
         let (text, stay) = match rx.recv_timeout(Duration::from_millis(wait)) {
@@ -198,7 +255,7 @@ fn run(rx: mpsc::Receiver<Message>) {
             Ok(Message::Part(text)) => (text.rfind(char::is_whitespace).map(|end| text[..end].to_owned()), None),
             Ok(Message::Whole(text, stay)) => (Some(text), Some(stay)),
             Ok(Message::Clear) => {
-                if shown.take().is_some() { hide(&mut visible); }
+                if shown.take().is_some() { hide(&panels); }
                 dismissed = false;
                 (None, None)
             }
@@ -212,9 +269,8 @@ fn run(rx: mpsc::Receiver<Message>) {
                 match &mut shown {
                     Some(s) if s.stay.is_none() => s.update(text, stay),
                     _ => {
-                        hide(&mut visible);
-                        shown = Shown::new(text, stay);
-                        opacity = 0.;
+                        hide(&panels);
+                        shown = Some(Shown::new(text, stay));
                     }
                 }
             }
@@ -223,28 +279,34 @@ fn run(rx: mpsc::Receiver<Message>) {
         let left = s.end.map_or(f32::MAX, |end| end.saturating_duration_since(Instant::now()).as_secs_f32());
         if left == 0. || (!crate::input::is_synthetic_escape_active() && escape_down()) {
             dismissed = left != 0. && s.stay.is_none();
-            hide(&mut visible);
+            hide(&panels);
             shown = None;
             continue;
         }
-        // The user may switch windows or scroll while reading.
-        if !cfg!(target_os = "linux")
-            && (opacity == 1. || s.unsettled)
-            && s.checked.elapsed() >= RECHECK
-        {
-            if s.check() {
-                hide(&mut visible);
-                opacity = 0.;
+        if s.checked.elapsed() >= RECHECK {
+            if s.sync(caption_screens(), |screen, text, arriving| place(screen, text, arriving, None)) {
+                hide(&panels);
+                for v in &mut s.views { v.opacity = 0.; }
+            }
+            if !cfg!(target_os = "linux") {
+                for v in &mut s.views {
+                    if v.opacity == 1. || v.unsettled {
+                        v.check(&s.text, s.stay.is_none(), s.words);
+                    }
+                }
             }
         }
         let wrote = s.write();
-        let next = (s.since.elapsed().as_secs_f32() / FADE).min(left / FADE).clamp(0.02, 1.);
-        if next != opacity || wrote {
-            opacity = next;
-            panel.present_scaled(s.spot.x, s.spot.y, &s.pixmap, s.pixmap.width() as f32 / size(s.spot.width, 1).0, opacity);
-            if !visible {
-                panel.set_visible(true);
-                visible = true;
+        while panels.len() < s.views.len() {
+            let Ok(panel) = Panel::new("", TITLE) else { break };
+            panels.push(panel);
+        }
+        for (v, panel) in s.views.iter_mut().zip(&panels) {
+            let next = (v.since.elapsed().as_secs_f32() / FADE).min(left / FADE).clamp(0.02, 1.);
+            if next != v.opacity || wrote {
+                panel.present_scaled(v.spot.x, v.spot.y, &v.pixmap, v.screen.scale, next);
+                if v.opacity == 0. { panel.set_visible(true); }
+                v.opacity = next;
             }
         }
     }
@@ -252,23 +314,34 @@ fn run(rx: mpsc::Receiver<Message>) {
 
 /// Where the text goes and how many lines there is room for: a blank area, or the least busy one.
 /// Text already at `current` stays there unless it covers something and another place is clearly better.
-fn place(text: &str, arriving: bool, current: Option<(Spot, usize)>) -> Option<(Spot, usize)> {
-    let (left, top, right, bottom) = screen();
+fn place(screen: Screen, text: &str, arriving: bool, current: Option<(Spot, usize)>) -> Option<(Spot, usize)> {
+    let (left, top, right, bottom) = screen.bounds;
     let (cols, rows) = ((right - left) / CELL, (bottom - top) / CELL);
     let map = capture_without(Some(TITLE), (left, top, right - left, bottom - top), cols, rows)
         .ok()
         .and_then(|bgra| ScreenMap::new(&bgra, cols as usize, rows as usize));
-    let Some(map) = map else {
-        // The screen can't be read.
-        return current.or_else(|| {
-            let room = wrap(text, inter(true), WIDTHS[0]).len();
-            let (w, h) = size(WIDTHS[0], room);
-            let (x, y) = (left + (right - left - w as i32) / 2, top + ((bottom - top - h as i32) / 3).max(NOTCH));
-            (room > 0).then_some((Spot { x, y, width: WIDTHS[0], light: false, busy: true }, room))
-        });
-    };
-    pick(&map, text, arriving, current.map(|(s, room)| (Spot { x: s.x - left, y: s.y - top, ..s }, room)))
-        .map(|(s, room)| (Spot { x: s.x + left, y: s.y + top, ..s }, room))
+    place_on(screen, map.as_ref(), text, arriving, current)
+}
+
+fn place_on(
+    screen: Screen, map: Option<&ScreenMap>, text: &str, arriving: bool, current: Option<(Spot, usize)>,
+) -> Option<(Spot, usize)> {
+    let (left, top, right, bottom) = screen.bounds;
+    let local = current.map(|(s, room)| (Spot { x: s.x - left, y: s.y - top, ..s }, room));
+    if let Some((s, room)) = map.and_then(|m| pick(m, text, arriving, local)) {
+        return Some((Spot { x: s.x + left, y: s.y + top, ..s }, room));
+    }
+    // A display outside a screen-sharing grant can still show shaded text.
+    current.or_else(|| {
+        let width = WIDTHS[0].min((right - left) as f32 - 2. * EDGE);
+        if width <= 0. { return None; }
+        let room = wrap(text, inter(true), width).len();
+        let (w, h) = size(width, room);
+        let spare = (bottom - top - h as i32).max(0);
+        let x = left + (right - left - w as i32) / 2;
+        let y = top + (spare / 3).max(NOTCH).min(spare);
+        (room > 0).then_some((Spot { x, y, width, light: false, busy: true }, room))
+    })
 }
 
 fn pick(map: &ScreenMap, text: &str, arriving: bool, current: Option<(Spot, usize)>) -> Option<(Spot, usize)> {
@@ -313,6 +386,54 @@ fn pick(map: &ScreenMap, text: &str, arriving: bool, current: Option<(Spot, usiz
 }
 
 #[test]
+fn answers_follow_display_changes_without_restarting_the_stream() {
+    let main = Screen { bounds: (0, 0, 1440, 900), scale: 2. };
+    let left = Screen { bounds: (-1280, 0, 0, 720), scale: 1. };
+    let above = Screen { bounds: (0, -900, 1600, 0), scale: 1. };
+    let locate = |screen, text: &str, arriving| place_on(screen, None, text, arriving, None);
+    let mut answer = Shown::new("One two three".into(), None);
+    assert!(answer.sync(vec![main, left, main], locate));
+    assert_eq!(answer.views.len(), 2);
+    assert_eq!(answer.views[0].pixmap.width(), 2 * answer.views[1].pixmap.width());
+    assert!(!answer.sync(vec![left, main], locate));
+    answer.wrote -= PACE;
+    assert!(answer.write());
+    assert_eq!(answer.words, 1);
+    assert!(answer.sync(vec![left, above], locate));
+    assert_eq!(answer.views.len(), 2);
+    for view in &answer.views {
+        assert_ne!(view.screen, main);
+        let (l, t, r, b) = view.screen.bounds;
+        let (x, y) = (view.spot.x, view.spot.y);
+        assert!(x >= l && x + view.pixmap.width() as i32 <= r);
+        assert!(y >= t && y + view.pixmap.height() as i32 <= b);
+        assert!(view.pixmap.pixels().iter().any(|pixel| pixel.alpha() > 0));
+    }
+    answer.update("One two three four".into(), Some(Duration::from_secs(8)));
+    assert_eq!(answer.words, 1);
+    for _ in 0..4 {
+        answer.wrote -= PACE;
+        answer.write();
+    }
+    assert_eq!(answer.words, 4);
+    assert!(answer.end.is_some());
+}
+
+#[test]
+fn each_display_uses_its_own_background_and_global_origin() {
+    let text = "The answer is 42.";
+    for (x, y, level) in [(-800, 0, 250), (0, -600, 12)] {
+        let screen = Screen { bounds: (x, y, x + 800, y + 600), scale: 1. };
+        let map = ScreenMap::new(&vec![level; 400 * 300 * 4], 400, 300).unwrap();
+        let position = place_on(screen, Some(&map), text, false, None).unwrap();
+        let (spot, _) = position;
+        assert_eq!(spot.light, level == 250);
+        assert!(!spot.busy && spot.x >= x && spot.y >= y + NOTCH);
+        assert_eq!(place_on(screen, Some(&map), text, false, Some(position)), Some(position));
+    }
+}
+
+#[test]
 fn a_narrower_column_is_used_when_only_a_margin_is_blank() {
     let (cols, rows) = (750, 490);
     // Text covers the page except for 320 points on the right.
@@ -340,7 +461,7 @@ fn a_narrower_column_is_used_when_only_a_margin_is_blank() {
 fn only_words_over_other_content_are_shaded() {
     let lines = ["One two".to_string()];
     let clear = |busy| {
-        let mut pixmap = blank(400., 1).unwrap();
+        let mut pixmap = blank(400., 1, 1.).unwrap();
         draw(&mut pixmap, &lines, 0..2, Spot { x: 0, y: 0, width: 400., light: false, busy });
         pixmap.pixels().iter().filter(|p| p.alpha() == 0).count() as f32 / pixmap.pixels().len() as f32
     };
@@ -352,8 +473,8 @@ fn size(width: f32, lines: usize) -> (f32, f32) {
     (width + EDGE * 2., lines as f32 * LINE + EDGE * 2.)
 }
 
-fn blank(width: f32, lines: usize) -> Option<Pixmap> {
-    let (scale, (w, h)) = (main_scale(), size(width, lines));
+fn blank(width: f32, lines: usize, scale: f32) -> Option<Pixmap> {
+    let (w, h) = size(width, lines);
     Pixmap::new((w * scale).ceil() as u32, (h * scale).ceil() as u32)
 }
 

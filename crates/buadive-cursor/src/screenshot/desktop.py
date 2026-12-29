@@ -248,8 +248,10 @@ def keycodes(parts):
 
 def dispatch(op, *args):
     global portal
-    if op == "layout":
+    if op in ("layout", "monitors"):
         screens = [display.get_monitor(i).get_geometry() for i in range(display.get_n_monitors())]
+        if op == "monitors":
+            return [(m.x, m.y, m.x + m.width, m.y + m.height) for m in screens]
         left, top = min(m.x for m in screens), min(m.y for m in screens)
         return (
             left,

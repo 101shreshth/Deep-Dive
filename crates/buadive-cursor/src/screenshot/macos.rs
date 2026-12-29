@@ -32,7 +32,7 @@ pub fn request_screen_recording() -> bool {
 type Bounds = (i32, i32, i32, i32);
 
 /// `(left, top, right, bottom)`, main display first.
-fn displays() -> Vec<(u32, Bounds)> {
+pub(crate) fn displays() -> Vec<(u32, Bounds)> {
     let mut ids = [0u32; 16];
     let mut count = 0;
     unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
