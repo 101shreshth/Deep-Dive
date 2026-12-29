@@ -1080,9 +1080,13 @@ fn run_continuous_listening(
                         && !confirm_intercept.load(Ordering::SeqCst)
                         && !listening_flag.load(Ordering::SeqCst)
                         && speech_epoch == hub.cancel_epoch();
-                    let action = monitor_action(&chosen_raw, may_wake, || {
-                        speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
-                    });
+                    let action = if monitored && crate::speech_out::sounds_like_shush(&chosen_raw, &utterance_pcm) {
+                        MonitorAction::Silence
+                    } else {
+                        monitor_action(&chosen_raw, may_wake, || {
+                            speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
+                        })
+                    };
                     chosen_raw.clear();
                     match action {
                         MonitorAction::Ignore => {}

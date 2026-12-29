@@ -12,6 +12,55 @@ struct FeedbackState {
     cancel_count: u64,
 }
 
+/// An isolated "shush" is sometimes transcribed as a name. Only consider
+/// these near misses while playing speech, and require sustained noisy consonants
+/// on both sides of a voiced vowel. A transcript alone is insufficient.
+pub(crate) fn sounds_like_shush(text: &str, pcm: &[f32]) -> bool {
+    let clean = text.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase();
+    if !matches!(clean.as_str(), "josh" | "jush" | "shash" | "شاش") {
+        return false;
+    }
+
+    // 8 ms frames at 16 kHz. Compare first-difference energy with signal
+    // energy to distinguish high-frequency friction from the vowel.
+    let mut onset = 0;
+    let mut vowel = 0;
+    let mut tail = 0;
+    for frame in pcm.chunks_exact(128) {
+        let energy: f32 = frame.iter().map(|x| x * x).sum();
+        if energy < 128. * 0.0002 {
+            if vowel > 0 { break; }
+            onset = 0;
+            continue;
+        }
+        let noise: f32 = frame.windows(2).map(|w| (w[1]-w[0]).powi(2)).sum();
+        if noise > energy {
+            if vowel == 0 {
+                onset += 1;
+            } else if vowel >= 5 {
+                tail += 1;
+                if tail >= 7 { return true; }
+            }
+        } else if noise < energy * 0.5 {
+            if onset < 7 || tail > 0 || vowel >= 50 { return false; }
+            vowel += 1;
+        }
+    }
+    false
+}
+
+#[test]
+fn ambiguous_shush_needs_both_sibilants_and_a_vowel() {
+    let hiss: Vec<f32> = [0.08, -0.08].repeat(64 * 10);
+    let vowel = vec![0.2; 128 * 15];
+    let sample = [hiss.as_slice(), &vowel, &hiss].concat();
+    assert!(sounds_like_shush("Josh.", &sample));
+    assert!(!sounds_like_shush("Josh.", &sample[128*5..]));
+    assert!(!sounds_like_shush("Josh.", &sample[..128*27]));
+    assert!(!sounds_like_shush("call Josh", &sample));
+    assert!(!sounds_like_shush("Josh", &[]));
+}
+
 /// Controls optional spoken feedback (DIVE2.md §Voice / AmphionLive).
 ///
 /// Defaults strictly to `Silent`. When `Brief` or `Conversational` is explicitly enabled,
