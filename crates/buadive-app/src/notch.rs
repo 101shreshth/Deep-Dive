@@ -689,6 +689,7 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
             let live = live_status(st);
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.hub.request_cancel();
+            st.shared.voice.speech_guard().cancel_on_barge_in();
             st.shared.voice.stop_listening();
             st.shared.harness.lens.clear();
             st.expanded_row = None;

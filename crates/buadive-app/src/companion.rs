@@ -1155,10 +1155,15 @@ impl CompanionState {
             let _ = buadive_cursor::emergency_release_all_inputs();
             deps.harness.lens.clear();
             deps.hub.request_cancel();
+            deps.voice.speech_guard().cancel_on_barge_in();
             deps.voice.stop_listening();
             self.voice_ui = deps.companion_voice();
             crate::notch::wake();
-            self.toast = Some("Stopped execution and muted microphone".into());
+            self.toast = Some(if self.cfg_snapshot.voice.wake_on_hey_dive {
+                "Stopped · Back in wake standby"
+            } else {
+                "Stopped · Microphone muted"
+            }.into());
         }
     }
 
@@ -1780,7 +1785,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     if open_req { pulse_handle.open(); }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
-                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.last_error.clone());
+                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone());
                     let voice_changed = voice_state.as_ref() != Some(&next);
                     voice_state = Some(next);
                     // Voice can change this setting. Without this, the next save here would undo it.
