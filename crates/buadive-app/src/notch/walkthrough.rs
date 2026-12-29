@@ -271,6 +271,10 @@ fn record_walkthrough() -> Result<()> {
             }
         }
         if let Some((x, y, pm, alpha)) = pointer.frame(now) {
+            if i == 320 {
+                // Keep an uncomposited frame for checking the edge on light and dark screens.
+                pm.save_png(dir.join("pointer.png"))?;
+            }
             layer(&mut frame, x, y, &pm, alpha);
         }
         let notch = caption(i, &mut motion);
