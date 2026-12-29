@@ -889,7 +889,7 @@ fn run_continuous_listening(
                     // No partial transcript, steering, confirmations or cancel in standby.
                     if !trimmed.is_empty() && trimmed != last_partial {
                         last_partial = trimmed.to_owned();
-                        if playback && quiet_keyword(trimmed) {
+                        if playback && matches!(local_control(trimmed), Some(MonitorAction::Silence)) {
                             speech_guard.cancel_on_barge_in();
                         }
                     }
@@ -1071,18 +1071,24 @@ fn run_continuous_listening(
                     final_text.trim().to_string()
                 };
 
-                let chosen_raw = if standby || playback || speech_guard.suppress_commands() {
-                    let verified = || speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture();
-                    if quiet_keyword(&chosen_raw) {
-                        speech_guard.cancel_on_barge_in();
-                        String::new()
-                    } else if let Some(commands) = dismissal(&chosen_raw).filter(|_| verified()) {
-                        hub.send_app_commands(&commands);
-                        String::new()
-                    } else if standby && wake_enabled && !playback && !speech_guard.suppress_commands()
-                        && !confirm_intercept.load(Ordering::SeqCst) && speech_epoch == hub.cancel_epoch()
-                    {
-                        if let Some(command) = crate::steerer::hey_dive(&chosen_raw).filter(|_| verified()) {
+                // A playback or standby utterance stays isolated even if playback ends
+                // or the shortcut changes mode while the final decode is in progress.
+                let mut chosen_raw = chosen_raw;
+                let monitored = playback || speech_guard.suppress_commands();
+                if standby || monitored {
+                    let may_wake = standby && wake_enabled && !monitored
+                        && !confirm_intercept.load(Ordering::SeqCst)
+                        && !listening_flag.load(Ordering::SeqCst)
+                        && speech_epoch == hub.cancel_epoch();
+                    let action = monitor_action(&chosen_raw, may_wake, || {
+                        speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
+                    });
+                    chosen_raw.clear();
+                    match action {
+                        MonitorAction::Ignore => {}
+                        MonitorAction::Silence => { speech_guard.cancel_on_barge_in(); }
+                        MonitorAction::Hide => { hub.send_app_commands(&[buadive_core::AppCommand::HideOutput]); }
+                        MonitorAction::Wake(command) => {
                             standby = false;
                             listening_flag.store(true, Ordering::SeqCst);
                             {
@@ -1093,16 +1099,10 @@ fn run_continuous_listening(
                             #[cfg(target_os = "linux")]
                             { *user_activated = true; }
                             hub.send(SteerEvent::prepare_session(""));
-                            command
-                        } else {
-                            String::new()
+                            chosen_raw = command;
                         }
-                    } else {
-                        String::new()
                     }
-                } else {
-                    chosen_raw
-                };
+                }
 
                 // A task can end while the final decode is still running.
                 // An aside heard during that task must not become a new goal.
@@ -1453,23 +1453,51 @@ fn wait_for_a_possible_correction_but_stop_immediately() {
     assert!(!is_immediate_stop("Han sagde stop"));
 }
 
-fn quiet_keyword(text: &str) -> bool {
-    matches!(text.trim().trim_end_matches(['.', '!', '?', ',']).to_ascii_lowercase().as_str(),
-        "quiet" | "shush" | "be quiet" | "quiet please" | "stop speaking" | "stop reading aloud")
+/// Only local, harmless controls can cross the standby or playback boundary.
+/// In particular "stop" must never cancel a task because it was read aloud.
+#[derive(Debug, PartialEq)]
+enum MonitorAction {
+    Ignore,
+    Silence,
+    Hide,
+    Wake(String),
 }
 
-fn dismissal(text: &str) -> Option<Vec<buadive_core::app_command::AppCommand>> {
-    use buadive_core::app_command::AppCommand::HideOutput;
-    buadive_core::app_command::parse(text).filter(|commands| commands == &[HideOutput])
+fn local_control(text: &str) -> Option<MonitorAction> {
+    use buadive_core::AppCommand::{HideOutput, StopSpeaking};
+    match buadive_core::app_command::parse(text)?.as_slice() {
+        [StopSpeaking] => Some(MonitorAction::Silence),
+        [HideOutput] => Some(MonitorAction::Hide),
+        _ => None,
+    }
+}
+
+fn monitor_action(text: &str, may_wake: bool, verified: impl FnOnce() -> bool) -> MonitorAction {
+    match local_control(text) {
+        Some(MonitorAction::Silence) => MonitorAction::Silence,
+        Some(MonitorAction::Hide) => if verified() { MonitorAction::Hide } else { MonitorAction::Ignore },
+        None if may_wake => crate::steerer::hey_dive(text)
+            .filter(|_| verified()).map_or(MonitorAction::Ignore, MonitorAction::Wake),
+        _ => MonitorAction::Ignore,
+    }
 }
 
 #[test]
 fn standby_allows_only_scoped_controls() {
-    assert!(quiet_keyword("Shush!") && quiet_keyword("Quiet."));
-    assert!(dismissal("Hide the output").is_some());
-    for text in ["stop", "stop listening", "open the app", "quiet mode", "hide output and stop listening"] {
-        assert!(!quiet_keyword(text) && dismissal(text).is_none(), "{text}");
+    use MonitorAction::*;
+    for text in ["Shush!", "Quiet.", "Please be quiet", "Shush, please."] {
+        assert_eq!(monitor_action(text, false, || true), Silence);
     }
+    assert_eq!(monitor_action("Hide the output", false, || true), Hide);
+    assert_eq!(monitor_action("Hide the output", true, || false), Ignore);
+    for text in ["stop", "stop listening", "open the app", "quiet mode", "hide output and stop listening"] {
+        assert_eq!(monitor_action(text, true, || true), Ignore, "{text}");
+    }
+    let request = "Hey Dive, what does this mean?";
+    assert_eq!(monitor_action(request, false, || true), Ignore, "playback cannot wake");
+    assert_eq!(monitor_action(request, true, || false), Ignore, "speaker rejected");
+    assert_eq!(monitor_action("Hey Dive.", true, || true), Wake(String::new()));
+    assert_eq!(monitor_action(request, true, || true), Wake("what does this mean?".into()));
 }
 
 fn is_cancel_command(text: &str) -> bool {
