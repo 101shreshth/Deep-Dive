@@ -256,6 +256,7 @@ pub struct CompanionState {
     hotkey_error: Option<String>,
     byok_testing: bool,
     byok_test_status: Option<(bool, String)>,
+    trace_engine: providers::trace_engine::TraceEngineState,
     network_checking: bool,
     network_summary: Option<String>,
     preview_startup: Option<ProviderKind>,
@@ -338,6 +339,7 @@ impl CompanionState {
             hotkey_error: None,
             byok_testing: false,
             byok_test_status: None,
+            trace_engine: Default::default(),
             network_checking: false,
             network_summary: None,
             preview_startup: None,
@@ -489,6 +491,7 @@ impl CompanionState {
             hotkey_error: None,
             byok_testing: false,
             byok_test_status: None,
+            trace_engine: Default::default(),
             network_checking: false,
             network_summary: Some("Online · 24 ms".into()),
             preview_startup: None,
@@ -1270,6 +1273,8 @@ impl CompanionState {
     /// Hides the window to the tray when that setting is on. Returns `false` when the window
     /// should close as usual, including when there is no tray icon to bring it back.
     fn hide_to_tray(&self, tray_ready: bool) -> bool {
+        // Both ways to close the window come here, and a hidden window may not rebuild its view.
+        self.trace_engine.cancel();
         let Some(app) = &self.app_handle else { return false };
         if !self.cfg_snapshot.close_to_tray || !tray_ready {
             return false;
@@ -1458,6 +1463,7 @@ fn welcome_marker() -> std::path::PathBuf {
 }
 
 pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
+    s.cancel_hidden_trace_engine();
     let k = companion_kit();
 
     let layout = layout::Layout::new(cx.window_size());
@@ -1993,12 +1999,16 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
             state.permissions = settings::permissions::Permissions::preview(screen == "permissions");
         }
         "controls" => { state.tab = ActiveTab::Models; state.settings_page = 2; }
-        "byok" => {
+        "byok" | "trace-engine" => {
             state.tab = ActiveTab::Models;
             state.settings_page = 0;
             state.cfg_snapshot.provider = ProviderKind::OpenAiByok;
             state.cfg_snapshot.model = "gpt-5.4-mini".into();
             state.model_edit = TextEdit::new("gpt-5.4-mini");
+            if screen == "trace-engine" {
+                state.live_status.running = false;
+                providers::trace_engine::preview_waiting(&mut state);
+            }
         }
         "voice" | "voice-ready" => {
             state.tab = ActiveTab::Models;

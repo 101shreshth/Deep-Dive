@@ -14,6 +14,7 @@ pub mod onejev;
 pub mod readiness;
 pub mod ril;
 pub mod stream_parser;
+pub mod trace_engine;
 pub mod types;
 
 pub use cli_runners::test_byok_connection;

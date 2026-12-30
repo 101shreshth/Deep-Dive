@@ -160,6 +160,12 @@ impl AppCatalog {
         Ok(format!("Opened URL {}", normalized))
     }
 
+    /// Opens Trace Engine for Connect Trace in Settings. Its link stays out of the `open_url`
+    /// allowlist, so the agent's tools cannot use it.
+    pub fn open_trace_engine() -> Result<()> {
+        shell_execute("traceengine://connect", None)
+    }
+
     /// Launches a fresh incognito / private browser window directly to `url` (Chrome `--incognito`,
     /// Edge `--inprivate`, or Firefox `-private-window`) — ideal for clean sessions or daily web
     /// games already completed in the user's primary browser.
