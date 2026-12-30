@@ -160,7 +160,8 @@ pub(crate) fn strip_mid_sentence_reversal(raw_text: &str) -> Option<String> {
     let english = buadive_core::russian::interpret(&raw)
         .or_else(|| buadive_core::arabic::interpret(&raw))
         .or_else(|| buadive_core::romanian::interpret(&raw))
-        .or_else(|| buadive_core::french::interpret(&raw));
+        .or_else(|| buadive_core::french::interpret(&raw))
+        .or_else(|| buadive_core::chinese::interpret(&raw));
     let text = english.as_deref().unwrap_or(&raw);
     for marker in [
         " scratch that",
@@ -228,6 +229,7 @@ pub(crate) fn unfinished_request(s: &str) -> bool {
         || buadive_core::arabic::is_unfinished(s)
         || buadive_core::romanian::is_unfinished(s)
         || buadive_core::french::is_unfinished(s)
+        || buadive_core::chinese::is_unfinished(s)
     {
         return true;
     }
@@ -269,7 +271,9 @@ pub(crate) enum SpeechRouteKind {
 /// an active task (e.g. drawing a house) or get appended to its goal. Dictation commands like
 /// `"Draft a reply saying thank you"` return `false` because they carry an action verb & payload.
 pub(crate) fn is_standalone_acknowledgment(raw_text: &str) -> bool {
-    if buadive_core::french::is_thanks(raw_text) {
+    if buadive_core::french::is_thanks(raw_text)
+        || buadive_core::chinese::is_thanks(raw_text)
+    {
         return true;
     }
     let raw = clean(raw_text);
@@ -427,6 +431,7 @@ pub(crate) fn is_destructive_goal(goal: &str) -> bool {
     .iter()
     .any(|kw| low == *kw || low.starts_with(kw) || low.contains(&format!(" {kw}")))
         || buadive_core::french::is_destructive(goal)
+        || buadive_core::chinese::is_destructive(goal)
 }
 
 fn norm_words(s: &str) -> Vec<String> {
@@ -1231,6 +1236,42 @@ mod tests {
         assert_eq!(ev.text, "ouvre Paint");
         assert!(route(&voice(1, "Dessine une"), &voice(2, "maison au bord du lac")).is_none());
         assert!(is_destructive_goal("Supprime le dossier Vacances") && !is_destructive_goal("Ouvre le dossier Vacances"));
+    }
+
+    #[test]
+    fn chinese_follow_ups_reach_the_right_task() {
+        let first = voice(1, "画一个房子");
+        for text in ["并且加一个烟囱", "改成红色", "是的", "继续"] {
+            assert!(route(&first, &voice(2, text)).is_none(), "{text}");
+        }
+        for text in ["打开计算器", "不要关闭窗口"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Interrupt(_))), "{text}");
+        }
+        for text in ["停止", "停下来！", "全部停止", "取消"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Stop)), "{text}");
+        }
+        for text in ["算了", "算了吧", "没关系"] {
+            assert!(matches!(route(&first, &voice(2, text)), Some(Change::Discard)), "{text}");
+        }
+        assert!(matches!(route(&first, &voice(2, "取消上一个任务")), Some(Change::DropPrevious)));
+        for text in ["谢谢！", "非常感谢。", "完美"] {
+            assert!(is_standalone_acknowledgment(text) && route(&first, &voice(2, text)).is_none(), "{text}");
+        }
+        for text in ["取消这个订单", "不要停止", "停止播放音乐"] {
+            assert!(
+                !matches!(
+                    route(&first, &voice(2, text)),
+                    Some(Change::Stop | Change::Discard | Change::DropPrevious | Change::DropOriginal)
+                ),
+                "{text}"
+            );
+        }
+        let Some(Change::Replace(ev)) = route(&first, &voice(2, "算了，打开画图")) else {
+            panic!()
+        };
+        assert_eq!(ev.text, "打开画图");
+        assert!(route(&voice(1, "画一个"), &voice(2, "湖边的小木屋")).is_none());
+        assert!(is_destructive_goal("删除下载文件夹") && !is_destructive_goal("打开下载文件夹"));
     }
 
     #[test]

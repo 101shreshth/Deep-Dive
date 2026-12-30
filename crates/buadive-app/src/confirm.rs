@@ -113,6 +113,9 @@ pub fn classify_voice_approval(transcript: &str) -> Option<ConfirmOutcome> {
     if let Some(approved) = buadive_core::french::answer(transcript) {
         return Some(if approved { ConfirmOutcome::Approved } else { ConfirmOutcome::Denied });
     }
+    if let Some(approved) = buadive_core::chinese::answer(transcript) {
+        return Some(if approved { ConfirmOutcome::Approved } else { ConfirmOutcome::Denied });
+    }
     let norm: String = transcript
         .to_ascii_lowercase()
         .replace('’', "'")
@@ -909,6 +912,19 @@ mod tests {
             assert_eq!(classify_voice_approval(yes), Some(ConfirmOutcome::Approved), "{yes}");
         }
         for unclear in ["Oui mais ça fait quoi ?", "Envoie un message", "C'est quoi ça"] {
+            assert_eq!(classify_voice_approval(unclear), None, "{unclear}");
+        }
+    }
+
+    #[test]
+    fn chinese_refusals_win_and_only_a_clear_yes_approves() {
+        for no in ["不要", "取消", "拒绝", "好的，别发", "不行", "算了", "停下", "不"] {
+            assert_eq!(classify_voice_approval(no), Some(ConfirmOutcome::Denied), "{no}");
+        }
+        for yes in ["允许", "好的", "可以", "同意", "好的，允许", "确认", "没问题"] {
+            assert_eq!(classify_voice_approval(yes), Some(ConfirmOutcome::Approved), "{yes}");
+        }
+        for unclear in ["可以吗？", "好不好", "这是什么", "帮我发一条消息"] {
             assert_eq!(classify_voice_approval(unclear), None, "{unclear}");
         }
     }
