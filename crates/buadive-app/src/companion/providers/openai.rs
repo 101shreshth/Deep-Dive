@@ -9,6 +9,7 @@ use super::ByokUi;
 /// 1-click base URLs for the OpenAI-compatible BYOK provider. An empty URL means api.openai.com.
 pub(crate) const PRESETS: &[(&str, &str)] = &[
     ("OpenAI", ""),
+    ("Gemini (OpenAI-compat)", "https://generativelanguage.googleapis.com/v1beta/openai"),
     ("Groq (Fast)", "https://api.groq.com/openai/v1"),
     ("Cerebras (Fast)", "https://api.cerebras.ai/v1"),
     ("Fireworks", "https://api.fireworks.ai/inference/v1"),

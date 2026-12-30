@@ -33,9 +33,9 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         return Err(anyhow!("empty model response"));
     }
 
-    // 1. Direct JSON parse (unfenced)
+    // 1. Direct JSON parse (unfenced, with lenient repair fallback for small models)
     let unfenced = strip_outer_fence(trimmed);
-    if let Ok(val) = serde_json::from_str::<Value>(unfenced) {
+    if let Some(val) = parse_json_lenient(unfenced) {
         if let Some(dec) = parse_decision_value(&val) {
             return Ok(dec);
         }
@@ -63,7 +63,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         }
     }
     for cand in fence_candidates.into_iter().rev() {
-        if let Ok(val) = serde_json::from_str::<Value>(cand) {
+        if let Some(val) = parse_json_lenient(cand) {
             if let Some(dec) = parse_decision_value(&val) {
                 return Ok(dec);
             }
@@ -107,7 +107,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
             if depth == 0 {
                 if let Some(end) = end_idx {
                     let slice = &trimmed[i..=end];
-                    if let Ok(val) = serde_json::from_str::<Value>(slice) {
+                    if let Some(val) = parse_json_lenient(slice) {
                         if let Some(dec) = parse_decision_value(&val) {
                             if is_placeholder_decision(&dec) {
                                 fallback_placeholder.get_or_insert(dec);
@@ -150,7 +150,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
                         fdepth -= 1;
                         if fdepth == 0 {
                             let slice = &trimmed[i..=j];
-                            if let Ok(val) = serde_json::from_str::<Value>(slice) {
+                            if let Some(val) = parse_json_lenient(slice) {
                                 if let Some(dec) = parse_decision_value(&val) {
                                     if is_placeholder_decision(&dec) {
                                         fallback_placeholder.get_or_insert(dec);
@@ -203,6 +203,64 @@ fn strip_outer_fence(s: &str) -> &str {
     t
 }
 
+/// Tries strict JSON first, then repairs common small-model syntax slips
+/// (curly quotes and trailing commas before `}` or `]`) without touching string contents.
+fn parse_json_lenient(s: &str) -> Option<Value> {
+    if let Ok(val) = serde_json::from_str::<Value>(s) {
+        return Some(val);
+    }
+    let repaired = repair_json_candidate(s);
+    if repaired != s {
+        if let Ok(val) = serde_json::from_str::<Value>(&repaired) {
+            return Some(val);
+        }
+    }
+    None
+}
+
+fn repair_json_candidate(s: &str) -> String {
+    let normalized = s.replace(['\u{201C}', '\u{201D}'], "\"");
+    let bytes = normalized.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            out.push(b);
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut j = i + 1;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if j < bytes.len() && matches!(bytes[j], b'}' | b']') {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or(normalized)
+}
+
 fn is_quiet(value: &Value) -> bool {
     value.get("quiet").and_then(|v| v.as_bool()) == Some(true)
 }
@@ -227,9 +285,15 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         let mut steps = Vec::new();
         for item in arr {
             if let Some(sobj) = item.as_object() {
-                if let Some(tool) = sobj.get("tool").and_then(|v| v.as_str()) {
+                if let Some(tool) = sobj
+                    .get("tool")
+                    .or_else(|| sobj.get("action"))
+                    .or_else(|| sobj.get("name"))
+                    .and_then(|v| v.as_str())
+                {
                     let mut args = sobj
                         .get("args")
+                        .or_else(|| sobj.get("arguments"))
                         .cloned()
                         .unwrap_or_else(|| Value::Object(Default::default()));
                     // The flag may sit beside the steps or the args instead of inside the args.
@@ -458,6 +522,22 @@ mod tests {
         assert!(matches!(extract_decision(&mixed), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1));
         assert!(matches!(extract_decision(r#"{"steps":[],"done":"Hi"}"#), Ok(AgentDecision::Done { .. })));
         assert!(extract_decision(r#"{"steps":[{"args":{}}]}"#).is_err());
+    }
+
+    #[test]
+    fn repairs_small_model_trailing_commas_smart_quotes_and_aliases() {
+        let trailing = r#"{"steps":[{"tool":"click","args":{"id":"e5",},},],}"#;
+        assert!(matches!(extract_decision(trailing), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1 && steps[0].tool == "click"));
+
+        let smart = "{\u{201C}steps\u{201D}:[{\u{201C}action\u{201D}:\u{201C}type_text\u{201D},\u{201C}arguments\u{201D}:{\u{201C}text\u{201D}:\u{201C}hello, world\u{201D}}}]}";
+        match extract_decision(smart).unwrap() {
+            AgentDecision::Steps { steps, .. } => {
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].tool, "type_text");
+                assert_eq!(steps[0].args["text"], "hello, world");
+            }
+            other => panic!("expected Steps, got {other:?}"),
+        }
     }
 }
 
