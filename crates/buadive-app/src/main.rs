@@ -6,7 +6,7 @@ mod art;
 mod confirm;
 mod connect;
 mod install;
-#[cfg(all(windows, target_arch = "x86_64"))]
+#[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
 mod tts;
 mod companion;
 mod instance;
@@ -461,6 +461,13 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         .with_short_pause(buadive_agent::controller::short_navigation_request)
         .with_early_navigation(buadive_agent::controller::early_navigation_request);
     let voice = VoiceEngine::start(cfg.read().voice.clone(), voice_hub);
+    #[cfg(target_os = "macos")]
+    let speaker = tts::Speaker::start(&rt, voice.clone(), cfg.read().voice.always_listening);
+    #[cfg(target_os = "macos")]
+    {
+        let speaker = speaker.clone();
+        executor = executor.with_action_speech(move |action| speaker.announce(action));
+    }
     let confirm_cfg = Arc::clone(&cfg);
     let confirm_voice = voice.clone();
     let confirm_hub = hub.clone();
@@ -598,6 +605,11 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
             let ev = match events.recv().await {
                 #[cfg(target_os = "linux")]
                 Ok(ev) if ev.queued_epoch.is_some_and(|epoch| epoch != runner.hub.cancel_epoch()) => continue,
+                #[cfg(target_os = "macos")]
+                Ok(ev) if ev.signal == SteerSignal::Stop => {
+                    speaker.stop();
+                    continue;
+                }
                 Ok(ev) if ev.signal == SteerSignal::PrepareSession => {
                     notch::wake();
                     if !runner.status().running {
@@ -615,8 +627,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                 _ => continue,
             };
             if runner.status().running { continue; }
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
             speaker.stop();
+            #[cfg(target_os = "macos")]
+            tracing::trace!(target: "buadive_echo_probe", signal = ?ev.signal, text = %ev.text, "app accepted command");
             #[cfg(target_os = "linux")]
             {
                 let enabled = settings.read().jev_voice_filter;
@@ -631,10 +645,14 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
             let config = settings.read().clone();
             match runner.run_with_events(ev, config, None, active_session.as_ref(), &mut events).await {
                 Ok(outcome) => {
-                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
                     {
                         let live = runner.status();
-                        if live.output_updated_at.is_some() && !live.output_quiet {
+                        if let Some(published_at) = live.output_updated_at.filter(|_| !live.output_quiet) {
+                            #[cfg(target_os = "macos")]
+                            tracing::trace!(target: "buadive_echo_probe", published_to_queue_ms = published_at.elapsed().as_millis(), "reply queued for read aloud");
+                            #[cfg(windows)]
+                            let _ = published_at;
                             speaker.read(&live.output_text);
                         }
                     }

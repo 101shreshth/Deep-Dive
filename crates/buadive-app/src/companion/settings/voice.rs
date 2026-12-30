@@ -230,6 +230,15 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
             ));
     #[cfg(all(windows, target_arch = "x86_64"))]
     let controls = controls.child(spoken_replies(s, k, stack));
+    #[cfg(target_os = "macos")]
+    let voice_card = voice_card.child(toggle_row(
+        "Speak actions and replies",
+        "Announces app launches and navigation, and reads replies in your Mac’s system voice.",
+        s.cfg_snapshot.voice.feedback_mode != buadive_core::VoiceFeedbackMode::Silent,
+        "sw-read-replies",
+        |s| s.read_replies(s.cfg_snapshot.voice.feedback_mode == buadive_core::VoiceFeedbackMode::Silent),
+        k,
+    ));
     col().w_full().gap(16.).child(input)
         .child(section_card("Voice and pointer", controls)).child(voice_card)
 }
