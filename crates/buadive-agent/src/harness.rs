@@ -72,13 +72,13 @@ pub struct LiveStatus {
 }
 
 impl LiveStatus {
-<<<<<<< Updated upstream
     pub fn compact_tool(&self) -> Option<(Activity, &str)> {
         let (activity, at, text) = self.tool_caption.as_ref()?;
         // Keep a fast tool legible through the beginning of the next planning turn.
         let brief_hold = self.activity == Activity::Thinking && at.elapsed() < Duration::from_millis(440);
         (self.running && (self.activity == *activity || brief_hold)).then_some((*activity, text))
-=======
+    }
+
     fn set_paused_tasks(&mut self, pending: &[Paused]) {
         self.paused_tasks = pending.iter().rev()
             .filter(|task| task.status.is_pending())
@@ -100,7 +100,6 @@ impl LiveStatus {
             self.status_text = format!("{} · {} paused", self.goal, self.paused_tasks.len());
         }
         cancelled
->>>>>>> Stashed changes
     }
 
     fn publish_reply(&mut self, text: &str) {
