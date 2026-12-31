@@ -743,8 +743,9 @@ impl AgentHarness {
             .unwrap_or(0);
         let mut compacted_memory: Option<CompactedMemory> = resume
             .filter(|p| p.run_id == run_id)
-            .and_then(|p| p.compacted.clone());
-        let precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
+            .and_then(|p| p.compacted.clone())
+            .filter(|c| c.is_fresh_for_generation(self.hub.intent_generation()));
+        let mut precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
         let mut precompact_launched = false;
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
@@ -986,6 +987,7 @@ impl AgentHarness {
                                 queued: false,
                                 status: PausedTaskStatus::new(input.text.clone()),
                                 input: input.clone(),
+                                record: Some(task_record.clone()),
                                 prefix: std::mem::take(&mut committed_prefix),
                                 actions: std::mem::take(&mut recent_actions),
                                 last_result: std::mem::take(&mut last_action_report),
@@ -1059,8 +1061,11 @@ impl AgentHarness {
                     silent = false;
                     final_quiet = false;
                 }
+                // A summary in flight belongs to the outgoing task.
+                precompact_slot = Arc::new(RwLock::new(None));
                 if let Some(old) = restore {
                     input = old.input;
+                    task_record = old.record.unwrap_or_else(|| TaskRecord::from_utterance(&input));
                     committed_prefix = old.prefix;
                     recent_actions = old.actions;
                     task_actions_taken = recent_actions.len();
@@ -2636,7 +2641,8 @@ impl AgentHarness {
             if needs_session && !strong_plan.is_empty() {
                 turn_prompt.push_str(&format!("[PLAN FROM A STRONGER MODEL]: {strong_plan}\n"));
             }
-            if (round == 1 || needs_session) && switched_model.is_none() {
+            if (round == 1 || needs_session) && (switched_model.is_none() || round > 1) {
+                compacted_memory = compacted_memory.filter(|c| c.is_fresh_for_generation(self.hub.intent_generation()));
                 // Promote any completed background pre-compaction even if rollover was triggered
                 // by a task transition or cross-turn continuation!
                 if needs_session {
@@ -2669,6 +2675,9 @@ impl AgentHarness {
             }
             if continuous_mode {
                 turn_prompt.push_str("[CONTINUOUS MODE — RUN FOREVER UNTIL USER SAYS STOP]: Do NOT call done! Keep the conversation/task going continuously. After sending a message or completing a turn, call wait({\"ms\":15000,\"until_change\":true}) so CV passively watches for the next reply/update (0 wasted turns, instant cancel when user says 'stop'), then respond again.\n");
+            }
+            if task_record.goal != input.text.trim() {
+                task_record.ingest_utterance(&input);
             }
             let task_block = task_record.to_prompt_block();
             if !task_block.is_empty() {
@@ -6089,7 +6098,7 @@ impl AgentHarness {
                 queued.stable_prefix.clear();
                 queued.provisional_tail.clear();
                 pending.insert(0, Paused {
-                    queued: true, input: queued, status: PausedTaskStatus::new(&goal),
+                    queued: true, record: None, input: queued, status: PausedTaskStatus::new(&goal),
                     prefix: String::new(), actions: Vec::new(), last_result: String::new(),
                     window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
                 });

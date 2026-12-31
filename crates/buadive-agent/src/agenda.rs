@@ -7,6 +7,7 @@ pub(crate) struct Paused {
     pub status: PausedTaskStatus,
     pub input: SteerEvent,
     pub queued: bool,
+    pub record: Option<crate::task_record::TaskRecord>,
     pub prefix: String,
     pub actions: Vec<String>,
     pub last_result: String,
