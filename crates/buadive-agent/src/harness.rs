@@ -4262,7 +4262,7 @@ impl AgentHarness {
                         if let Some(reason) = unverified_end_state_reason(&input.text, &summary) {
                             premature_done_rejects += 1;
                             recovery_note = format!(
-                                "[VERIFY END STATE]: {reason} Inspect the current visible confirmation/state against every constraint stated by the user (edited vs. confirmed, pending vs. delivered, partial vs. complete cleanup) before calling done."
+                                "[VERIFY END STATE]: {reason} Check the saved result against each user constraint before done. Never duplicate a submission."
                             );
                             self.traces.push_event(&run_id, TraceEvent::new(step,
                                 TraceEventKind::LocalDecision, "Recheck unverified end state", &recovery_note));
@@ -7956,6 +7956,20 @@ fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str
         return Some("The goal requires a committed/confirmed result, but your summary only describes an edited or prepared state.");
     }
 
+    // A pre-existing pending entry cannot establish a new delivery. Ask for
+    // independent evidence first, without encouraging duplicate sends.
+    let requests_delivery = g.split_whitespace().any(|word| {
+        matches!(word.trim_matches(|c: char| !c.is_alphabetic()), "notify" | "send" | "page" | "contact" | "invite")
+    });
+    if requests_delivery && !agenda::hold_enter(goal)
+        && ["already pending", "appears pending", "is pending", "are pending", "request pending"]
+            .iter().any(|p| s.contains(p))
+        && !["was sent", "i sent", "i paged", "delivered to", "notification sent", "invitation sent"]
+            .iter().any(|p| s.contains(p))
+    {
+        return Some("A pending entry does not establish delivery to the intended recipient. Check the recipient, timestamp and activity log before doing anything else. Do not send twice. If uncertain, report that the action could not be verified.");
+    }
+
     // 2. Pending / queued / processing vs. delivered / completed.
     let sounds_pending = ["still pending", "currently pending", "in progress", "processing", "queued", "awaiting confirmation", "not yet delivered", "not delivered"]
         .iter()
@@ -8015,6 +8029,9 @@ fn blocks_unrequested_reload_hotkeys_and_buttons() {
 #[test]
 fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(!completion_supported("Submit both requests", "Filled in but not submitted."));
+    assert!(!completion_supported("Notify the reviewer", "The reviewer is already pending."));
+    assert!(completion_supported("Invite Pat", "Invitation sent. Acceptance is pending."));
+    assert!(completion_supported("Show pending requests", "One request is pending."));
     assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
     assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
     assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
