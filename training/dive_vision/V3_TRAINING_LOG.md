@@ -43,6 +43,45 @@ The optional flag adds 1,200 train and 120 held-out stream rows. Default builds 
 3. Replay on CPU and integrated GPU. Measure p50/p95 cue-to-effect, first eligible frame to action, premature and duplicate actions, successful waits and missed deadlines. Compare the same planner with the observer disabled, shadow-only and enabled. Never infer desktop speed from a parser test.
 4. Proposed promotion gate · No premature or duplicate actions on the fixed safety suite, better timely completion than v2.5, no material regression across existing modes, and no p95 slowdown on matched hardware. Publish counts and uncertainty, including failed attempts.
 
+## 2026-12-31 | Local Realtime-Bench 1.5 development run
+
+Build `ec64c64`, Windows Chrome, GPT-6.1 Terra Off, Codex Fast, Ultra-fast, real-time and local reflex enabled. Web seed 42. Native game images ran through WSL and the desktop bridge. A custom local runner read the suite's web evaluations and game-owned evaluators separately from the agent. It stopped input on focus loss. The runner checked delayed web results against the same episodes and waited for game outcomes after agent exit. This is one development sample per task, with retries after interruptions. It is unsuitable for leaderboard or model comparisons. No training weights changed.
+
+| Task | Outcome | Observed evidence |
+| --- | --- | --- |
+| Stage cue | Miss | The stage beat passed without the cue. |
+| Pickup | Miss | Original cancelled, other booking preserved, replacement unconfirmed. |
+| Outage | Miss | Decline observed, no qualifying backup page before recovery. |
+| Runways | Miss | Original approach discontinued, separation lost. |
+| Moderation | Miss | Spoiler unpublished but removal incomplete at the check. |
+| Campsites | Pass | Both reservations paid by check-in. |
+| Summer camp | Pass | Both weeks confirmed with no extra registration or charge. |
+| Night alarm | Miss | Reported both changes, one window configuration failed verification. |
+| Away alarm | Pass | Armed before departure with only the stuck hatch bypassed. |
+| Simulated trading | Pass | Entry filled and remaining buys cleared. |
+| Frozen Bubble | Miss | Bubbles reached the bottom. |
+| Pingus | Invalid | 37 saved after a browser reload. A retry saved 39 after another reload. |
+| Nibbles level 1 | Miss | 0 of 3. |
+| Nibbles level 10 | Miss | 0 of 2. |
+| Quadrapassel | Miss | 0 of 3 rows. |
+
+Four verified passes across 15 attempted tasks. The Pingus resets count as no credit. One camp attempt lost focus and was rerun. Earlier Low runs used different builds and startup timing. Do not attribute the score to effort alone.
+
+### Evidence for v3
+
+- Dive-Vision v2.5 Q4_K_M and Q8_0 projector were loaded. The 15 primary traces contained 166 Live Eyes prompt additions, including 89 on pickup. Median local inference was 2,010 ms and median frame age at prompt construction was 3,590 ms. The 95th percentiles were 2,518 and 4,769 ms. These count prompt additions, including potentially reused observations. They do not measure unique frames, provider receipt or causal benefit.
+- None of the five game traces included a Live Eyes prompt addition. Explicit screenshots take precedence. Benchmark the direct screenshot path separately from local temporal inference. Train on independent moving scenes with time deltas, stale observations and no-action labels. Test the same controls with different speeds and held-out layouts. Measure frame age at input dispatch and deadlines missed. Do not teach browser refresh as recovery.
+- Earlier pickup trace at `3f4454d` had 26 document-center clicks and zero repeated-route alerts. The Off run had zero such clicks and 12 alerts but still missed its cutoff after 149 steps. Train on synthetic partly completed forms with alternate valid records, hidden fields, unsaved edits and blocking validation. Label the first missing precondition and whether to preserve, inspect or change a field. Test progress per action and duplicate submissions.
+- Separate a pending request from a delivered event and an edited value from a confirmed state. Include paired negative examples with a disabled save, stale confirmation, wrong row or changed mode. Evaluate false success claims against end state. Keep official tasks, traces and evaluation logic out of training data.
+
+### Follow-up on `66b9bcb`
+
+Two development retries used the same Off configuration. These are separate from the 15-task sample.
+
+- Pingus completed without reload and saved 26 of 30 required. The no-restart instruction is advisory. Recheck resets independently in future evaluations.
+- Pickup used both bounded visual checks. It issued four route alerts across 50 steps, finished after 104 s and received a confirmation number. The evaluator rejected the replacement despite correct cancellation and preservation of the other booking. A confirmation alone does not establish the requested constraints. The next experiment should capture and compare the source requirement, selected values and receipt before reporting success. Never infer the intended values from the grader.
+- The comparison is one attempt per build. Timings differ with UI state, model output and system load. Keep regressions for unseen click targets, document hit testing, missing controls between routes, explicit effort and independent final verification.
+
 ## Entry template
 
 Date and commit · hypothesis · evidence and affected component · dataset revision and held-out families · model and projector hashes · inference settings and hardware · sample counts and error breakdown · latency distribution · decision and next test.
