@@ -980,18 +980,22 @@ for line in sys.stdin:
     msg = json.loads(line)
     method, params = msg['method'], msg.get('params', {})
     reply = {'id': msg['id'], 'result': {}}
+    events = []
     if method == 'thread/start':
         threads += 1
         reply['result'] = {'thread': {'id': 't%d' % threads}}
     elif method == 'turn/start':
         turn = {'id': str(msg['id']), 'status': 'completed'}
         reply['result'] = {'turn': turn}
-    print(json.dumps(reply), flush=True)
-    if method == 'turn/start':
         thread = params['threadId']
         item = {'type': 'agentMessage', 'text': json.dumps({'done': 'READY', 'thread': thread})}
-        print(json.dumps({'method': 'item/completed', 'params': {'threadId': thread, 'turnId': turn['id'], 'item': item}}))
-        print(json.dumps({'method': 'turn/completed', 'params': {'threadId': thread, 'turn': turn}}), flush=True)
+        events = [
+            {'method': 'turn/started', 'params': {'threadId': thread, 'turn': turn}},
+            {'method': 'item/completed', 'params': {'threadId': thread, 'turnId': turn['id'], 'item': item}},
+            {'method': 'turn/completed', 'params': {'threadId': thread, 'turn': turn}},
+        ]
+    # One write, so the events arrive before the caller has seen the reply.
+    print('\n'.join(map(json.dumps, [reply] + events)), flush=True)
 "#;
         let child = tokio::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
             .args(["-I", "-c", server])
