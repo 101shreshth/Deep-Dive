@@ -964,11 +964,12 @@ fn run_continuous_listening(
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
-                    let blocked = confirming || stop || is_playback_echo(&last_partial, false)
+                    let blocked = confirming || stop || speaker_verifier.requires_verification()
+                        || is_playback_echo(&last_partial, false)
                         || speech_epoch != hub.cancel_epoch();
                     #[cfg(target_os = "linux")]
                     let steering = partials.on_partial(ui, steerer, &previous, trimmed, PartialFrame {
-                        blocked: blocked || speaker_verifier.requires_verification(),
+                        blocked,
                         user_activated: *user_activated,
                         active_at_onset,
                         speech_epoch,
