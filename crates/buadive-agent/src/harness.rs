@@ -2638,6 +2638,7 @@ impl AgentHarness {
                 turn_prompt.push('\n');
             }
             if cfg.local_reflex_enabled {
+                self.observer.update_visual_goal(&input.text);
                 if !pending_images.is_empty() {
                     // A fresh screenshot already carries the visual state; a text summary adds nothing.
                     self.traces.push_event(&run_id, TraceEvent::new(

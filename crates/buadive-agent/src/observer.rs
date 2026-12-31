@@ -262,7 +262,10 @@ impl ObservationRing {
     /// Prompt-injection entry point: applies the freshness threshold, counts the outcome and
     /// explains drops so the trace shows *why* nothing was injected.
     pub fn eyes_for_prompt(&self, hwnd: isize) -> EyesVerdict {
-        let verdict = self.eyes_verdict(hwnd, eyes_max_age());
+        let verdict = match self.eyes_verdict(hwnd, eyes_max_age()) {
+            EyesVerdict::Fresh(e) if hwnd == 0 || e.hwnd == 0 => EyesVerdict::WindowChanged,
+            other => other,
+        };
         let mut s = stats().lock();
         match &verdict {
             EyesVerdict::Fresh(_) => s.injected += 1,
@@ -295,19 +298,23 @@ impl ObservationRing {
 
     /// Enables or disables the continuous background `Dive-Vision` Eyes stream for the active task.
     pub fn set_visual_eyes_active(&self, enabled: bool, goal: &str) {
+        self.update_visual_goal(goal);
+        self.visual_enabled.store(enabled, Ordering::SeqCst);
+        if enabled {
+            self.ensure_visual_eyes_stream();
+            self.wake_visual.notify_one();
+        }
+    }
+
+    pub fn update_visual_goal(&self, goal: &str) {
         if !goal.trim().is_empty() {
-            let new_goal: String = goal.trim().chars().take(96).collect();
+            let new_goal = goal.trim().to_owned();
             let mut slot = self.goal_hint.write();
             if *slot != new_goal {
                 *slot = new_goal;
                 drop(slot);
                 self.bump_epoch();
             }
-        }
-        self.visual_enabled.store(enabled, Ordering::SeqCst);
-        if enabled {
-            self.ensure_visual_eyes_stream();
-            self.wake_visual.notify_one();
         }
     }
 
@@ -381,8 +388,8 @@ impl ObservationRing {
                                 .as_ref()
                                 .map(|s| s.window.title.clone())
                                 .unwrap_or_default();
-                            let goal = ring.goal_hint.read().clone();
                             let epoch = ring.epoch();
+                            let goal: String = ring.goal_hint.read().chars().take(96).collect();
                             // Age is measured from the moment the frame is grabbed.
                             let captured_at = Instant::now();
                             let res = live_eyes_resolution();
@@ -578,6 +585,20 @@ mod tests {
         assert!(ring.fresh_visual_eyes(0, Duration::from_secs(4)).is_some());
         assert!(ring.fresh_visual_eyes(99, Duration::from_secs(4)).is_none());
         assert!(ring.fresh_visual_eyes(42, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn prompt_requires_bound_window_and_full_goal_match() {
+        let ring = ObservationRing::new();
+        let prefix = "a".repeat(96);
+        ring.update_visual_goal(&format!("{prefix} left"));
+        ring.record_visual_eyes(eyes(&ring, 7, Duration::ZERO));
+        assert!(matches!(ring.eyes_for_prompt(0), EyesVerdict::WindowChanged));
+        assert!(matches!(ring.eyes_for_prompt(7), EyesVerdict::Fresh(_)));
+        ring.update_visual_goal(&format!("{prefix} right"));
+        assert!(matches!(ring.eyes_for_prompt(7), EyesVerdict::EpochChanged));
+        ring.record_visual_eyes(eyes(&ring, 0, Duration::ZERO));
+        assert!(matches!(ring.eyes_for_prompt(7), EyesVerdict::WindowChanged));
     }
 
     #[test]
