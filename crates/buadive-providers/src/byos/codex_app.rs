@@ -158,7 +158,7 @@ impl WarmCodexClient {
         Self::connect_child(child, cwd).await
     }
 
-    async fn connect_child(mut child: Child, cwd: PathBuf) -> Result<Self> {
+    pub(crate) async fn connect_child(mut child: Child, cwd: PathBuf) -> Result<Self> {
         let stdin = Arc::new(Mutex::new(child.stdin.take().unwrap()));
         let stdout = child.stdout.take().unwrap();
 
@@ -525,6 +525,18 @@ impl WarmCodexClient {
             .ok_or_else(|| anyhow!("Codex thread/start returned no thread.id"))?
             .to_string();
         Ok(tid)
+    }
+
+    /// Whether a thread is open for the next turn to continue.
+    pub async fn has_conversation(&self) -> bool {
+        self.active_thread_id.lock().await.is_some()
+    }
+
+    /// Makes the next turn start a new thread, unless a turn is running.
+    pub async fn forget_conversation(&self) {
+        if self.active_turn.lock().await.is_none() {
+            *self.active_thread_id.lock().await = None;
+        }
     }
 
     pub async fn cancel_active_turn(&self) {
