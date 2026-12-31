@@ -209,12 +209,12 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
     // tokens in the UI, command line, trace, or the parent process environment.
     let env = account_env(kind, id)?;
     #[cfg(windows)]
-    let opencode = *kind == ProviderKind::OpenCode;
+    let needs_console = matches!(kind, ProviderKind::OpenCode | ProviderKind::Antigravity);
     let login_path = path.clone();
     let mut window = tokio::spawn(async move {
         #[cfg(windows)]
-        if opencode {
-            return tokio::task::spawn_blocking(move || opencode_console(login_path, args, env)).await?;
+        if needs_console {
+            return tokio::task::spawn_blocking(move || interactive_console(login_path, args, env)).await?;
         }
         account_window(login_path, args, env).await
     });
@@ -245,6 +245,9 @@ fn unfinished(kind: &ProviderKind, logout: bool, exit: Option<i32>) -> String {
     match exit {
         Some(code) if code != 0 && *kind == ProviderKind::OpenCode && !logout => {
             format!("OpenCode sign-in failed (exit code {code}). Run opencode auth login in an interactive terminal, choose an integration, then refresh models here.")
+        }
+        Some(code) if code != 0 && *kind == ProviderKind::Antigravity && !logout => {
+            format!("Antigravity sign-in failed (exit code {code}). For the default account, run agy login --no-browser in a terminal, then refresh models.")
         }
         Some(code) if code != 0 => {
             let look = if cfg!(target_os = "macos") { " The Terminal window shows why." } else { "" };
@@ -281,12 +284,12 @@ fn standalone_login_requires_an_advertised_flag() {
 /// CREATE_NEW_CONSOLE. Leave STARTF_USESTDHANDLES unset so Windows creates
 /// all three console handles. OpenCode's integration picker requires a TTY.
 #[cfg(windows)]
-fn opencode_console(
+fn interactive_console(
     path: std::path::PathBuf, args: Vec<&'static str>, mut env: std::collections::HashMap<String, String>,
 ) -> Result<Option<i32>> {
     use std::os::windows::{ffi::OsStrExt, io::{FromRawHandle, OwnedHandle}};
     use windows::{core::{PCWSTR, PWSTR}, Win32::{Foundation::WAIT_OBJECT_0, System::Threading::*}};
-    ensure!(matches!(args.as_slice(), ["auth", "login" | "logout"] | ["auth", "login", "--standalone"]), "Invalid OpenCode command");
+    ensure!(matches!(args.as_slice(), ["auth", "login" | "logout"] | ["auth", "login", "--standalone"] | ["login" | "logout"]), "Invalid account command");
     // Fixed shell script for npm .cmd launchers. Expand the quoted path once.
     env.retain(|name, _| !name.eq_ignore_ascii_case("BUA_AUTH_CLI"));
     env.insert("BUA_AUTH_CLI".into(), path.into_os_string().into_string().map_err(|_| anyhow::anyhow!("Invalid CLI path"))?);
@@ -309,10 +312,10 @@ fn opencode_console(
         let exe: Vec<_> = exe.as_os_str().encode_wide().chain([0]).collect();
         CreateProcessW(PCWSTR(exe.as_ptr()), PWSTR(line.as_mut_ptr()), None, None, false,
             CREATE_NEW_CONSOLE | CREATE_UNICODE_ENVIRONMENT, Some(block.as_ptr().cast()),
-            PCWSTR(cwd.as_ptr()), &startup, &mut info).context("Could not open OpenCode console")?;
+            PCWSTR(cwd.as_ptr()), &startup, &mut info).context("Could not open provider console")?;
         let _process = OwnedHandle::from_raw_handle(info.hProcess.0);
         let _thread = OwnedHandle::from_raw_handle(info.hThread.0);
-        ensure!(WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0, "OpenCode console wait failed");
+        ensure!(WaitForSingleObject(info.hProcess, INFINITE) == WAIT_OBJECT_0, "provider console wait failed");
         let mut code = 0;
         GetExitCodeProcess(info.hProcess, &mut code)?;
         Ok(Some(code as i32))
@@ -327,7 +330,7 @@ fn opencode_picker_gets_interactive_handles() {
     std::fs::create_dir(&dir).unwrap();
     let script = dir.join("probe.cmd");
     std::fs::write(&script, r#"@powershell.exe -NoProfile -Command "if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected -or [Console]::IsErrorRedirected) {exit 1} else {exit 42}""#).unwrap();
-    let result = opencode_console(script.clone(), vec!["auth", "login", "--standalone"], std::env::vars().collect());
+    let result = interactive_console(script.clone(), vec!["auth", "login", "--standalone"], std::env::vars().collect());
     std::fs::remove_file(script).unwrap();
     std::fs::remove_dir(dir).unwrap();
     assert_eq!(result.unwrap(), Some(42));
