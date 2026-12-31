@@ -5298,6 +5298,28 @@ mod tests {
             ..Default::default()
         };
 
+        // Vary the event order and delay. Neither instructions nor a matching
+        // control in another window may release the queued action.
+        for delay in 1..=24 {
+            let mut board = UiSnapshot::default();
+            board.nodes.push(mk_node("e1", "text", "Wait for Relay online", None));
+            board.nodes.push(mk_node("e2", "btn", "Relay online", None));
+            board.nodes.push(mk_node("e3", "text", "Relay online soon", None));
+            let initial = board.clone();
+            let gate = parse_dom_watch_spec(&serde_json::json!({"wait_for_exact":"Relay online"}), None).unwrap();
+            for tick in 0..=delay {
+                if tick == delay {
+                    board.nodes[2].name = " RELAY ONLINE ".into();
+                }
+                assert_eq!(eval_dom_watch_predicate(&gate, &board, Some(&initial)).is_some(), tick == delay);
+            }
+            board.window.hwnd += 1;
+            assert!(eval_dom_watch_predicate(&gate, &board, Some(&initial)).is_none());
+            board.window.hwnd = initial.window.hwnd;
+            board.nodes.push(mk_node("e4", "text", "Relay online", None));
+            assert!(eval_dom_watch_predicate(&gate, &board, Some(&initial)).is_none());
+        }
+
         let mut round = UiSnapshot::default();
         let alternatives = serde_json::json!({"wait_for_button":["DESCEND ▼","SURFACE ▲"]});
         let spec = parse_dom_watch_spec(&alternatives, None).unwrap();
