@@ -3186,6 +3186,14 @@ mod tests {
         assert!(rt.find_by_role("button", "টাইমলাইন").is_ok());
         assert!(rt.find_by_role("button", "সেটিংস").is_ok());
 
+        rt.try_click_by_role_in("seg-ui-language", "radio", "Türkçe")
+            .expect("Turkish option in Controls language toggle");
+        rt.frame(0.1);
+        assert_eq!(rt.state.cfg_snapshot.ui_language, UiLanguage::Turkish);
+        assert!(rt.find_by_role("button", "Yeni oturum").is_ok());
+        assert!(rt.find_by_role("button", "Zaman çizelgesi").is_ok());
+        assert!(rt.find_by_role("button", "Ayarlar").is_ok());
+
         rt.try_click_by_role_in("seg-ui-language", "radio", "English")
             .expect("English option in Controls language toggle");
         rt.frame(0.1);
