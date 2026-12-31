@@ -604,6 +604,8 @@ impl AgentHarness {
         let mut observation_wait_ms = 0u64;
         let mut observation = LastObservation::default();
         let mut routes = crate::route_watch::RouteWatch::default();
+        let mut missed_watch = None;
+        let mut watch_review = None;
         let mut image_dedup = crate::verify::ImageDeduplicator::new();
         let account_scope_key = format!(
             "{}:{:?}",
@@ -2493,7 +2495,8 @@ impl AgentHarness {
             if pending_images.is_empty() {
                 if let Some(ref snap) = last_snap {
                     let is_self = buadive_uia::is_self_process(&snap.window.process_name);
-                    let route_recheck = routes.take_recheck(self.hub.intent_generation(), snap.window.hwnd)
+                    let review_watch = watch_review.take() == Some((self.hub.intent_generation(), snap.window.hwnd));
+                    let route_recheck = (routes.take_recheck(self.hub.intent_generation(), snap.window.hwnd) || review_watch)
                         && cfg.realtime_mode && snap.window.is_foreground && snap.window.hwnd != 0
                         && !cfg.is_app_excluded(&snap.window.process_name, &snap.window.title)
                         && !snap.nodes.iter().any(|n| n.is_protected)
@@ -2561,7 +2564,8 @@ impl AgentHarness {
                             );
                             if route_recheck {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
-                                    "Repeated route visual check", "Review current fields before repeating navigation."));
+                                    if review_watch { "Repeated watch visual check" } else { "Repeated route visual check" },
+                                    "Review current state before repeating the same operation."));
                             }
                             let encoded = shot.base64_data.len() as u64;
                             self.traces.record_image_telemetry(
@@ -5975,8 +5979,20 @@ impl AgentHarness {
                                 }
                                 if exec.watch_matched == Some(false) {
                                     recovery_note = "[UNMET CONDITION] Remaining steps discarded. Check the live state and deadline. Keep watching if still pending. Never act on a timeout or claim success.".into();
+                                    if cfg.realtime_mode {
+                                        let scope = (self.hub.intent_generation(), last_snap.as_ref().map_or(0, |s| s.window.hwnd));
+                                        let key = (scope, planned.args.clone());
+                                        if missed_watch.as_ref() == Some(&key) {
+                                            watch_review = Some(scope);
+                                            missed_watch = None;
+                                            recovery_note.push_str(" This exact watch timed out twice. Check whether that wording appears on screen at all. Inspect the changing row or visual indicator and choose a signal the interface actually exposes. The condition is still unmet.");
+                                        } else {
+                                            missed_watch = Some(key);
+                                        }
+                                    }
                                     break;
                                 }
+                                missed_watch = None;
                             }
                             Err(err) => {
                                 #[cfg(target_os = "linux")]
