@@ -324,7 +324,7 @@ Select **Settings → Voice → Urdu (PK)** and install the model. The multiling
 
 ### Sindhi speech recognition
 
-Select **Settings → Voice → Sindhi (PK)** and install the model. BUA Dive verifies the SHA-256 of the [Whisper Small Sindhi Q5_K_M model](https://huggingface.co/sahillatif0/whisper-small-sindhi-gguf) and transcribes locally with the `sd` language tag. For a manual installation, use `whisper-small-sindhi-transcribe-Q5_K_M.gguf`. The other GGUF variants in this repository use a Python loader.
+Select **Settings → Voice → Whisper Small (Sindhi)** and install the model. BUA Dive verifies the SHA-256 of the [Whisper Small Sindhi Q5_K_M model](https://huggingface.co/sahillatif0/whisper-small-sindhi-gguf) and transcribes locally with the `sd` language tag. For a manual installation, use `whisper-small-sindhi-transcribe-Q5_K_M.gguf`. The other GGUF variants in this repository use a Python loader.
 
 ### Bengali speech recognition
 
