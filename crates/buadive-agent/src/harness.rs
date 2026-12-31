@@ -7926,6 +7926,16 @@ fn multi_target_settings_require_independent_evidence() {
 
 fn completion_supported(goal: &str, summary: &str) -> bool {
     let normalized = summary.trim().to_ascii_lowercase().replace('’', "'");
+    // Honest uncertainty can end a run without retrying a consequential
+    // action. It cannot establish that the intended recipient was reached.
+    if requests_delivery(goal) && !agenda::hold_enter(goal)
+        && normalized.contains("delivery")
+        && ["could not be verified", "could not be independently verified", "couldn't verify delivery",
+            "unable to confirm delivery", "delivery unconfirmed", "delivery was not verified"]
+            .iter().any(|p| normalized.contains(p))
+    {
+        return false;
+    }
     !is_clarification_or_incomplete(summary)
         && !pending_live_observation(goal, summary)
         && unverified_end_state_reason(goal, summary).is_none()
@@ -7942,6 +7952,12 @@ fn completion_supported(goal: &str, summary: &str) -> bool {
                     || sentence.contains("so i did not ") || sentence.contains("so i didn't ")
                     || normalized.trim_end_matches(['.', '!', '?']).ends_with(sentence))
             })
+}
+
+fn requests_delivery(goal: &str) -> bool {
+    goal.to_ascii_lowercase().split_whitespace().any(|word| {
+        matches!(word.trim_matches(|c: char| !c.is_alphabetic()), "notify" | "send" | "page" | "contact" | "invite")
+    })
 }
 
 fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str> {
@@ -7976,11 +7992,8 @@ fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str
 
     // A pre-existing pending entry cannot establish a new delivery. Ask for
     // independent evidence first, without encouraging duplicate sends.
-    let requests_delivery = g.split_whitespace().any(|word| {
-        matches!(word.trim_matches(|c: char| !c.is_alphabetic()), "notify" | "send" | "page" | "contact" | "invite")
-    });
-    if requests_delivery && !agenda::hold_enter(goal)
-        && ["already pending", "appears pending", "is pending", "are pending", "request pending"]
+    if requests_delivery(&g) && !agenda::hold_enter(goal)
+        && ["already pending", "appears pending", "is pending", "are pending", "request pending", "remains pending"]
             .iter().any(|p| s.contains(p))
         && !["was sent", "i sent", "i paged", "delivered to", "notification sent", "invitation sent"]
             .iter().any(|p| s.contains(p))
@@ -8048,6 +8061,8 @@ fn blocks_unrequested_reload_hotkeys_and_buttons() {
 fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(!completion_supported("Submit both requests", "Filled in but not submitted."));
     assert!(!completion_supported("Notify the reviewer", "The reviewer is already pending."));
+    assert!(!completion_supported("Notify the reviewer", "Reminder logged. Delivery to the reviewer could not be independently verified."));
+    assert!(completion_supported("Check delivery status", "Delivery unconfirmed."));
     assert!(completion_supported("Invite Pat", "Invitation sent. Acceptance is pending."));
     assert!(completion_supported("Show pending requests", "One request is pending."));
     assert!(!completion_supported("Open the form", "I couldn’t access the form. No changes made."));
