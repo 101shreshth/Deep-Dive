@@ -38,6 +38,7 @@ pub use uuid::Uuid;
 pub fn to_english(raw: &str) -> Option<String> {
     russian::interpret(raw)
         .or_else(|| arabic::interpret(raw))
+        .or_else(|| turkish_command(raw))
         .or_else(|| chinese::interpret(raw))
         .or_else(|| indonesian::command(raw).map(Into::into))
         .or_else(|| romanian::interpret(raw))
@@ -46,3 +47,25 @@ pub fn to_english(raw: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+
+/// Match complete Turkish commands only, preserving arbitrary dictation.
+pub fn turkish_command(text: &str) -> Option<String> {
+    let folded = text.trim().trim_end_matches(['.', '!', '?']).replace('\u{130}', "i").to_lowercase();
+    Some(match folded.as_str() {
+        "dur" | "durdur" | "iptal et" => "stop",
+        "devam et" => "resume",
+        "a\u{15f}a\u{11f}\u{131} kayd\u{131}r" => "scroll down",
+        "yukar\u{131} kayd\u{131}r" => "scroll up",
+        "geri git" => "go back",
+        "yeni sekme a\u{e7}" => "open a new tab",
+        "hesap makinesini a\u{e7}" => "open calculator",
+        _ => return None,
+    }.into())
+}
+
+#[test]
+fn turkish_commands_preserve_dictated_phrases() {
+    assert_eq!(to_english("Durdur!").as_deref(), Some("stop"));
+    assert_eq!(to_english("Yeni sekme a\u{e7}.").as_deref(), Some("open a new tab"));
+    assert!(turkish_command("dur yaz").is_none());
+}
