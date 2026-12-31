@@ -93,6 +93,18 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 },
                 k,
             ))
+            .child(toggle_row(
+                "Desktop reply bubbles",
+                "Show up to four recent replies outside the notch. Esc dismisses them. Full text stays in the timeline.",
+                s.cfg_snapshot.reply_bubbles,
+                "sw-reply-bubbles",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.reply_bubbles = !s.cfg_snapshot.reply_bubbles;
+                    s.cfg_snapshot.answers_on_screen = false;
+                    s.commit_config(true);
+                    crate::notch::wake();
+                }, k,
+            ))
             .children(cfg!(unix).then(|| toggle_row(
                 "Answers on screen",
                 "Show replies on the display with your pointer instead of in the notch. Replies follow the pointer between displays. Skip confirmations of visible actions. Esc hides the reply.",
@@ -100,6 +112,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "sw-answers-on-screen",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.answers_on_screen = !s.cfg_snapshot.answers_on_screen;
+                    s.cfg_snapshot.reply_bubbles = false;
                     s.commit_config(true);
                     crate::notch::wake();
                 },

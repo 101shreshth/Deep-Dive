@@ -270,6 +270,7 @@ struct NotchWindowState {
     /// When the reply last written on the screen was published.
     #[cfg(unix)]
     caption: Option<Instant>,
+    bubble: Option<Instant>,
     /// How much of an unfinished answer has been sent to the screen.
     #[cfg(unix)]
     drafted: usize,
@@ -331,6 +332,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         text_session: buadive_voice::next_session(),
         #[cfg(unix)]
         caption: None,
+        bubble: None,
         #[cfg(unix)]
         drafted: 0,
     });
@@ -426,7 +428,8 @@ fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, o
 /// The agent's status as the notch shows it. A reply written on the screen doesn't hold the notch open.
 fn live_status(st: &NotchWindowState) -> LiveStatus {
     let mut live = st.shared.harness.status();
-    if st.shared.config.read().shows_answers_on_screen() {
+    let cfg = st.shared.config.read();
+    if cfg.shows_answers_on_screen() || cfg.reply_bubbles {
         live.output_updated_at = None;
     }
     live
@@ -923,6 +926,17 @@ fn tick_notch_animation(hwnd: Window) {
         let voice = st.shared.voice.ui_state();
         #[cfg(unix)]
         update_caption(st);
+        if st.shared.config.read().reply_bubbles {
+            let status = st.shared.harness.status();
+            if let Some(at) = status.output_updated_at {
+                if st.bubble != Some(at) && !status.output_quiet {
+                    st.bubble = Some(at);
+                    buadive_cursor::bubbles::show(&status.output_text);
+                }
+            }
+        } else if st.bubble.take().is_some() {
+            buadive_cursor::bubbles::clear();
+        }
         let live = live_status(st);
         if live.running
             && !buadive_cursor::is_synthetic_escape_active()

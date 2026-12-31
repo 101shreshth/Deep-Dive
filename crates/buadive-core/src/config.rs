@@ -773,6 +773,8 @@ pub struct AppConfig {
     /// Write replies on a blank part of the screen instead of in the notch (macOS)
     #[serde(default)]
     pub answers_on_screen: bool,
+    #[serde(default)]
+    pub reply_bubbles: bool,
     /// Closing the companion window hides it to the system tray and keeps the Dynamic Notch & hotkeys active
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -841,6 +843,7 @@ impl Default for AppConfig {
             live_word_steer: false,
             pointer_context: true,
             answers_on_screen: false,
+            reply_bubbles: false,
             close_to_tray: true,
             launch_at_startup: false,
             excluded_apps: default_excluded_apps(),
