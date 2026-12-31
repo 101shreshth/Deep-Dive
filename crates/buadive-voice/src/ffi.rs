@@ -656,7 +656,7 @@ impl TranscribeEngine {
     pub fn engine(&self) -> String {
         match &self.backend {
             Backend::Native(native) => format!("transcribe.cpp {}", native.version),
-            Backend::TinyAsr(_) => "TinyASR".into(),
+            Backend::TinyAsr(_) => "built in".into(),
         }
     }
 
