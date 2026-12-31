@@ -23,6 +23,8 @@ pub struct VoiceUiState {
     pub ready: bool,
     pub listening: bool,
     pub monitoring: bool,
+    pub enrollment_started: Option<Instant>,
+    pub enrollment_result: Option<String>,
     /// True when the local STT model was automatically unloaded after inactivity to free RAM.
     /// Pressing the mic shortcut reloads it seamlessly on demand.
     pub unloaded_idle: bool,
@@ -201,6 +203,18 @@ impl VoiceEngine {
         let _ = self.tx.send(VoiceCmd::MonitorFeedback);
     }
 
+    /// Capture one local sample without routing it as a desktop command.
+    pub fn enroll_speaker(&self) {
+        let mut state = self.ui_state.write();
+        if !state.ready || self.is_listening() || self.confirm_intercept.load(Ordering::SeqCst) {
+            return;
+        }
+        state.enrollment_started = Some(Instant::now());
+        state.enrollment_result = None;
+        drop(state);
+        self.start_listening();
+    }
+
     pub fn start_listening(&self) {
         self.speech_guard.cancel_on_barge_in();
         self.listening_flag.store(true, Ordering::SeqCst);
@@ -300,7 +314,7 @@ fn run_with_config(
 ) -> Option<VoiceConfig> {
     speech_guard.set_mode(cfg.feedback_mode);
     let profile = SpeakerProfile::load(&SpeakerProfile::default_path());
-    let speaker_verifier = SpeakerVerifier::new(
+    let mut speaker_verifier = SpeakerVerifier::new(
         cfg.speaker_filter_enabled,
         cfg.speaker_threshold,
         profile,
@@ -471,7 +485,7 @@ fn run_with_config(
                     pcm_rx,
                     cfg.contextual_correction,
                     corrector,
-                    &speaker_verifier,
+                    &mut speaker_verifier,
                     speech_guard,
                     #[cfg(target_os = "linux")]
                     user_activated,
@@ -497,6 +511,7 @@ fn run_with_config(
                     continue;
                 }
                 Ok(ListenExit::Muted) => {
+                    ui.write().enrollment_started = None;
                     #[cfg(target_os = "linux")]
                     { *user_activated = false; }
                     let mut st = ui.write();
@@ -754,7 +769,7 @@ fn run_continuous_listening(
     pcm_rx: &mpsc::Receiver<Vec<f32>>,
     contextual_correction: bool,
     corrector: &ContextSpeechCorrector,
-    speaker_verifier: &SpeakerVerifier,
+    speaker_verifier: &mut SpeakerVerifier,
     speech_guard: &SpeechFeedbackGuard,
     #[cfg(target_os = "linux")] user_activated: &mut bool,
     #[cfg(target_os = "macos")] output_changed: impl Fn() -> bool,
@@ -797,6 +812,14 @@ fn run_continuous_listening(
     let mut playback = false;
     loop {
         let mut finish = false;
+        let enrollment = ui.read().enrollment_started;
+        if enrollment.is_some_and(|start| start.elapsed() > Duration::from_secs(15)) {
+            let mut state = ui.write();
+            state.enrollment_started = None;
+            state.enrollment_result = Some("Recording timed out. Try again.".into());
+            listening_flag.store(false, Ordering::SeqCst);
+            return Ok(ListenExit::Muted);
+        }
         let mut switch_now = false;
         while let Ok(c) = cmd_rx.try_recv() {
             match c {
@@ -964,7 +987,7 @@ fn run_continuous_listening(
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
-                    let blocked = confirming || stop || speaker_verifier.requires_verification()
+                    let blocked = enrollment.is_some() || confirming || stop || speaker_verifier.requires_verification()
                         || is_playback_echo(&last_partial, false)
                         || speech_epoch != hub.cancel_epoch();
                     #[cfg(target_os = "linux")]
@@ -1136,6 +1159,24 @@ fn run_continuous_listening(
 
                 // A playback or standby utterance stays isolated even if playback ends
                 // or the shortcut changes mode while the final decode is in progress.
+                if enrollment.is_some() && !standby {
+                    let mut sample = SpeakerVerifier::new(false, 0.75, None);
+                    let result = sample.enroll_sample("Local user", &utterance_pcm)
+                        .and_then(|_| sample.profile().unwrap().save(&SpeakerProfile::default_path()));
+                    let mut state = ui.write();
+                    state.enrollment_started = None;
+                    state.partial_transcript.clear();
+                    state.enrollment_result = Some(match result {
+                        Ok(()) => {
+                            speaker_verifier.clear_profile();
+                            let _ = speaker_verifier.enroll_sample("Local user", &utterance_pcm);
+                            "Voice profile saved. Enable Filter other voices to use it.".into()
+                        }
+                        Err(e) => format!("Could not enroll: {e}"),
+                    });
+                    listening_flag.store(false, Ordering::SeqCst);
+                    return Ok(ListenExit::Muted);
+                }
                 let mut chosen_raw = chosen_raw;
                 let monitored = playback || suppress_playback(standby);
                 #[cfg(target_os = "macos")]
