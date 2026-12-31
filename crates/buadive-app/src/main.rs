@@ -93,6 +93,9 @@ enum Commands {
     UiaDump {
         #[arg(long, default_value_t = 60)]
         max_nodes: usize,
+        /// Print the page text `read_page` returns, including scrolled-out content
+        #[arg(long)]
+        text: bool,
     },
     /// Probe all BYOS subscription CLIs and models
     Providers {
@@ -275,7 +278,7 @@ fn main() -> Result<()> {
             steer_delay_ms,
             trace_out,
         )),
-        Commands::UiaDump { max_nodes } => rt.block_on(run_uia_dump(max_nodes)),
+        Commands::UiaDump { max_nodes, text } => rt.block_on(run_uia_dump(max_nodes, text)),
         Commands::Providers { discover } => rt.block_on(run_providers_probe(discover)),
         Commands::TestStt { wav, model } => run_test_stt(wav, model),
         Commands::TestReflex { goal, partial } => rt.block_on(run_test_reflex(goal, partial)),
@@ -920,8 +923,15 @@ async fn run_cli_task(
     Ok(())
 }
 
-async fn run_uia_dump(max_nodes: usize) -> Result<()> {
+async fn run_uia_dump(max_nodes: usize, text: bool) -> Result<()> {
     let uia = UiaEngine::start()?;
+    if text {
+        let started = std::time::Instant::now();
+        let page = uia.read_page(0, 20_000).await?;
+        println!("{page}");
+        println!("--- {} chars in {}ms ---", page.chars().count(), started.elapsed().as_millis());
+        return Ok(());
+    }
     let snap = uia.snapshot_foreground(max_nodes).await?;
     let compact = snap.to_compact_prompt(max_nodes);
     let est_tokens = (compact.len() as f32 / 4.0).ceil() as usize;

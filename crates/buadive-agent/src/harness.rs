@@ -121,7 +121,7 @@ impl LiveStatus {
     fn begin_tool(&mut self, tool: &str, args: &serde_json::Value) {
         self.activity = match tool {
             "wait" | "watch_dom" => Activity::Watching,
-            "inspect" | "screenshot" | "snippet" => Activity::Reading,
+            "inspect" | "read_page" | "screenshot" | "snippet" => Activity::Reading,
             _ => Activity::Acting,
         };
         let label = crate::executor::action_caption(tool, args);
@@ -4857,7 +4857,7 @@ impl AgentHarness {
                                 let next_needs_dom = next.args.get("id").is_some()
                                     || next.args.get("one_of").is_some()
                                     || next.args.get("name").is_some()
-                                    || matches!(next.tool.as_str(), "screenshot" | "snippet");
+                                    || matches!(next.tool.as_str(), "screenshot" | "snippet" | "read_page");
                                 next_needs_dom || curr_navigates
                             }
                         })
@@ -5871,6 +5871,7 @@ impl AgentHarness {
                                         "screenshot"
                                             | "snippet"
                                             | "inspect"
+                                            | "read_page"
                                             | "wait"
                                             | "app_control"
                                             | "memory_save"
@@ -7375,7 +7376,7 @@ impl Progress {
         action.tool.hash(&mut h);
         action.args.hash(&mut h);
         let key = h.finish();
-        let passive = matches!(action.tool.as_str(), "wait" | "watch_dom" | "inspect" | "screenshot" | "snippet");
+        let passive = matches!(action.tool.as_str(), "wait" | "watch_dom" | "inspect" | "read_page" | "screenshot" | "snippet");
         if changed {
             self.framing_granted = false;
             self.recovery_granted = false;
@@ -8205,7 +8206,7 @@ mod tests {
                 assert!(live.tool_text.is_empty() && live.action_flash.is_none(), "{tool}");
             }
             for tool in [
-                "inspect", "screenshot", "snippet", "wait", "watch_dom", "list_windows",
+                "inspect", "read_page", "screenshot", "snippet", "wait", "watch_dom", "list_windows",
                 "list_apps", "list_files", "read_file", "memory_search", "memory_read", "clipboard_read",
             ] {
                 live.begin_tool("click", &serde_json::Value::Null);
@@ -8703,6 +8704,7 @@ fn is_mutating_desktop_tool(tool: &str) -> bool {
         tool,
         "done"
             | "inspect"
+            | "read_page"
             | "screenshot"
             | "snippet"
             | "watch_dom"

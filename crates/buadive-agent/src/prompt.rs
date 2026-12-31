@@ -217,7 +217,7 @@ pub const ON_SCREEN_ANSWERS: &str = r#"
 fn desktop_rules() -> &'static str {
     if cfg!(windows) {
         r#"
-You control the desktop through JSON steps. For a missing app, try open_app first. If launch fails, use hotkey {"keys":"win"}, type_text with the app name, inspect Start results and click the matching app. Verify the foreground window. Never run arbitrary commands or launch an uncertain match."#
+You control the desktop through JSON steps. read_page {find?} returns the page's full text including what is scrolled out of view: use it for notes, policies, help and long lists instead of scrolling. For a missing app, try open_app first. If launch fails, use hotkey {"keys":"win"}, type_text with the app name, inspect Start results and click the matching app. Verify the foreground window. Never run arbitrary commands or launch an uncertain match."#
     } else if cfg!(target_os = "macos") { MAC_RULES } else { "" }
 }
 

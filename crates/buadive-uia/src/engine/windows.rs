@@ -26,7 +26,8 @@ use windows::Win32::UI::Accessibility::{
     CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
     IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ToggleState_Off, ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId,
@@ -45,7 +46,8 @@ use windows::Win32::UI::Accessibility::{
     UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_RadioButtonControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
     UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TextPatternId,
+    UIA_TogglePatternId,
     UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
     UIA_WindowControlTypeId,
@@ -118,6 +120,58 @@ impl Backend {
                 }
             }
             Ok(names)
+        }
+    }
+
+    /// The whole text of a window's page or document, including what is scrolled out of view,
+    /// which snapshots leave out. Uses the document's text range, or the names of the window's
+    /// text controls when it has none.
+    pub fn read_page(&mut self, hwnd: isize, max_chars: usize) -> Result<String> {
+        let h = or_foreground(hwnd);
+        if h.0.is_null() {
+            return Err(anyhow!("No foreground window to read"));
+        }
+        let info = window_info_from_hwnd(h, true);
+        if is_self_window(&info) || is_zero_uia_gpu_process(&info.process_name) {
+            return Err(anyhow!("This window has no readable page text"));
+        }
+        if self.woken_hwnds.insert(h.0 as isize) {
+            wake_chromium_accessibility(h, &info.class_name, &info.process_name);
+        }
+        let limit = max_chars.min(i32::MAX as usize) as i32;
+        unsafe {
+            let root = self.automation.ElementFromHandle(h).context("ElementFromHandle failed")?;
+            let is_document = self.automation.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &windows::core::VARIANT::from(UIA_DocumentControlTypeId.0),
+            )?;
+            let document = root
+                .FindFirst(TreeScope_Subtree, &is_document)
+                .and_then(|doc| doc.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId))
+                .and_then(|pattern| pattern.DocumentRange())
+                .and_then(|range| range.GetText(limit))
+                .map(|text| text.to_string())
+                .unwrap_or_default();
+            if !document.trim().is_empty() {
+                return Ok(document);
+            }
+            let is_text = self.automation.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &windows::core::VARIANT::from(UIA_TextControlTypeId.0),
+            )?;
+            let rows = root.FindAllBuildCache(TreeScope_Subtree, &is_text, &self.cache_req)?;
+            let mut text = String::new();
+            for i in 0..rows.Length()? {
+                if text.len() >= max_chars {
+                    break;
+                }
+                let name = rows.GetElement(i)?.CachedName()?.to_string();
+                if !name.is_empty() {
+                    text.push_str(&name);
+                    text.push('\n');
+                }
+            }
+            Ok(text)
         }
     }
 

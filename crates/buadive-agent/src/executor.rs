@@ -125,7 +125,7 @@ pub(crate) fn tool_cue(tool: &str) -> ToolCue {
         | "type_text" => ToolCue::Keyboard,
         "click" | "click_number" | "toggle" | "select" | "expand" | "scroll"
         | "drag" | "drag_drop" | "draw_strokes" | "highlight" | "annotate_screen" => ToolCue::Spatial,
-        "inspect" | "screenshot" | "snippet" | "wait" | "watch_dom" | "list_windows"
+        "inspect" | "read_page" | "screenshot" | "snippet" | "wait" | "watch_dom" | "list_windows"
         | "list_apps" | "list_files" | "read_file" | "memory_search" | "memory_read"
         | "clipboard_read" => ToolCue::Passive,
         _ => ToolCue::Status,
@@ -135,7 +135,7 @@ pub(crate) fn tool_cue(tool: &str) -> ToolCue {
 #[test]
 fn cursor_only_tracks_spatial_actions() {
     for tool in [
-        "screenshot", "snippet", "inspect", "watch_dom", "wait", "read_file", "list_apps",
+        "screenshot", "snippet", "inspect", "read_page", "watch_dom", "wait", "read_file", "list_apps",
         "list_windows", "memory_search", "clipboard_read",
     ] {
         assert_eq!(tool_cue(tool), ToolCue::Passive, "{tool}");
@@ -188,6 +188,7 @@ pub(crate) fn action_label(tool: &str) -> &'static str {
         "click_number" => "Clicking number",
         "app_control" => "Updating BUA Dive",
         "inspect" => "Reading controls",
+        "read_page" => "Reading page",
         "wait" | "watch_dom" => "Watching for changes",
         "memory_save" => "Saving memory",
         "memory_search" => "Searching memory",
@@ -2566,6 +2567,25 @@ impl ToolExecutor {
                 settle_ms = 0;
             }
 
+            "read_page" => {
+                let find = args.get("find").and_then(Value::as_str).map(str::trim).filter(|q| !q.is_empty());
+                let max_chars = args.get("max_chars").and_then(Value::as_u64).unwrap_or(4000).clamp(500, 12_000);
+                let snap = match last_snap {
+                    Some(s) => s.clone(),
+                    None => self.uia.snapshot_foreground(90).await?,
+                };
+                if cfg.is_app_excluded(&snap.window.process_name, &snap.window.title) {
+                    return Err(anyhow!("Blocked: '{}' is in privacy excluded_apps", snap.window.process_name));
+                }
+                let text = self.uia.read_page(snap.window.hwnd, 40_000).await?;
+                summary = match find {
+                    Some(query) => format!("Searching the page for \"{}\"", query.chars().take(40).collect::<String>()),
+                    None => "Reading the page".into(),
+                };
+                output = page_excerpt(&text, find, max_chars as usize);
+                settle_ms = 0;
+            }
+
             "screenshot" => {
                 let res_str = args
                     .get("resolution")
@@ -3073,6 +3093,7 @@ impl ToolExecutor {
                 | "read_file"
                 | "list_windows"
                 | "inspect"
+                | "read_page"
                 | "screenshot"
                 | "snippet"
                 | "clipboard_read"
@@ -4723,6 +4744,55 @@ async fn next_poll(
     }
 }
 
+/// Page text as the planner reads it: non-empty lines without image placeholders
+/// or immediate repeats. With `find`, only the matching lines and two around each.
+fn page_excerpt(text: &str, find: Option<&str>, max_chars: usize) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.replace(['\u{fffc}', '\u{200b}'], " ");
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !line.is_empty() && lines.last() != Some(&line) {
+            lines.push(line);
+        }
+    }
+    if lines.is_empty() {
+        return "This page has no readable text. Use screenshot.".into();
+    }
+    let shown = match find {
+        None => lines.join("\n"),
+        Some(query) => {
+            let query = query.to_lowercase();
+            let lower: Vec<String> = lines.iter().map(|l| l.to_lowercase()).collect();
+            let matching = |needles: &[&str]| -> Vec<usize> {
+                (0..lines.len()).filter(|&i| needles.iter().any(|n| lower[i].contains(n))).collect()
+            };
+            let mut hits = matching(&[query.as_str()]);
+            if hits.is_empty() {
+                let words: Vec<&str> = query.split_whitespace().filter(|w| w.len() >= 3).collect();
+                hits = matching(&words);
+            }
+            if hits.is_empty() {
+                return format!("No line of this page mentions \"{query}\". Call read_page without find to read it all.");
+            }
+            let mut ranges: Vec<(usize, usize)> = Vec::new();
+            for i in hits {
+                let (from, to) = (i.saturating_sub(2), (i + 3).min(lines.len()));
+                match ranges.last_mut() {
+                    Some(last) if from <= last.1 => last.1 = to,
+                    _ => ranges.push((from, to)),
+                }
+            }
+            ranges.iter().map(|&(from, to)| lines[from..to].join("\n")).collect::<Vec<_>>().join("\n…\n")
+        }
+    };
+    let total = shown.chars().count();
+    if total <= max_chars {
+        return format!("[PAGE TEXT, including off-screen content]\n{shown}");
+    }
+    let cut: String = shown.chars().take(max_chars).collect();
+    format!("[PAGE TEXT, including off-screen content; cut at {max_chars} of {total} chars, narrow it with find]\n{cut}")
+}
+
 /// A document or address bar URL names the page, not something shown on it.
 fn is_url(value: &str) -> bool {
     let v = value.trim();
@@ -5635,6 +5705,18 @@ mod tests {
         )
         .unwrap();
         assert!(eval_dom_watch_predicate(&spec_multi, &sf_snap, Some(&s1)).is_some());
+    }
+
+    #[test]
+    fn page_excerpt_keeps_matching_lines_with_their_surroundings() {
+        let text = "Orders\nOrders\n\u{fffc}\nNotes\nWindow 12:00 - 14:00\nReplaces 15:00 - 18:00\nFooter A\nFooter B\nFooter C\nFooter D\nHelp\nContact";
+        let all = page_excerpt(text, None, 4000);
+        assert!(all.starts_with("[PAGE TEXT") && all.contains("Orders\nNotes"), "{all}");
+        let found = page_excerpt(text, Some("window 12"), 4000);
+        assert!(found.contains("Notes\nWindow 12:00 - 14:00\nReplaces") && !found.contains("Footer C"), "{found}");
+        assert!(page_excerpt(text, Some("Contact details"), 4000).contains("Help\nContact"));
+        assert!(page_excerpt(text, Some("zebra"), 4000).starts_with("No line"));
+        assert!(page_excerpt(text, None, 10).contains("narrow it with find"));
     }
 
     #[test]
