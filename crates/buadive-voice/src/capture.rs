@@ -511,7 +511,9 @@ fn run_with_config(
                     continue;
                 }
                 Ok(ListenExit::Muted) => {
-                    ui.write().enrollment_started = None;
+                    if !listening_flag.load(Ordering::SeqCst) {
+                        ui.write().enrollment_started = None;
+                    }
                     #[cfg(target_os = "linux")]
                     { *user_activated = false; }
                     let mut st = ui.write();
@@ -1159,8 +1161,8 @@ fn run_continuous_listening(
 
                 // A playback or standby utterance stays isolated even if playback ends
                 // or the shortcut changes mode while the final decode is in progress.
-                if enrollment.is_some() && !standby {
-                    let mut sample = SpeakerVerifier::new(false, 0.75, None);
+                if ui.read().enrollment_started.is_some() && !standby {
+                    let mut sample = speaker_verifier.empty_for_enrollment();
                     let result = sample.enroll_sample("Local user", &utterance_pcm)
                         .and_then(|_| sample.profile().unwrap().save(&SpeakerProfile::default_path()));
                     let mut state = ui.write();
@@ -1168,8 +1170,7 @@ fn run_continuous_listening(
                     state.partial_transcript.clear();
                     state.enrollment_result = Some(match result {
                         Ok(()) => {
-                            speaker_verifier.clear_profile();
-                            let _ = speaker_verifier.enroll_sample("Local user", &utterance_pcm);
+                            *speaker_verifier = sample;
                             "Voice profile saved. Enable Filter other voices to use it.".into()
                         }
                         Err(e) => format!("Could not enroll: {e}"),
