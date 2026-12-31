@@ -867,7 +867,7 @@ impl OneJevClient {
                 "prompt_string": prompt_str,
                 "multimodal_data": [img_base64]
             },
-            "n_predict": 56,
+            "n_predict": 32,
             "temperature": 0.0,
             "top_k": 1,
             "cache_prompt": true,
@@ -892,6 +892,13 @@ impl OneJevClient {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
+        // An incomplete final field can invert a state claim. Keep only complete
+        // fields when generation ended at the token limit.
+        let raw = if val["stopped_limit"] == true || val["stop_type"] == "limit" {
+            raw.rsplit_once('|').map(|(complete, _)| complete).unwrap_or("")
+        } else {
+            raw
+        };
         let clean = sanitize_live_eye_summary(raw);
         if clean.is_empty() {
             return Err(anyhow!("Dive-Vision live eyes returned empty summary"));
@@ -1001,8 +1008,8 @@ fn pick_free_loopback_port() -> Result<u16> {
 }
 
 const LIVE_EYES_SYSTEM_PROMPT: &str = "You are BUA Dive's fast local visual observer. \
-Describe the live desktop screen in ONE concise factual line (<=35 words, no markdown, no reasoning): \
-VIEW: <active page/app/view> | VISIBLE: <key visual controls, overlays, modals, canvases, or badges> | STATE: <ready|loading|popup|blocked>.";
+Describe the live desktop screen in ONE concise factual line (<=12 words, no markdown, no reasoning): \
+VIEW: <active page/app/view> | VISIBLE: <most relevant change or control> | STATE: <ready|loading|popup|blocked>.";
 
 pub(crate) fn build_live_eyes_prompt(win_title: &str, goal_hint: &str, media_marker: &str) -> String {
     let short_win: String = win_title.trim().chars().take(64).collect();

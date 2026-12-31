@@ -30,12 +30,13 @@ pub fn eyes_max_age() -> Duration {
     Duration::from_millis(ms.clamp(200, 10_000))
 }
 
-/// Resolution of frames fed to the Live Eyes observer. 360p needs roughly half the vision tokens
-/// of 480p; the one-line scene summary does not need the extra detail.
+/// Keep the default background summary cheap. Grounding and explicit screenshots
+/// retain their independent full-resolution paths.
 pub fn live_eyes_resolution() -> buadive_cursor::ScreenResolution {
     match std::env::var("BUADIVE_LIVE_EYES_RES").ok().as_deref().map(str::trim) {
         Some("480p") => buadive_cursor::ScreenResolution::P480,
-        _ => buadive_cursor::ScreenResolution::P360,
+        Some("360p") => buadive_cursor::ScreenResolution::P360,
+        _ => buadive_cursor::ScreenResolution::P240,
     }
 }
 
