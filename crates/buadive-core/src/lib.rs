@@ -5,6 +5,7 @@ pub mod indonesian;
 pub mod memory;
 pub mod network;
 pub mod paths;
+pub mod process;
 pub mod arabic;
 pub mod chinese;
 pub mod french;
