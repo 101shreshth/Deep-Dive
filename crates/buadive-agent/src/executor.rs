@@ -2529,7 +2529,11 @@ impl ToolExecutor {
                     && cv_region.is_none()
                     && (wait_until_change || asked_ms >= CHANGE_WATCH_MIN_MS)
                     && last_snap.is_some_and(|s| !s.is_sparse && !crate::harness::is_canvas_app_snap(s));
-                let max_ms = if has_watch || wait_until_change || change_watch {
+                // A game or video moves on without any text changing: look again soon.
+                let moving_picture = last_snap.is_some_and(|s| crate::harness::media_region(s).is_some());
+                let max_ms = if moving_picture && !has_watch {
+                    3_000
+                } else if has_watch || wait_until_change || change_watch {
                     30_000
                 } else {
                     4_000
