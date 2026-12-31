@@ -7778,7 +7778,10 @@ fn expedite_live_poll(goal: &str, steps: &mut Vec<PlannedStep>) -> bool {
     {
         return false;
     }
-    let [first, tail @ ..] = steps.as_mut_slice() else { return false };
+    // The planner may select a control and start watching in the same turn.
+    // Only mutate the trailing poll, preserving all setup actions and gates.
+    let Some(index) = steps.iter().position(|s| s.tool == "wait") else { return false };
+    let [first, tail @ ..] = &mut steps[index..] else { return false };
     if first.tool != "wait" || first.args["until_change"] != true
         || first.args["ms"].as_u64().unwrap_or(15000) <= 1000
         || crate::executor::has_semantic_dom_watch(&first.args)
@@ -7789,7 +7792,7 @@ fn expedite_live_poll(goal: &str, steps: &mut Vec<PlannedStep>) -> bool {
     }
     first.args["ms"] = serde_json::json!(750);
     if tail.is_empty() || tail[0].tool == "inspect" {
-        steps.truncate(1);
+        steps.truncate(index + 1);
         steps.push(PlannedStep { tool: "screenshot".into(), args: serde_json::json!({"resolution":"480p","scope":"window"}) });
     }
     true
@@ -7803,6 +7806,12 @@ fn urgent_visual_poll_never_shortens_an_action_gate() {
     assert!(expedite_live_poll(goal, &mut poll));
     assert_eq!(poll[0].args["ms"], 750);
     assert_eq!(poll[1].tool, "screenshot");
+    let setup = PlannedStep { tool: "click".into(), args: serde_json::json!({"id":"e4"}) };
+    let mut prepared = vec![setup, wait.clone()];
+    assert!(expedite_live_poll(goal, &mut prepared));
+    assert_eq!(prepared[0].args["id"], "e4");
+    assert_eq!(prepared[1].args["ms"], 750);
+    assert_eq!(prepared[2].tool, "screenshot");
     for tool in ["click", "done", "hotkey"] {
         let mut chain = vec![wait.clone(), PlannedStep { tool: tool.into(), args: serde_json::json!({}) }];
         assert!(!expedite_live_poll(goal, &mut chain));
