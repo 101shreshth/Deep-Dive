@@ -299,7 +299,6 @@ impl ToolExecutor {
     ) -> Result<ExecutedAction> {
         self.execute_batch_step(
             tool, args, last_snap, cfg, observe_after, cancel_hub,
-            #[cfg(target_os = "linux")]
             false,
         ).await
     }
@@ -307,10 +306,8 @@ impl ToolExecutor {
     pub(crate) async fn execute_batch_step(
         &self, tool: &str, args: &Value, last_snap: Option<&UiSnapshot>, cfg: &AppConfig,
         observe_after: bool, cancel_hub: Option<SteeringHub>,
-        #[cfg(target_os = "linux")] frame_follows_keys: bool,
+        frame_follows_keys: bool,
     ) -> Result<ExecutedAction> {
-        #[cfg(not(target_os = "linux"))]
-        let frame_follows_keys = false;
         let independent = cfg.pointer_independent_mode;
         let check_cancel = || -> Result<()> {
             anyhow::ensure!(!cancel_hub.as_ref().is_some_and(|hub| hub.is_cancelled()), "Cancelled by user");
@@ -1511,7 +1508,6 @@ impl ToolExecutor {
                     last_snap.and_then(|snap| viewport_hover_point(snap))
                 });
                 summary = format!("Pressing {}", keys);
-                #[cfg(target_os = "linux")]
                 if frame_follows_keys {
                     // Never steal focus to continue a rapid sequence after a
                     // switch. Revalidate each key against the live foreground.

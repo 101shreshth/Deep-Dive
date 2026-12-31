@@ -3680,7 +3680,6 @@ impl AgentHarness {
                                     &cfg,
                                     !game_direction,
                                     Some(self.hub.clone()),
-                                    #[cfg(target_os = "linux")]
                                     game_direction,
                                 )
                                 .await;
@@ -4703,15 +4702,13 @@ impl AgentHarness {
                         && verify_passes < MAX_VISUAL_VERIFY_PASSES;
                     // For short runs of unmodified keys with a requested image,
                     // the image is the observation. Moving scenes may never settle.
-                    #[cfg(target_os = "linux")]
-                    let key_frame_batch = !in_static_canvas && !batch_needs_verify
+                    let key_frame_batch = (cfg!(target_os = "linux") || (cfg!(windows) && cfg.realtime_mode))
+                        && !in_static_canvas && !batch_needs_verify
                         && pre_batch_snap.as_ref().is_some_and(|s| s.window.hwnd != 0
                             && s.window.is_foreground
                             && !s.nodes.iter().any(|n| n.has_focus && (n.is_protected
                                 || matches!(n.role.as_str(), "edit" | "combo" | "password"))))
                         && keys_then_frame(&batch_steps);
-                    #[cfg(not(target_os = "linux"))]
-                    let key_frame_batch = false;
                     let step_needs_observe: Vec<bool> = (0..batch_len)
                         .map(|i| {
                             if i + 1 == batch_len
@@ -5444,7 +5441,6 @@ impl AgentHarness {
                                 &cfg,
                                 observe_after,
                                 Some(self.hub.clone()),
-                                #[cfg(target_os = "linux")]
                                 (key_frame_batch && idx + 1 < batch_len),
                             );
                             tokio::pin!(exec_fut);
@@ -8875,7 +8871,6 @@ fn parse_cv_changed_tiles(output: &str) -> Option<usize> {
 /// Limit the optimization to an explicitly planned image after bare keys.
 /// A shortcut, target, expectation, explicit wait, or saved capture needs
 /// the normal barriers even if adjacent keys happen to be directional.
-#[cfg(target_os = "linux")]
 fn keys_then_frame(steps: &[PlannedStep]) -> bool {
     let Some((frame, keys)) = steps.split_last() else { return false; };
     if keys.is_empty() || frame.tool != "screenshot"
@@ -8892,12 +8887,12 @@ fn keys_then_frame(steps: &[PlannedStep]) -> bool {
             return false;
         }
         let key = crate::executor::extract_hotkey_string(&step.args).to_ascii_lowercase();
-        matches!(key.as_str(), "left" | "right" | "up" | "down" | "space")
+        matches!(key.as_str(), "left" | "right" | "up" | "down" | "space"
+            | "arrowleft" | "arrowright" | "arrowup" | "arrowdown")
             || (key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
     })
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn keyboard_observation_requires_plain_keys_and_a_fresh_frame() {
     let action = |tool: &str, args| PlannedStep { tool: tool.to_string(), args };
@@ -8905,6 +8900,7 @@ fn keyboard_observation_requires_plain_keys_and_a_fresh_frame() {
     let frame = || action("screenshot", serde_json::json!({"resolution":"360p"}));
     assert!(keys_then_frame(&[key("Left"), key("left"), key("z"), key("space"), frame()]));
     assert!(keys_then_frame(&[action("press", serde_json::json!({"key":"up"})), frame()]));
+    assert!(keys_then_frame(&[key("ArrowDown"), key("ArrowLeft"), frame()]));
     assert!(!keys_then_frame(&[frame()]));
     assert!(!keys_then_frame(&[key("down"), key("right")]));
     for k in ["ctrl+w", "alt+tab", "tab", "delete", "enter", "esc", ""] {
