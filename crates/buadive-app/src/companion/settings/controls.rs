@@ -282,7 +282,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
             ),
     );
     let other = section_card("Voice and memory", col().w_full().gap(10.)
-            .children(cfg!(windows).then(|| toggle_row(
+            .children(cfg!(any(windows, target_os = "macos")).then(|| toggle_row(
                 "Hold to talk",
                 "Hold the microphone shortcut to speak. Release to finish without stopping the task.",
                 s.cfg_snapshot.hotkeys.hold_to_talk,

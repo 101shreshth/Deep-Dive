@@ -184,7 +184,7 @@ fn default_lens_hotkey() -> String {
 pub struct HotkeyConfig {
     /// Default: "Alt+Shift+Space" (non-conflicting with Handy's Alt+Space & Ctrl+Shift+Space)
     pub toggle_notch: String,
-    /// On Windows, finish the utterance when the shortcut is released.
+    /// On Windows and macOS, finish the utterance when the shortcut is released.
     #[serde(default)]
     pub hold_to_talk: bool,
     /// Emergency stop key (always Escape during active execution)
