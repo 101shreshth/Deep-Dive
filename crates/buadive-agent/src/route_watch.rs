@@ -65,3 +65,62 @@ impl RouteWatch {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use buadive_uia::UiNode;
+    use serde_json::json;
+
+    #[test]
+    fn replay_form_edits_with_changing_ids_and_interruptions() {
+        for gap in 0..=24 {
+            for scenario in [
+                "cycle",
+                "new goal",
+                "different window",
+                "different record",
+                "same button",
+            ] {
+                let mut watch = RouteWatch::default();
+                let mut snap = UiSnapshot::default();
+                for step in 0..8 + gap {
+                    let replay = step >= 4 + gap;
+                    let label = match (scenario, step) {
+                        ("same button", _) => "Next".to_string(),
+                        ("different record", n) if n == 4 + gap => "Room 19".to_string(),
+                        (_, n) if (4..4 + gap).contains(&n) => format!("Detail {n}"),
+                        _ => ["Room 18", "Edit slot", "Calendar", "Start time"]
+                            [if replay { step - 4 - gap } else { step }]
+                        .to_string(),
+                    };
+                    let generation = u64::from(replay && scenario == "new goal");
+                    snap.window.hwnd = if replay && scenario == "different window" {
+                        2
+                    } else {
+                        1
+                    };
+                    let id = format!("e{step}");
+                    snap.nodes = vec![UiNode {
+                        id: id.clone(),
+                        name: label,
+                        role: "btn".into(),
+                        is_enabled: true,
+                        ..Default::default()
+                    }];
+                    assert!(
+                        watch
+                            .note(generation, Some(&snap), "inspect", &json!({}))
+                            .is_none()
+                    );
+                    let warning = watch.note(generation, Some(&snap), "click", &json!({"id":id}));
+                    assert_eq!(
+                        warning.is_some(),
+                        scenario == "cycle" && step == 7 + gap,
+                        "{scenario}, gap {gap}, step {step}"
+                    );
+                }
+            }
+        }
+    }
+}
