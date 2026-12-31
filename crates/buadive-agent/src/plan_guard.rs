@@ -390,6 +390,13 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
         if HELD_FRENCH.iter().any(|kw| french.contains(kw)) {
             return false;
         }
+        const HELD_CHINESE: &[&str] = &[
+            "退出登录", "注销", "切换账号", "登录", "删除", "发送", "发布", "支付", "付款",
+            "购买", "下单", "提交", "确认", "转账", "提现",
+        ];
+        if HELD_CHINESE.iter().any(|kw| node.name.contains(kw)) {
+            return false;
+        }
         if HELD_ACCOUNT_OR_COMMIT.iter().any(|kw| low.contains(kw)) || is_consequential_label(&node.name) {
             return false;
         }

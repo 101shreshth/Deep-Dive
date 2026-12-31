@@ -169,6 +169,10 @@ If short Vietnamese commands are transcribed in another language, select **Coher
 
 With the default **Cohere Transcribe 2 Nano** model, BUA Dive recognizes Arabic and mixed Arabic/English speech locally and renders shaped RTL Arabic in the Dynamic Notch and native overlays. Stop, scrolling, tab control, and opening common apps also work in Arabic without a model turn: “توقف”, “انزل لتحت”, “أغلق التبويب”, “افتح الحاسبة”. The provider receives your original words.
 
+### Speak Chinese
+
+Pick **Cohere Transcribe 2 Nano** or **Qwen3-ASR** under **Speech recognition** in the voice settings. Both understand Mandarin Chinese and mixed Chinese/English speech locally, and Simplified Chinese text renders with system CJK font fallback in the Dynamic Notch and overlays. Stop, scrolling, tab control, volume, web searches and opening common apps also work in Chinese without a model turn: “停止”, “往下滑”, “关闭标签页”, “调大音量”, “打开计算器”, “在YouTube搜索 Rust 教程”. “算了” drops the current task. Buttons such as “发送”, “删除” and “立即支付” ask for confirmation, and you can answer “允许” or “取消”. The provider receives your original words.
+
 ## Install on macOS
 
 Needs macOS 14 or later on Apple Silicon.
