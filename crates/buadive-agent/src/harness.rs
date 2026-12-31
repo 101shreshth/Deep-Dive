@@ -4191,6 +4191,15 @@ impl AgentHarness {
                         );
                         continue;
                     }
+                    if cfg.realtime_mode && premature_done_rejects == 0
+                        && !self.hub.is_cancelled() && pending_live_observation(&input.text, &summary)
+                    {
+                        premature_done_rejects += 1;
+                        recovery_note = "The requested event is still pending. Check a fresh window screenshot if accessibility text lacks the signal, or watch the specific status. Do not act until the condition is observed. If the deadline passed or the signal remains inaccessible, report that limitation.".into();
+                        self.traces.push_event(&run_id, TraceEvent::new(step,
+                            TraceEventKind::LocalDecision, "Recheck pending live condition", &recovery_note));
+                        continue;
+                    }
                     // Reject premature "checkmate/won" claims on Chess.com/Lichess when the live
                     // DOM still shows an active game (no Rematch / Checkmate / Game Over popup)!
                     if !is_clarification_or_incomplete(&summary)
@@ -7614,6 +7623,31 @@ fn missing_instruction(summary: &str) -> bool {
      "don't have the rest of the task", "don't have the original request",
      "couldn't confirm the", "could not confirm the", "didn't take any action"]
         .iter().any(|s| lower.contains(s))
+}
+
+fn pending_live_observation(goal: &str, summary: &str) -> bool {
+    let goal = format!(" {} ", goal.to_lowercase());
+    let summary = summary.to_lowercase().replace('’', "'");
+    ["as soon as ", "the moment ", "once ", "when ", "until ", "if "]
+        .iter().any(|phrase| goal.contains(&format!(" {phrase}")))
+        && ["can't see", "cannot see", "not visible yet", "still waiting", "hasn't appeared",
+            "has not appeared", "on standby", "hasn't happened", "has not happened"]
+            .iter().any(|phrase| summary.contains(phrase))
+        && !["expired", "closed", "ended", "deadline passed", "too late", "permission",
+            "sign in", "access denied", "cancelled", "stopped", "?"]
+            .iter().any(|phrase| summary.contains(phrase))
+}
+
+#[test]
+fn pending_condition_is_distinct_from_a_finished_or_blocked_task() {
+    let goal = "Notify me as soon as the light changes";
+    assert!(pending_live_observation(goal, "I can’t see the signal yet."));
+    assert!(pending_live_observation("When ready, proceed", "Still waiting for readiness."));
+    for summary in ["Completed", "Still waiting but the session ended", "I can't see it. Sign in first.",
+        "The deadline passed while on standby.", "I can't see it. Which panel?"] {
+        assert!(!pending_live_observation(goal, summary));
+    }
+    assert!(!pending_live_observation("Describe the page", "I can't see the page"));
 }
 
 fn is_clarification_or_incomplete(summary: &str) -> bool {
