@@ -2621,7 +2621,7 @@ impl AgentHarness {
             if ["rebook", "reschedule", "appointment", "booking", "reservation"]
                 .iter().any(|phrase| goal_lower.contains(phrase))
             {
-                turn_prompt.push_str("[FORM] Read constraints and notes first. Track the specific record, date, start AND end, and confirmed changes. Preserve valid fields, repair only the missing value and verify confirmation. Avoid cancelling or repeating a completed step.\n");
+                turn_prompt.push_str("[FORM] Before cancelling or replacing an existing booking, retrieve and retain its deadline, exact requested interval, target records and eligibility from the referenced source. If missing, inspect details before committing. Preserve valid fields. Verify the replacement matches every constraint, not just that a confirmation exists.\n");
             }
             let spoken = cfg!(target_os = "linux")
                 && matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial);
@@ -8036,6 +8036,7 @@ fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(completion_supported("Show pending requests", "One request is pending."));
     assert!(!completion_supported("Open the form", "I couldn’t access the form. No changes made."));
     assert!(!completion_supported("Open the form", "I wasn’t able to find the form."));
+    assert!(!completion_supported("Schedule a time", "I haven’t submitted it. I can’t verify the time."));
     assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
     assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
     assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
@@ -8050,7 +8051,7 @@ fn unverified_end_state_distinguishes_edited_pending_and_partial() {
 
 fn is_clarification_or_incomplete(summary: &str) -> bool {
     let s = summary.trim();
-    let low = s.to_ascii_lowercase();
+    let low = s.to_ascii_lowercase().replace('’', "'");
     s.ends_with('?')
         || missing_instruction(s)
         || missing_draw_tool(s)
@@ -8059,6 +8060,8 @@ fn is_clarification_or_incomplete(summary: &str) -> bool {
         || low.contains("please specify")
         || low.contains("haven't said what")
         || low.contains("what would you like me to")
+        || low.contains("i can't verify")
+        || low.contains("i couldn't verify")
         || low.contains("unable to verify")
         || low.contains("cannot verify")
         || low.contains("canvas is blank")
