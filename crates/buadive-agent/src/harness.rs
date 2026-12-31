@@ -1703,11 +1703,8 @@ impl AgentHarness {
                                 )
                                 .with_duration(check_ms),
                             );
-                            // Only a live readiness probe overwrote the active provider session;
-                            // a cached hit must keep reusing the existing session!
-                            if !cached {
-                                needs_session = true;
-                            }
+                            // The check never touches the conversation, so a fresh one is only
+                            // started when the run needed it anyway.
                             model_ready = true;
                             self.live_status.write().thinking_text.clear();
                             if direct.is_some() && needs_session && !jev_route {
