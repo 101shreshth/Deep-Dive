@@ -201,6 +201,8 @@ pub struct AgentRunOutcome {
 
 #[derive(Clone)]
 pub struct AgentHarness {
+    /// Keep an explicit CLI effort fixed, including during recovery and image turns.
+    pub fixed_effort: bool,
     pub providers: ProviderEngine,
     pub executor: ToolExecutor,
     pub traces: TraceStore,
@@ -233,6 +235,7 @@ impl AgentHarness {
             traces,
             hub,
             live_status: Arc::new(RwLock::new(LiveStatus::default())),
+            fixed_effort: false,
             dom_watch_flag: None,
             preparer: SessionPreparer::new(),
             verifier: VerificationTracker::new(),
@@ -3138,7 +3141,7 @@ impl AgentHarness {
             }
             let codex_complex_turn = matches!(cfg.provider, buadive_core::ProviderKind::Codex)
                 && (!pending_images.is_empty() || (input.is_final && codex_needs_low_reasoning(&input.text)));
-            let adaptive_effort_bump = cfg.ultra_fast_mode
+            let adaptive_effort_bump = !self.fixed_effort && cfg.ultra_fast_mode
                 && cfg.reasoning_effort == buadive_core::ReasoningEffort::None
                 && (recovery_effort_turns > 0 || codex_complex_turn);
             let turn_effort = if adaptive_effort_bump {
