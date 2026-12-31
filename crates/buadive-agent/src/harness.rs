@@ -898,6 +898,13 @@ impl AgentHarness {
                         }
                         let mut next_restore = None;
                         while let Some(old) = pending.pop() {
+                            if old.queued {
+                                if finished && old.status.claim() {
+                                    next_restore = Some(old);
+                                    break;
+                                }
+                                continue;
+                            }
                             if agenda::retires_game(&old.input.text, &input.text) {
                                 log("Retired stopped game", &old.input.text);
                                 continue;
@@ -937,7 +944,14 @@ impl AgentHarness {
                             }
                             break;
                         };
-                        restore = Some(old);
+                        if old.queued {
+                            input = old.input;
+                            task_record.reset_for_unrelated_task(&input);
+                            task_created_at = Instant::now();
+                            log("Starting queued task", &input.text);
+                        } else {
+                            restore = Some(old);
+                        }
                     }
                     Change::Interrupt(next) => {
                         // D4.2: Never stash a destructive, completed, closed-app, or stale task onto the paused stack!
@@ -958,6 +972,7 @@ impl AgentHarness {
                         } else {
                             log("Paused task", &input.text);
                             pending.push(Paused {
+                                queued: false,
                                 status: PausedTaskStatus::new(input.text.clone()),
                                 input: input.clone(),
                                 prefix: std::mem::take(&mut committed_prefix),
@@ -3699,6 +3714,24 @@ impl AgentHarness {
                                 if agenda::is_stale_revision(&input, &ev) {
                                     continue;
                                 }
+                                if let Some(goal) = agenda::queued_goal(&input, &ev) {
+                                    if !pending.iter().any(|p| p.queued && p.status.is_pending() && p.input.text == goal) {
+                                        let mut queued = ev.clone();
+                                        queued.text = goal.clone();
+                                        queued.word_count = goal.split_whitespace().count();
+                                        queued.stable_prefix.clear();
+                                        queued.provisional_tail.clear();
+                                        pending.insert(0, Paused {
+                                            queued: true, input: queued, status: PausedTaskStatus::new(&goal),
+                                            prefix: String::new(), actions: Vec::new(), last_result: String::new(),
+                                            window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
+                                        });
+                                        self.live_status.write().set_paused_tasks(&pending);
+                                        self.traces.push_event(&run_id, TraceEvent::new(step,
+                                            TraceEventKind::WordSteer, "Queued follow-up", goal));
+                                    }
+                                    continue;
+                                }
                                 // D4.2: Standalone courtesy phrases ("Thank you.", "Nice") never
                                 // interrupt, append to the goal, or restart an active planner turn
                                 // unless an open draft slot is explicitly awaiting dictated text!
@@ -4767,6 +4800,24 @@ impl AgentHarness {
                         while let Ok(ev) = steer_rx.try_recv() {
                             if ev.is_user_intent() {
                                 if agenda::is_stale_revision(&input, &ev) {
+                                    continue;
+                                }
+                                if let Some(goal) = agenda::queued_goal(&input, &ev) {
+                                    if !pending.iter().any(|p| p.queued && p.status.is_pending() && p.input.text == goal) {
+                                        let mut queued = ev.clone();
+                                        queued.text = goal.clone();
+                                        queued.word_count = goal.split_whitespace().count();
+                                        queued.stable_prefix.clear();
+                                        queued.provisional_tail.clear();
+                                        pending.insert(0, Paused {
+                                            queued: true, input: queued, status: PausedTaskStatus::new(&goal),
+                                            prefix: String::new(), actions: Vec::new(), last_result: String::new(),
+                                            window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
+                                        });
+                                        self.live_status.write().set_paused_tasks(&pending);
+                                        self.traces.push_event(&run_id, TraceEvent::new(step,
+                                            TraceEventKind::WordSteer, "Queued follow-up", goal));
+                                    }
                                     continue;
                                 }
                                 // D4.2: Standalone courtesy phrases ("Thank you.", "Nice") never
