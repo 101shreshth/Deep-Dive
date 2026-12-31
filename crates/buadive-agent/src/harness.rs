@@ -599,6 +599,7 @@ impl AgentHarness {
         let mut local_cv_checks = 0usize;
         let mut observation_wait_ms = 0u64;
         let mut observation = LastObservation::default();
+        let mut routes = crate::route_watch::RouteWatch::default();
         let mut image_dedup = crate::verify::ImageDeduplicator::new();
         let account_scope_key = format!(
             "{}:{:?}",
@@ -3463,6 +3464,7 @@ impl AgentHarness {
             let planned_for = input.clone();
             let turn_intent_gen = self.hub.intent_generation();
             let mut plan_revised = false;
+            let mut repeated_route = None;
             let turn_is_verify = self.live_status.read().activity == Activity::Verifying;
             // DIVE3 §3.4: Speculatively score the top pressable UIA candidate while the planner streams
             // so matching non-risky clicks clear the gate with 0ms extra analysis.
@@ -3530,7 +3532,7 @@ impl AgentHarness {
                         // Never execute a later step (`seq > held`) out of order during streaming
                         // once an earlier non-speculative step in the same batch has been held
                         // (e.g. holding `click("Account menu")` #1 must NOT let `scroll` #7 run first!).
-                        if s_act.seq != 9001 && stream_order_held {
+                        if repeated_route.is_some() || (s_act.seq != 9001 && stream_order_held) {
                             continue;
                         }
                         #[cfg(target_os = "linux")]
@@ -3697,6 +3699,9 @@ impl AgentHarness {
                                 total_actions_count += 1;
                                 task_actions_taken += 1;
                                 observation.note(&exec, &s_act.step.args);
+                                if !exec.aborted_by_user {
+                                    repeated_route = routes.note(turn_intent_gen, last_snap.as_ref(), &exec.tool, &s_act.step.args);
+                                }
                                 if exec.observed_effect && is_mutating_desktop_tool(&exec.tool) {
                                     last_tool_sig.clear();
                                     repeat_count = 0;
@@ -4082,6 +4087,14 @@ impl AgentHarness {
             if !early.agrees(&decision) {
                 last_action_report = streamed_batch_reports.join("\n");
                 recovery_note = "An early step failed or the completed plan changed. Verify the current screen before continuing. Do not repeat completed actions.".into();
+                continue 'planning;
+            }
+
+            if let Some(note) = repeated_route {
+                last_action_report = streamed_batch_reports.join("\n");
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                    "Replanning repeated clicks", &note));
+                recovery_note = note;
                 continue 'planning;
             }
 
@@ -5511,6 +5524,7 @@ impl AgentHarness {
                                     break;
                                 }
                                 observation.note(&exec, &planned.args);
+                                let route_note = routes.note(turn_intent_gen, last_snap.as_ref(), &exec.tool, &planned.args);
                                 exec_total_ms += exec.duration_ms;
                                 observation_wait_ms += exec.observation_ms;
                                 full_uia_count += exec.uia_full_snapshots;
@@ -5829,6 +5843,12 @@ impl AgentHarness {
                                 if exec.aborted_by_user {
                                     aborted = true;
                                     final_summary = "Paused/cancelled by user override.".into();
+                                    break;
+                                }
+                                if let Some(note) = route_note {
+                                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                                        "Replanning repeated clicks", &note));
+                                    recovery_note = note;
                                     break;
                                 }
                                 if exec.watch_matched == Some(false) {
