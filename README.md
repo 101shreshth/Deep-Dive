@@ -206,6 +206,11 @@ See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime
 - On macOS, if the recorder misses a combination, type `Cmd+Shift+K` or `⌘⇧K` under **Settings → Controls → Microphone shortcut**. Press Enter or choose **Apply shortcut**. If macOS reserves that combination, choose another one.
 - On Windows, enable **Settings → Controls → Hold to talk** to mute the mic and finish your utterance when you release the shortcut. The task keeps running.
 - To leave browser tabs clear, turn on **Settings → Controls → Show notch at bottom**. Turn it off to restore the previous top style.
+- **Live typing** is off by default. Press Enter or Run to submit. Enable Live typing in Controls to send partial drafts as you type.
+- While the agent is working, say "After that, open Maps" or "Queue this: open Maps" to queue a separate task. The queue runs in order after success. Stop cancels the run.
+- **Show notch only during speech** hides the idle pill. **Desktop reply bubbles** shows up to four recent replies. Esc dismisses them, and the timeline retains full replies.
+- For Turkish speech, select **Whisper Medium (Türkçe)**. Full Cohere 2 Q6 and Q8 are larger optional downloads. Keep Nano for lower memory usage.
+- To try **Filter other voices**, stop the microphone and choose **Record my voice** in Controls. Speak alone, pause, then enable the filter. It stores a local voice profile, waits for complete phrases, and can misidentify people. It cannot separate overlapping speakers or authenticate users. **Forget voice** removes the profile.
 - To keep the notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
 - On a Mac, turn on **Settings → Controls → Answers on screen** to have replies written on a blank part of the screen as they arrive, instead of in the notch. It also works with the notch hidden. Actions you can see, such as opening a site, are not announced. **Esc** hides a reply. It needs Screen Recording access to find a blank area.
 - On a Mac, **Settings → Permissions** shows whether BUA Dive has the access it needs. If access is on in System Settings but missing here, it may belong to an older build. Press **Reset**, reopen BUA Dive and allow access again.
