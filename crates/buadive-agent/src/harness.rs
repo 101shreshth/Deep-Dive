@@ -5116,7 +5116,7 @@ impl AgentHarness {
                             }
                             self.traces.push_event(
                                 &run_id,
-                                TraceEvent::new(step, TraceEventKind::RunCompleted, if final_success { "Done" } else { "Needs Input" }, &final_summary),
+                                TraceEvent::new(step, if final_success { TraceEventKind::RunCompleted } else { TraceEventKind::StatusUpdate }, if final_success { "Done" } else { "Needs Input" }, &final_summary),
                             );
                             aborted = true;
                             break;
@@ -5887,6 +5887,9 @@ impl AgentHarness {
             && model_executed_actions == 0 && local_actions_count == 0
         {
             verification_state = VerificationState::Verified;
+        }
+        if !final_success && verification_state == VerificationState::Verified {
+            verification_state = VerificationState::Uncertain;
         }
         let attempt_outcome = if self.hub.is_cancelled() {
             AttemptOutcome::Cancelled
@@ -7512,10 +7515,19 @@ fn should_prewarm_standby_session(turns_in_session: usize, precompact_trigger_tu
     turns_in_session + 1 >= precompact_trigger_turn
 }
 
+fn missing_instruction(summary: &str) -> bool {
+    let lower = summary.to_ascii_lowercase().replace('’', "'");
+    ["please restate", "don't have enough of your original instruction",
+     "don't have the rest of the task", "don't have the original request",
+     "couldn't confirm the", "could not confirm the", "didn't take any action"]
+        .iter().any(|s| lower.contains(s))
+}
+
 fn is_clarification_or_incomplete(summary: &str) -> bool {
     let s = summary.trim();
     let low = s.to_ascii_lowercase();
     s.ends_with('?')
+        || missing_instruction(s)
         || missing_draw_tool(s)
         || low.starts_with("incomplete:")
         || low.contains("is incomplete")
@@ -7809,6 +7821,8 @@ mod tests {
     fn flags_clarification_questions_as_not_completed() {
         assert!(is_clarification_or_incomplete("Your request ('Send') is incomplete — please specify who to send to."));
         assert!(is_clarification_or_incomplete("What would you like me to write?"));
+        assert!(is_clarification_or_incomplete("I don’t have the rest of the task you want me to continue."));
+        assert!(is_clarification_or_incomplete("Please restate just that action."));
         assert!(!is_clarification_or_incomplete("Typed and sent 'Who is this?' in WhatsApp."));
     }
 
