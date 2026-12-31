@@ -6,6 +6,8 @@ pub(super) fn speech_label(model: SpeechModel) -> &'static str {
 
 pub(super) fn speech_help(model: SpeechModel) -> &'static str {
     match model {
+        SpeechModel::Cohere2Q6 => "Full model, smaller download than Q8",
+        SpeechModel::Cohere2Q8 => "Full model, requires more memory",
         SpeechModel::Cohere2Nano => "Recommended main model · 14 languages, runs locally",
         SpeechModel::GigaAm => "Russian + English, runs locally",
         SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
