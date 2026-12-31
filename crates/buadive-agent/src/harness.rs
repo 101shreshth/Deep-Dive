@@ -723,17 +723,21 @@ impl AgentHarness {
             cfg.reasoning_effort.as_str()
         );
         let model_label = cfg.model_pill_label();
-        // Roll over the underlying ACP LLM context every 10 turns (or on model switch) so turn #92
+        // Roll over the underlying ACP LLM context after a while (or on model switch) so turn #92
         // stays just as fast as turn #1 (~2s instead of 14s!). At turn 7 (70% full), fire an async
-        // background sidecar pre-compactor + standby session pre-warm so Turn 10 swaps with 0ms stall!
-        const MAX_ACP_TURNS_BEFORE_ROLLOVER: usize = 10;
-        const PRECOMPACT_TRIGGER_TURN: usize = 7;
+        // background sidecar pre-compactor + standby session pre-warm so the swap costs 0ms!
+        // A rollover forgets whatever was read from pages beyond a 120-word summary. With
+        // prompt caching a long session stays quick, so give those providers a whole task.
+        let (max_turns_per_session, precompact_turn) = match cfg.provider {
+            buadive_core::ProviderKind::Codex | buadive_core::ProviderKind::Claude => (40, 36),
+            _ => (10, 7),
+        };
         let switched_model = resume.filter(|p| p.run_id == run_id && p.model_signature != model_signature);
         let same_acp_context = resume.is_some_and(|p| {
             p.used_provider
                 && p.run_id == run_id
                 && p.model_signature == model_signature
-                && p.provider_turns_in_session < MAX_ACP_TURNS_BEFORE_ROLLOVER
+                && p.provider_turns_in_session < max_turns_per_session
         });
         let mut needs_session = !same_acp_context;
         let mut used_provider = same_acp_context;
@@ -1180,17 +1184,17 @@ impl AgentHarness {
                 break;
             }
 
-            // Background watermarked pre-compaction + standby session pre-warm at 70% of rollover
-            // budget (turn 7 of 10). Runs concurrently on an isolated sidecar session so turns 8-10
-            // execute with ZERO interruption, and Turn 10 swaps in the compressed memory + verbatim
+            // Background watermarked pre-compaction + standby session pre-warm shortly before the
+            // rollover. Runs concurrently on an isolated sidecar session so the last turns
+            // execute with ZERO interruption, and the rollover swaps in the compressed memory + verbatim
             // delta turns with 0ms stall!
-            if provider_turns_in_session >= PRECOMPACT_TRIGGER_TURN
-                && provider_turns_in_session < MAX_ACP_TURNS_BEFORE_ROLLOVER
+            if provider_turns_in_session >= precompact_turn
+                && provider_turns_in_session < max_turns_per_session
                 && !precompact_launched
                 && used_provider
             {
                 precompact_launched = true;
-                // 1) Pre-warm the NEXT standby session so Turn 10 rollover skips ~1.2s session/new!
+                // 1) Pre-warm the NEXT standby session so the rollover skips ~1.2s session/new!
                 let warm_providers = providers.clone();
                 let warm_kind = cfg.provider.clone();
                 let warm_model = cfg.model.clone();
@@ -1246,10 +1250,10 @@ impl AgentHarness {
                 }
             }
 
-            // In long-running sessions, roll over the underlying ACP session every 10 turns so
+            // In long-running sessions, roll over the underlying ACP session so
             // turn #100 stays just as fast (~2s) as turn #1 without overflowing provider context!
             // Never block waiting for background pre-compaction: swap instantaneously if ready!
-            if provider_turns_in_session >= MAX_ACP_TURNS_BEFORE_ROLLOVER {
+            if provider_turns_in_session >= max_turns_per_session {
                 needs_session = true;
                 provider_turns_in_session = 0;
                 precompact_launched = false;
@@ -6178,7 +6182,7 @@ impl AgentHarness {
         }
         // Preserve the active session between short commands (issue #25).
         let prewarm = used_provider
-            && should_prewarm_standby_session(provider_turns_in_session, PRECOMPACT_TRIGGER_TURN);
+            && should_prewarm_standby_session(provider_turns_in_session, precompact_turn);
         // Stop detaches the Codex thread. Replenish it while idle on Linux.
         #[cfg(target_os = "linux")]
         let prewarm = prewarm || (used_provider && replenish_stopped_codex(&cfg.provider, self.hub.is_cancelled()));
