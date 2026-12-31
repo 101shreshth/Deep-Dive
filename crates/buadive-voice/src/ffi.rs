@@ -1070,7 +1070,7 @@ mod tests {
             (SttModelFamily::MoonshineStreaming, true, None),
             (SttModelFamily::GigaAm, true, None),
             (SttModelFamily::ParakeetUltra, true, None),
-            (SttModelFamily::WhisperTurkish, false, Some(c"tr")),
+            (SttModelFamily::WhisperTurkish, true, Some(c"tr")),
             (SttModelFamily::WhisperBengali, true, Some(c"bn")),
             (SttModelFamily::ParakeetNemotron, false, Some(c"en")),
             (SttModelFamily::Generic, false, Some(c"en")),
