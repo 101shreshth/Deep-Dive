@@ -52,7 +52,13 @@ Free Gemini keys have small limits for each model, shown in [AI Studio](https://
 
 **Sign out** asks for confirmation. Signing out of **Default** affects other apps using that same CLI login. **Remove** forgets a named connection in BUA Dive and leaves its local CLI files in place. Sign out first if you want to disconnect the login.
 
-If OpenCode sign-in exits with code 1, open a terminal and run `opencode auth login`. Choose an integration and complete its prompts, then select **Refresh models** in BUA Dive. If the picker stalls and `opencode auth login --help` lists `--standalone`, try `opencode auth login --standalone` to bypass the background service. The app selects this mode automatically when available.
+If OpenCode sign-in exits with code 1, open a terminal and run `opencode auth login`. Choose an integration and complete its prompts, then select **Refresh models** in BUA Dive. If the picker stalls and `opencode auth login --help` lists `--standalone`, try `opencode auth login --standalone` to bypass the background service. The app selects this mode automatically when available. If private login exits with code 1, click **Sign in** again to try the normal service.
+
+For a local OpenCode model, configure the backend in OpenCode first and check that `opencode models` lists its provider/model ID. Select OpenCode in BUA Dive, refresh models and select that ID. Local backends that require no credentials can skip the integration picker.
+
+For Antigravity, check the default account with `agy login --status`. If the browser does not open, use `agy login --no-browser` in your terminal. Keep the returned code in that terminal. Additional BUA Dive account profiles have separate sign-ins.
+
+For 1Endpoint, choose the OpenAI-compatible provider, select **1Endpoint**, enter the API key and select a model offered by the account. The [gateway](https://1endpoint.dev/) uses `https://1endpoint.dev/api/v1`.
 
 ## Check your connection
 
