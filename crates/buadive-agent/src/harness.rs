@@ -10,7 +10,7 @@ use crate::verify::VerificationTracker;
 use anyhow::Result;
 use buadive_core::{
     diagnose_provider_error, diagnose_slow_turn, fnv1a_64, AppConfig, AttemptOutcome, AttemptSpan,
-    CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, RunTrace, SteerEvent,
+    CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, NetworkMonitor, RunTrace, SteerEvent,
     SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore, VerificationState,
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
@@ -465,7 +465,9 @@ impl AgentHarness {
         self.live_status.write().status_text = text.into();
     }
 
-    async fn retry_network(&self, attempt: u8, run_id: &str, step: usize) {
+    /// Waits before retrying a turn: a short backoff, and while offline, until the connection returns
+    /// (at most a minute).
+    async fn retry_network(&self, attempt: u8, offline: Option<&NetworkMonitor>, run_id: &str, step: usize) {
         let label = format!("Connection interrupted - retrying {attempt}/3");
         {
             let mut st = self.live_status.write();
@@ -480,6 +482,23 @@ impl AgentHarness {
         tokio::select! {
             _ = self.hub.cancelled() => {}
             _ = tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))) => {}
+        }
+        if let Some(monitor) = offline.filter(|m| m.can_probe()) {
+            let waiting = "No internet - waiting for the connection".to_string();
+            {
+                let mut st = self.live_status.write();
+                st.network_prompt = Some(waiting.clone());
+                st.offline_retry = Some(waiting.clone());
+                st.status_text = waiting.clone();
+                st.thinking_text = waiting;
+            }
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !self.hub.is_cancelled() && Instant::now() < deadline && monitor.probe(true).await.is_offline() {
+                tokio::select! {
+                    _ = self.hub.cancelled() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                }
+            }
         }
         let mut st = self.live_status.write();
         st.offline_retry = None;
@@ -1909,11 +1928,8 @@ impl AgentHarness {
                                 )
                                 .with_duration(check_ms),
                             );
-                            // Only a live readiness probe overwrote the active provider session;
-                            // a cached hit must keep reusing the existing session!
-                            if !cached {
-                                needs_session = true;
-                            }
+                            // The check never touches the conversation, so a fresh one is only
+                            // started when the run needed it anyway.
                             model_ready = true;
                             self.live_status.write().thinking_text.clear();
                             if direct.is_some() && needs_session && !jev_route {
@@ -1969,7 +1985,8 @@ impl AgentHarness {
                                 retry_attempts += 1;
                                 providers.invalidate_readiness(&cfg.provider);
                                 model_ready = false;
-                                self.retry_network(retry_attempts, &run_id, step).await;
+                                let offline = matches!(diag, FailureDiagnosis::Offline).then(|| providers.network_monitor());
+                                self.retry_network(retry_attempts, offline, &run_id, step).await;
                                 if pinned_hwnd.is_none() { last_snap = None; }
                                 round -= 1;
                                 continue 'planning;
@@ -4266,7 +4283,8 @@ impl AgentHarness {
                         model_ready = false;
                         // A failed request consumed no planning turn.
                         if !continuous_mode { progress.idle = progress.idle.saturating_sub(1); }
-                        self.retry_network(retry_attempts, &run_id, step).await;
+                        let offline = matches!(diag, FailureDiagnosis::Offline).then(|| providers.network_monitor());
+                        self.retry_network(retry_attempts, offline, &run_id, step).await;
                         if pinned_hwnd.is_none() { last_snap = None; }
                         round -= 1;
                         continue 'planning;

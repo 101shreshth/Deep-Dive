@@ -1,6 +1,7 @@
 pub mod app_command;
 pub mod app_notes;
 pub mod config;
+pub mod hardware;
 pub mod languages;
 pub mod memory;
 pub mod network;
