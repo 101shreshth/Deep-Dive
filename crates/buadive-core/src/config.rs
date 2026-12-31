@@ -496,6 +496,16 @@ impl SpeechModel {
         matches!(self, Self::Moonshine)
     }
 
+    /// The Cohere Transcribe 2 to suggest for this much RAM. The full model makes fewer mistakes
+    /// than Nano; its Q6 and Q8 score the same, so Q8 only where its size does not matter.
+    pub fn cohere_for_memory(gib: u64) -> Self {
+        match gib {
+            30.. => Self::Cohere2Q8,
+            11.. => Self::Cohere2Q6,
+            _ => Self::Cohere2Nano,
+        }
+    }
+
     pub fn from_path(path: &str) -> Self {
         let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
         if name == Self::TinyAsrEnglish.file_name() {
@@ -1222,6 +1232,13 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cohere_size_follows_memory() {
+        assert_eq!(SpeechModel::cohere_for_memory(8), SpeechModel::Cohere2Nano);
+        assert_eq!(SpeechModel::cohere_for_memory(15), SpeechModel::Cohere2Q6);
+        assert_eq!(SpeechModel::cohere_for_memory(31), SpeechModel::Cohere2Q8);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
