@@ -101,7 +101,7 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
     let brand = row().key("sidebar-brand").w_full().px(20.).gap(9.).items_center()
         .child(crate::art::sidebar_mark(34.))
         .child(text("BUA Dive").font(inter_style(18., 620.).lh(24.)).color(text_primary()))
-        .child(pill_badge(APP_SHORT_VERSION, text_muted()));
+        .child(text(APP_SHORT_VERSION).font(inter_style(12., 510.).lh(15.)).color(text_muted()));
     let brand = if has_titlebar {
         // Preserve the logo center and navigation position below the 34-point strip.
         brand.h(64.).pb(8.)
@@ -117,7 +117,7 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
             s.settings_page = 0;
         })
         .child(col().grow(1.).shrink().min_w(0.).gap(3.)
-            .child(text(s.cfg_snapshot.model_effort_label()).truncate()
+            .child(text(sidebar_model_effort_label(s)).truncate()
                 .font(inter_style(13.5, 550.).lh(17.)).color(text_primary()))
             .child(text(s.cfg_snapshot.provider.short_name()).truncate()
                 .font(inter_style(12., 450.).lh(16.)).color(text_dim())))
@@ -144,8 +144,8 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
     };
 
     let new_session = row().key("new-session-btn").role("button").label("New session")
-        .w_full().h(38.).px(12.).gap(10.).radius(10.).items_center()
-        .fill(accent().alpha(0.045)).border(1., border_strong()).hover(accent().alpha(0.11))
+        .w_full().h(37.).px(12.).gap(10.).radius(9.).items_center()
+        .fill(Color::TRANSPARENT).hover(text_primary().alpha(0.11))
         .on_press(|s: &mut CompanionState| {
             s.menu_open = false;
             s.tab = ActiveTab::Timeline;
@@ -156,8 +156,8 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
             s.details = false;
             s.toast = Some("Next command starts a new session. Saved memory stays available.".into());
         })
-        .child(icon(&ICON_NEW, 17.).color(accent()))
-        .child(text("New session").font(inter_style(14., 560.)).color(accent()));
+        .child(icon(&ICON_NEW, 17.).color(text_muted()))
+        .child(text("New session").font(inter_style(14., 450.).lh(19.)).color(text_muted()));
 
     let nav = col()
         .w_full()
@@ -168,15 +168,11 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
         .child(nav_item("Settings", &ICON_MODELS, ActiveTab::Models, "nav-models"));
 
     let mut runs_list = col().w_full().gap(4.);
-    if s.runs.is_empty() {
-        runs_list = runs_list.child(text("Your tasks will appear here.")
-            .font(inter_style(13., 420.).lh(18.)).color(text_dim()).wrap().px(11.).py(6.));
-    }
     for run in s.runs.iter().rev().take(24) {
         let id = run.run_id.clone();
         let selected = !s.fresh_session && s.tab == ActiveTab::Timeline && s.selected_run_id.as_ref() == Some(&id);
         let count = run.events.iter().filter(|e| e.kind == TraceEventKind::RunStarted).count();
-        let label = if count > 1 { format!("{count} commands") } else { short_model(&run.model) };
+        let label = if count > 1 { format!("{count} commands") } else { sidebar_model_name(s, &run.model) };
         let status = match run.success { Some(true) => "Completed", Some(false) => "Stopped", None => "Running" };
         let duration = run.total_ms.map(|ms| format!("{:.1} s", ms as f64 / 1000.))
             .unwrap_or_else(|| status.into());
@@ -286,7 +282,7 @@ pub(super) fn ultra_fast_switch(s: &CompanionState, k: &Kit, key: &'static str) 
         .key(key)
         .label("Ultra-fast mode")
         .hide_label()
-        .track_on_color(Color::srgb(0x96969E))
+        .track_on_color(Color::srgb(0x0A84FF))
         .on_toggle(CompanionState::toggle_ultra_fast)
         .build(k)
 }

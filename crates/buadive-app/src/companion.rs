@@ -55,6 +55,26 @@ static ICON_NEXT: Icon = Icon {
     view: 16.,
     body: r#"<path d="m6.5 4 4 4-4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+static ICON_CHEVRON_DOWN: Icon = Icon {
+    name: "dive-chevron-down",
+    view: 16.,
+    body: r#"<path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static ICON_THOUGHT: Icon = Icon {
+    name: "dive-thought",
+    view: 16.,
+    body: r#"<path d="M8 3.4a2 2 0 0 0-2 1.9 2 2 0 0 0-1.5 3.1 2 2 0 0 0 1.3 3.2 2 2 0 0 0 2.2 1.4V3.4Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" fill="none"/><path d="M8 3.4a2 2 0 0 1 2 1.9 2 2 0 0 1 1.5 3.1 2 2 0 0 1-1.3 3.2 2 2 0 0 1-2.2 1.4V3.4Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" fill="none"/><path d="M5.6 6.2h1.3M9.1 6.2h1.3M5.2 9.1h1.6M9.2 9.1h1.6M8 13v.9" stroke="currentColor" stroke-width="1.0" stroke-linecap="round"/>"#,
+};
+static ICON_CHECK_CIRCLE: Icon = Icon {
+    name: "dive-check-circle",
+    view: 16.,
+    body: r#"<circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.4" fill="none"/><path d="m5.2 8.2 1.9 1.9 3.7-4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static ICON_TOOL: Icon = Icon {
+    name: "dive-tool",
+    view: 16.,
+    body: r#"<path d="M10.4 2.6a3 3 0 0 0-3.3 4L2.7 11a1.25 1.25 0 1 0 1.8 1.8l4.4-4.4a3 3 0 0 0 4-3.3L11 7.1 9.4 7 9.3 5.4l1.1-2.8Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" fill="none"/>"#, 
+};
 static ICON_TERMINAL: Icon = Icon {
     name: "dive-terminal",
     view: 16.,
@@ -108,12 +128,7 @@ static ICON_WIN_CLOSE: Icon = Icon {
 };
 
 const FEEDBACK_FORM_URL: &str = "https://forms.gle/5bHhbgA2NSRwJCUM9";
-const APP_SHORT_VERSION: &str = concat!(
-    "v",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR")
-);
+const APP_SHORT_VERSION: &str = "v6.0";
 
 static ICON_FEEDBACK: Icon = Icon {
     name: "buadive-feedback",
@@ -141,6 +156,7 @@ fn text_dim() -> Color { Color::srgb(0x94949D) }
 fn accent() -> Color { Color::srgb(0xE4E4E7) }
 fn success_color() -> Color { Color::srgb(0x81D7BC) }
 fn warning_color() -> Color { Color::srgb(0xF3AB9E) }
+fn timing_color() -> Color { Color::srgb(0x6E6E77) }
 
 fn run_color(success: Option<bool>) -> Color {
     match success {
@@ -268,6 +284,10 @@ pub struct CompanionState {
     selected_run_id: Option<String>,
     fresh_session: bool,
     details: bool,
+    open_trace: Option<String>,
+    chat_thumb_h: rune::Live<f32>,
+    chat_thumb_y: rune::Live<[f32; 2]>,
+    chat_far: bool,
     settings_page: usize,
     #[cfg(target_os = "macos")]
     permissions: settings::permissions::Permissions,
@@ -349,6 +369,10 @@ impl CompanionState {
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(stride),
             details: false,
+            open_trace: None,
+            chat_thumb_h: rune::Live::new(0.0),
+            chat_thumb_y: rune::Live::new([0.0, 0.0]),
+            chat_far: false,
             settings_page: 0,
             #[cfg(target_os = "macos")]
             permissions: settings::permissions::Permissions::check(),
@@ -503,6 +527,10 @@ impl CompanionState {
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(3),
             details: false,
+            open_trace: None,
+            chat_thumb_h: rune::Live::new(0.0),
+            chat_thumb_y: rune::Live::new([0.0, 0.0]),
+            chat_far: false,
             settings_page: 0,
             #[cfg(target_os = "macos")]
             permissions: settings::permissions::Permissions::preview(true),
@@ -1442,7 +1470,8 @@ const FONTS: &[&[u8]] = &[rune_theme_opencode::FONTS[0]];
 const FAMILIES: (&str, &str) = ("Inter", "Inter");
 
 fn inter_style(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).tracking(-0.06 * size)
+    // Lighter text across the whole UI.
+    TextStyle::new(size, (weight - 100.).max(350.)).tracking(-0.06 * size)
 }
 
 fn companion_kit() -> Kit {
@@ -1528,6 +1557,9 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
         ActiveTab::Models => settings::model::build_models_pane(s, &k, layout.stack),
         ActiveTab::Tests => settings::tests::build_tests_pane(s, &k),
     }).children(notice);
+    if let Some(banner) = toast_banner(s, layout.compact) {
+        content = content.child(banner);
+    }
     if layout.compact {
         root.child(content)
     } else {
@@ -1574,7 +1606,7 @@ fn toggle_row(
             .child(text(subtitle.to_owned()).w_full().wrap()
                 .font(inter_style(12.5, 420.).lh(18.)).color(text_dim())))
         .child(Switch::new(checked).key(key).label(title).hide_label()
-            .track_on_color(Color::srgb(0x96969E)).on_toggle(on_toggle).build(k))
+            .track_on_color(Color::srgb(0x0A84FF)).on_toggle(on_toggle).build(k))
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -1585,8 +1617,70 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-fn short_model(m: &str) -> String {
-    m.replace("gemini-4-", "").replace("gemini-", "")
+/// Display name for a model id, as shown in the model picker (e.g. `GPT-6-Luna`).
+fn sidebar_model_name(s: &CompanionState, model_id: &str) -> String {
+    if model_id == s.cfg_snapshot.model && !s.cfg_snapshot.provider.is_byok() {
+        let listed = s.providers.iter()
+            .filter(|p| p.kind == s.cfg_snapshot.provider)
+            .flat_map(|p| p.models.iter())
+            .find(|m| m.id == model_id)
+            .map(|m| m.name.clone())
+            .or_else(|| fallback_models(&s.cfg_snapshot.provider).into_iter()
+                .find(|m| m.id == model_id).map(|m| m.name));
+        if let Some(name) = listed { return name; }
+    }
+    let listed = s.providers.iter()
+        .flat_map(|p| p.models.iter())
+        .find(|m| m.id == model_id)
+        .map(|m| m.name.clone())
+        .or_else(|| ProviderKind::all().iter()
+            .flat_map(fallback_models)
+            .find(|m| m.id == model_id)
+            .map(|m| m.name));
+    listed.unwrap_or_else(|| {
+        if model_id == s.cfg_snapshot.model {
+            s.cfg_snapshot.model_display_name()
+        } else {
+            model_id.to_string()
+        }
+    })
+}
+
+fn sidebar_model_effort_label(s: &CompanionState) -> String {
+    let name = sidebar_model_name(s, &s.cfg_snapshot.model);
+    if s.cfg_snapshot.model.contains("orchestrator") || s.cfg_snapshot.provider.is_byok() {
+        name
+    } else {
+        format!("{} · {}", name, s.cfg_snapshot.reasoning_effort.label())
+    }
+}
+
+/// Top popup banner for short notices (toasts).
+fn toast_banner(s: &CompanionState, compact: bool) -> Option<El> {
+    let message = s.toast.as_ref()?;
+    Some(
+        row()
+            .pin(Some(0.), Some(if compact { 88. } else { 8. }), Some(0.), None)
+            .justify_center()
+            .child(
+                row()
+                    .key("toast-banner")
+                    .role("status")
+                    .label(message.clone())
+                    .px(16.)
+                    .py(10.)
+                    .radius(12.)
+                    .fill(bg_elevated())
+                    .border(1., border_strong())
+                    .shadow(5., 18., bg_void().alpha(0.45))
+                    .child(
+                        text(message.clone())
+                            .font(inter_style(13., 460.))
+                            .color(text_primary())
+                            .truncate(),
+                    ),
+            ),
+    )
 }
 
 /// Captures a live key chord when interactive shortcut recording is active.
@@ -2692,7 +2786,7 @@ mod tests {
 
     #[test]
     fn sidebar_shows_v5_brand_and_feedback_button_below_model_selection() {
-        assert_eq!(APP_SHORT_VERSION, "v5.0");
+        assert_eq!(APP_SHORT_VERSION, "v6.0");
         assert_eq!(FEEDBACK_FORM_URL, "https://forms.gle/5bHhbgA2NSRwJCUM9");
         let mut rt = preview_runtime(CompanionState::preview_demo(), (1140., 720.), 1.);
         rt.frame(0.);

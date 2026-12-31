@@ -80,8 +80,6 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
     col().grow(1.).shrink().min_h(0.).w_full()
         .child(col().px(inset).pt(12.).gap(12.).w_full().child(header).child(tabs))
         .child(body)
-        .children(s.toast.as_ref().map(|t| text(t.clone()).font(inter_style(13., 450.)).color(text_muted())
-            .px(inset).py(10.).w_full().truncate().help(t.clone())))
         .children(overlays)
 }
 

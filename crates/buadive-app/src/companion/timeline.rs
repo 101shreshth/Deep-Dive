@@ -31,25 +31,16 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         .key("btn-run");
 
     let voice = if s.voice_ui.listening { "Listening" } else { "Voice" };
-    let mic_btn = if stack {
-        IconButton::new(&ICON_MIC)
-            .control_size(ControlSize::ExtraLarge)
-            .side(38.)
-            .skin(mic_skin)
-            .label(voice)
-            .help(voice)
-            .on_press(|s: &mut CompanionState| s.toggle_voice())
-            .build(k)
-            .radius(19.)
-    } else {
-        Button::new(voice)
-            .icon(&ICON_MIC)
-            .control_size(ControlSize::Large)
-            .skin(mic_skin)
-            .on_press(|s: &mut CompanionState| s.toggle_voice())
-            .build(k)
-            .radius(14.)
-    }.key("btn-voice");
+    let mic_btn = IconButton::new(&ICON_MIC)
+        .control_size(ControlSize::ExtraLarge)
+        .side(38.)
+        .skin(mic_skin)
+        .label(voice)
+        .help(voice)
+        .on_press(|s: &mut CompanionState| s.toggle_voice())
+        .build(k)
+        .radius(19.)
+        .key("btn-voice");
 
     let (run_btn, mic_btn) = (run_btn.press_scale(0.96), mic_btn.press_scale(0.96));
     let mut top_row = row()
@@ -86,8 +77,7 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
             .any(|label| label == status.as_str());
         (!startup).then_some(status)
     }
-        else if !s.voice_ui.partial_transcript.is_empty() { Some(&s.voice_ui.partial_transcript) }
-        else { s.toast.as_ref() };
+        else { (!s.voice_ui.partial_transcript.is_empty()).then_some(&s.voice_ui.partial_transcript) };
     let mut panel = col().w_full().px(28.).pb(26.).pt(14.).gap(10.).fill(bg_void());
     if let Some(ref net_msg) = s.live_status.network_prompt {
         let badge = s
@@ -167,8 +157,7 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         top_row = col().w_full().gap(8.).child(input).child(top_row);
     }
     let frame = top_row.key("composer-frame").pl(16.).pr(9.).py(9.)
-        .fill(bg_elevated()).radius(28.)
-        .border(1., if s.goal_edit.focused { accent().alpha(0.8) } else { border_strong() });
+        .fill(bg_elevated()).radius(20.);
     panel.child(frame)
 }
 
@@ -186,9 +175,9 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
     let state = match run.success { Some(true) => "Completed", Some(false) => "Stopped", None => "Running" };
     let is_latest = s.runs.last().is_some_and(|l| l.run_id == run.run_id);
     let shown_model = if is_latest && run.model != s.cfg_snapshot.model {
-        format!("{} (next: {})", short_model(&run.model), s.cfg_snapshot.model_display_name())
+        format!("{} (next: {})", sidebar_model_name(s, &run.model), s.cfg_snapshot.model_display_name())
     } else {
-        short_model(&run.model)
+        sidebar_model_name(s, &run.model)
     };
     let inset = if stack { 16. } else { 32. };
     let duration = run.total_ms.map(|ms| format!("  ·  {:.2} s", ms as f64 / 1000.)).unwrap_or_default();
@@ -199,8 +188,13 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
         .child(text(goal.clone()).font(inter_style(24., 590.).lh(30.)).color(text_primary())
             .truncate().help(goal.clone()))
         .child(row().w_full().gap(8.).items_center()
-            .child(el().size(7., 7.).radius(4.).fill(run_color(run.success)))
-            .child(text(state).font(inter_style(13., 500.)).color(run_color(run.success)))
+            .child(if run.success == Some(true) {
+                icon(&ICON_CHECK_CIRCLE, 16.).color(success_color())
+            } else {
+                row().gap(7.).items_center()
+                    .child(el().size(7., 7.).radius(4.).fill(run_color(run.success)))
+                    .child(text(state).font(inter_style(13., 500.)).color(run_color(run.success)))
+            })
             .child(text(format!("·  {shown_model}{duration}")).truncate().grow(1.).shrink().min_w(0.)
                 .font(inter_style(13., 430.)).color(text_dim())));
     let paused = (is_live && !s.live_status.paused_tasks.is_empty()).then(|| {
@@ -249,54 +243,123 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
             .children(paused)
     }.w_full().px(inset).pt(14.).pb(22.);
 
-    let mut feed = col().w_full().px(inset).pb(14.).gap(if s.details { 12. } else { 0. });
-    for (idx, ev) in run.events.iter().enumerate().rev() {
+    let mut feed = col().w_full().px(inset).pb(18.).gap(if s.details { 12. } else { 14. });
+    // Chat order: oldest at the top, latest at the bottom.
+    for (idx, ev) in run.events.iter().enumerate() {
         if !s.details {
-            let (label, body) = match ev.kind {
-                TraceEventKind::RunStarted => ("You", ev.content.trim_start_matches("Goal: ")),
-                TraceEventKind::ContextHandoff => ("Handoff", ev.content.as_str()),
-                TraceEventKind::WordSteer => ("Update", ev.content.split(" | New:").next()
-                    .unwrap_or_default().trim_start_matches("Full: ").trim_matches('"')),
-                TraceEventKind::ModelThought if ev.title == "Plan Thought" => ("Thinking", ev.content.as_str()),
-                TraceEventKind::ToolResult => ("Action", ev.content.as_str()),
-                TraceEventKind::Error => ("Error", ev.content.as_str()),
-                TraceEventKind::RunCompleted => ("Done", ev.content.as_str()),
-                TraceEventKind::RunCancelled => ("Stopped", ev.content.as_str()),
+            // Thinking and tool calls are compact toggles, not bubbles.
+            if matches!(ev.kind, TraceEventKind::ModelThought | TraceEventKind::ToolCall) {
+                if ev.kind == TraceEventKind::ModelThought && ev.title != "Plan Thought" { continue; }
+                let is_thought = ev.kind == TraceEventKind::ModelThought;
+                let tool = ev.title.strip_prefix("Tool: " ).unwrap_or(&ev.title);
+                let args = ev.tool_args.as_ref()
+                    .map(|a| serde_json::to_string(a).unwrap_or_default())
+                    .unwrap_or_default();
+                let args = if args == "{}" || args == "null" { String::new() } else { args };
+                let title = if is_thought { "Thinking".to_string() } else { tool.to_string() };
+                let detail = if is_thought { ev.content.trim().to_string() } else { args };
+                let open = s.open_trace.as_deref() == Some(ev.id.as_str());
+                let event_id = ev.id.clone();
+                let mut head = row()
+                    .key(format!("trace-toggle-{}", ev.id))
+                    .role("button")
+                    .label(if is_thought { "Thinking".to_string() } else { format!("Tool {}", tool) })
+                    .px(0.).py(5.).gap(7.).items_center().radius(8.)
+                    .hover(text_primary().alpha(0.05))
+                    .on_press(move |s: &mut CompanionState| {
+                        s.open_trace = if s.open_trace.as_deref() == Some(event_id.as_str()) {
+                            None
+                        } else {
+                            Some(event_id.clone())
+                        };
+                    })
+                    .child(icon(if is_thought { &ICON_THOUGHT } else { &ICON_TOOL }, 14.).color(timing_color()))
+                    .child(text(title).font(inter_style(12.5, 430.)).color(text_dim()))
+                    .child(icon(if open { &ICON_CHEVRON_DOWN } else { &ICON_NEXT }, 12.).color(timing_color()));
+                if let Some(ms) = ev.duration_ms {
+                    head = head.child(text(format!("{ms}ms")).font(inter_style(10.5, 400.)).color(timing_color()));
+                }
+                let mut block = col().w_full().gap(1.).child(head);
+                if open && !detail.is_empty() {
+                    let info = text(detail)
+                        .w_full()
+                        .wrap()
+                        .font(inter_style(12.5, 400.).lh(18.))
+                        .color(text_muted());
+                    block = block.child(row().pl(27.).w_full().child(info));
+                }
+                feed = feed.child(
+                    row().key(format!("event-{}", ev.id)).w_full().justify_start().child(block),
+                );
+                continue;
+            }
+            let (label, body, mine) = match ev.kind {
+                TraceEventKind::RunStarted => ("You", ev.content.trim_start_matches("Goal: ").to_string(), true),
+                TraceEventKind::WordSteer => ("You", ev.content.split(" | New:").next()
+                    .unwrap_or_default().trim_start_matches("Full: ").trim_matches('"').to_string(), true),
+                TraceEventKind::ContextHandoff => ("Handoff", ev.content.clone(), false),
+                TraceEventKind::ToolResult => ("Action", ev.content.clone(), false),
+                TraceEventKind::Error => ("Error", ev.content.clone(), false),
+                TraceEventKind::RunCompleted => ("Done", ev.content.clone(), false),
+                TraceEventKind::RunCancelled => ("Stopped", ev.content.clone(), false),
                 _ => continue,
             };
+            if body.trim().is_empty() { continue; }
             let tone = match ev.kind {
                 TraceEventKind::RunCompleted => success_color(),
                 TraceEventKind::RunCancelled | TraceEventKind::Error => warning_color(),
-                TraceEventKind::WordSteer | TraceEventKind::RunStarted => accent(),
+                TraceEventKind::ModelThought | TraceEventKind::ToolCall => text_dim(),
+                TraceEventKind::RunStarted | TraceEventKind::WordSteer => Color::srgb(0x7CB7FF),
                 _ => text_muted(),
             };
-            let mut title = row().w_full().items_center().gap(10.)
-                .child(text(label).font(inter_style(13., 530.).lh(18.)).color(tone));
+            let mut meta = row().gap(7.).items_center();
+            meta = if ev.kind == TraceEventKind::RunCompleted {
+                meta.child(icon(&ICON_CHECK_CIRCLE, 15.).color(success_color()))
+            } else {
+                meta.child(text(label).font(inter_style(12., 500.)).color(tone))
+            };
             if let Some(ms) = ev.duration_ms {
-                title = title.child(text(format!("{ms} ms")).font(inter_style(12., 420.)).color(text_dim()));
+                meta = meta.child(text(format!("{ms}ms")).font(inter_style(10.5, 400.)).color(timing_color()));
             }
-            let marker = col().w(14.).items_center().gap(5.).pt(3.)
-                .child(el().size(12., 12.).radius(6.).fill(tone.alpha(0.13)).center()
-                    .child(el().size(6., 6.).radius(3.).fill(tone)))
-                .child(el().w(1.).grow(1.).fill(border_strong()));
-            feed = feed.child(row().key(format!("event-{}", ev.id)).w_full()
-                .gap(14.).items_stretch().child(marker)
-                .child(col().grow(1.).shrink().min_w(0.).gap(5.).pb(23.)
-                    .child(title)
-                    .child(text(body.to_owned()).w_full().wrap()
-                        .font(inter_style(15., 420.).lh(22.)).color(text_primary()))));
+            if mine {
+                let fill = Color::srgb(0x0A84FF);
+                feed = feed.child(
+                    row().key(format!("event-{}", ev.id)).w_full().justify_end()
+                        .child(col().max_w(520.).shrink().gap(5.).items_end()
+                            .child(meta)
+                            .child(col().w_full().max_w(520.).px(15.).py(10.).radius(18.).fill(fill)
+                                .child(text(body).w_full().wrap()
+                                    .font(inter_style(14.5, 420.).lh(21.)).color(Color::srgb(0xFFFFFF))))),
+                );
+            } else {
+                let fill = if matches!(ev.kind, TraceEventKind::RunCancelled | TraceEventKind::Error) {
+                    Color::srgb(0x2A1717)
+                } else {
+                    bg_surface()
+                };
+                feed = feed.child(
+                    row().key(format!("event-{}", ev.id)).w_full().justify_start()
+                        .child(col().max_w(640.).shrink().gap(5.).items_start()
+                            .child(meta)
+                            .child(col().w_full().max_w(640.).px(15.).py(10.).radius(18.)
+                                .fill(fill).border(1., border_subtle())
+                                .child(text(body).w_full().wrap()
+                                    .font(inter_style(14.5, 430.).lh(21.)).color(text_primary())))),
+                );
+            }
             continue;
         }
         let (tone, tag) = match ev.kind {
+            TraceEventKind::RunStarted => (Color::srgb(0x7CB7FF), "Prompt"),
             TraceEventKind::ContextHandoff => (text_primary(), "Handoff"),
             TraceEventKind::ReadinessCheck => (text_muted(), "Ready"),
             TraceEventKind::LocalDecision => (text_primary(), "Local"),
-            TraceEventKind::WordSteer | TraceEventKind::UserUtterance => (text_primary(), "Voice or text"),
+            TraceEventKind::WordSteer | TraceEventKind::UserUtterance => (Color::srgb(0x7CB7FF), "Voice or text"),
             TraceEventKind::DomChangeSteer => (text_primary(), "Screen change"),
             TraceEventKind::DomSnapshot => (text_muted(), "Screen snapshot"),
-            TraceEventKind::ModelThought => (text_primary(), "Thought"),
+            TraceEventKind::ModelThought => (text_dim(), "Thought"),
             TraceEventKind::StreamAction => (text_primary(), "Stream"),
-            TraceEventKind::ToolCall => (text_primary(), "Tool call"),
+            TraceEventKind::ToolCall => (text_dim(), "Tool call"),
             TraceEventKind::ToolResult => (text_primary(), "Result"),
             TraceEventKind::Verification => (text_primary(), "Verification"),
             TraceEventKind::LensSelection => (text_primary(), "Lens"),
@@ -305,101 +368,155 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
             TraceEventKind::RunCancelled => (warning_color(), "Cancelled"),
             _ => (text_muted(), "Info"),
         };
-
+        let mine = matches!(
+            ev.kind,
+            TraceEventKind::RunStarted | TraceEventKind::WordSteer | TraceEventKind::UserUtterance
+        );
         let event_id = ev.id.clone();
         let copy_lbl = format!("Step {} {}", ev.step, tag);
         let time_str = ev.timestamp.format("%H:%M:%S%.3f").to_string();
 
-        let mut card_inner = col()
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .px(16.)
-            .py(14.)
-            .gap(10.)
+        let mut meta = row().gap(7.).items_center().flex_wrap()
+            .child(text(format!("Step {} · {}", ev.step, tag)).font(inter_style(12., 500.)).color(tone));
+        if let Some(ms) = ev.duration_ms {
+            meta = meta.child(text(format!("{ms}ms")).font(inter_style(10.5, 400.)).color(timing_color()));
+        }
+        meta = meta
+            .child(text(time_str).font(inter_style(10.5, 400.)).color(timing_color()))
             .child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .items_center()
-                    .flex_wrap()
-                    .child(pill_badge(&format!("Step {} · {}", ev.step, tag), tone))
-                    .child(if stack {
-                        el().grow(1.)
-                    } else {
-                        text(ev.title.clone()).help(ev.title.clone())
-                            .font(inter_style(13., 550.).lh(17.)).color(text_primary())
-                            .truncate().grow(1.).shrink().min_w(0.)
+                Button::new("Copy")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut CompanionState| {
+                        if let Some(ev) = s.runs.iter().flat_map(|r| &r.events).find(|e| e.id == event_id) {
+                            s.copy_text(&ev.to_markdown(), &copy_lbl);
+                        }
                     })
-                    .child(
-                        text(match ev.duration_ms {
-                            Some(ms) => format!("{} ms  ·  {}", ms, time_str),
-                            None => time_str,
-                        })
-                        .font(inter_style(11.0, 400.0).lh(14.0))
-                        .color(text_dim()),
-                    )
-                    .child(
-                        Button::new("Copy")
-                            .variant(ButtonVariant::GhostMuted)
-                            .control_size(ControlSize::Small)
-                            .on_press(move |s: &mut CompanionState| {
-                                if let Some(ev) = s.runs.iter().flat_map(|r| &r.events).find(|e| e.id == event_id) {
-                                    s.copy_text(&ev.to_markdown(), &copy_lbl);
-                                }
-                            })
-                            .build(k)
-                            .key(format!("copy-ev-{idx}")),
-                    ),
+                    .build(k)
+                    .key(format!("copy-ev-{idx}")),
             );
 
-        if stack {
-            card_inner = card_inner.child(text(ev.title.clone()).w_full().wrap()
-                .font(inter_style(14., 550.).lh(19.)).color(text_primary()));
+        let mut body = col().w_full().gap(8.);
+        if !ev.title.is_empty() {
+            body = body.child(
+                text(ev.title.clone()).w_full().wrap()
+                    .font(inter_style(13.5, 520.).lh(18.)).color(text_primary())
+                    .help(ev.title.clone()),
+            );
         }
         if let Some(ref args) = ev.tool_args {
             let pretty = serde_json::to_string_pretty(args).unwrap_or_default();
-            card_inner = card_inner.child(code_block(&pretty, text_primary()));
+            body = body.child(code_block(&pretty, text_primary()));
         }
-
         if !ev.content.trim().is_empty() {
             let is_code = matches!(
                 ev.kind,
                 TraceEventKind::DomSnapshot | TraceEventKind::DomChangeSteer
             );
             if is_code {
-                card_inner = card_inner.child(code_block(ev.content.trim(), text_muted()));
+                body = body.child(code_block(ev.content.trim(), text_muted()));
             } else {
-                card_inner = card_inner.child(
-                    text(ev.content.trim().to_string())
+                body = body.child(
+                    text(ev.content.trim().to_string()).w_full().wrap()
                         .font(inter_style(14., 420.).lh(20.))
-                        .color(text_primary().alpha(0.9))
-                        .wrap(),
+                        .color(text_primary().alpha(0.9)),
                 );
             }
         }
 
-        let card = row()
-            .key(format!("ev-card-{}", ev.id))
-            .w_full()
-            .radius(13.)
-            .fill(bg_surface())
-            .border(1., border_subtle())
-            .child(card_inner);
-
-        feed = feed.child(card);
+        if mine {
+            let fill = Color::srgb(0x0A84FF);
+            feed = feed.child(
+                row().key(format!("ev-card-{}", ev.id)).w_full().justify_end()
+                    .child(col().max_w(520.).shrink().gap(5.).items_end()
+                        .child(meta)
+                        .child(col().w_full().max_w(520.).px(15.).py(11.).radius(18.).fill(fill)
+                            .child(body))),
+            );
+        } else {
+            let fill = if matches!(ev.kind, TraceEventKind::RunCancelled | TraceEventKind::Error) {
+                Color::srgb(0x2A1717)
+            } else {
+                bg_surface()
+            };
+            feed = feed.child(
+                row().key(format!("ev-card-{}", ev.id)).w_full().justify_start()
+                    .child(col().max_w(640.).shrink().gap(5.).items_start()
+                        .child(meta)
+                        .child(col().w_full().max_w(640.).px(15.).py(11.).radius(18.)
+                            .fill(fill).border(1., border_subtle())
+                            .child(body))),
+            );
+        }
     }
 
+    let feed_key = format!("feed-{}-{}", run.run_id, s.details);
+    let thumb_h = s.chat_thumb_h.clone();
+    let thumb_y = s.chat_thumb_y.clone();
+    let (h_upd, y_upd) = (thumb_h.clone(), thumb_y.clone());
+    let scroller = feed
+        .key(feed_key.clone())
+        .grow(1.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: true })
+        .clip_rounded(0.)
+        .on_scroll_offset(move |pos: rune::ScrollPos| {
+            let viewport = pos.viewport[1];
+            let max = pos.max[1];
+            if max > 0.0 && viewport > 0.0 {
+                let track = (viewport - 16.0).max(1.0);
+                let h = (track * viewport / (viewport + max)).clamp(28.0, track);
+                let frac = (pos.offset[1] / max).clamp(0.0, 1.0);
+                h_upd.set(h);
+                y_upd.set([0.0, frac * (track - h)]);
+            } else {
+                h_upd.set(0.0);
+                y_upd.set([0.0, 0.0]);
+            }
+        })
+        .on_far_from_bottom_if(80.0, None, |s: &mut CompanionState, far| {
+            if s.chat_far == far {
+                false
+            } else {
+                s.chat_far = far;
+                true
+            }
+        });
+    let thumb = el()
+        .key("chat-scrollbar-thumb")
+        .pin(None, Some(8.), Some(5.), None)
+        .w(6.)
+        .h(32.)
+        .radius(3.)
+        .fill(Color::srgb(0x2E2E33))
+        .live_height(&thumb_h)
+        .live_offset(&thumb_y);
+    let mut viewport = col().w_full().grow(1.0).shrink().min_h(0.0).child(scroller).child(thumb);
+    if s.chat_far {
+        let target = feed_key.clone();
+        viewport = viewport.child(
+            row().key("chat-bottom-wrap").pin(Some(0.), None, Some(0.), Some(16.))
+                .w_full().justify_center()
+                .child(
+                    row().key("chat-bottom-btn").role("button").label("Go to latest")
+                        .help("Go to latest")
+                        .w(36.).h(36.).center().radius(18.)
+                        .fill(bg_elevated()).hover(bg_hover())
+                        .border(1., border_strong())
+                        .shadow(4., 14., bg_void().alpha(0.5))
+                        .on_press(move |_: &mut CompanionState, tx: &mut Tx| {
+                            tx.scroll_to_bottom(target.clone());
+                        })
+                        .child(icon(&ICON_CHEVRON_DOWN, 16.).color(text_primary())),
+                ),
+        );
+    }
     col()
         .grow(1.0)
         .shrink()
         .min_h(0.0)
         .w_full()
         .child(header)
-        .child(
-            feed.key(format!("feed-{}-{}", run.run_id, s.details)).grow(1.0)
-                .shrink()
-                .min_h(0.0)
-                .scroll(ScrollSpec::default()).clip_rounded(0.),
-        )
+        .child(viewport)
 }
