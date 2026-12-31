@@ -29,15 +29,12 @@ impl RouteWatch {
             };
         }
         let node = snap.find_node(args["id"].as_str(), args["name"].as_str());
-        let Some(node) = node.filter(|n| !n.is_protected && !n.name.trim().is_empty()) else {
-            self.path.clear();
-            return None;
-        };
-        let label = node.name.split_whitespace().collect::<Vec<_>>().join(" ");
-        if label.len() > 100 {
-            self.path.clear();
-            return None;
-        }
+        // An unresolved click breaks the current sequence, but must not erase
+        // completed routes. Never retain protected labels or match across gaps.
+        let label = node
+            .filter(|n| !n.is_protected && n.name.len() <= 100)
+            .map(|n| n.name.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
         self.path.push(label);
         if self.path.len() > 36 {
             self.path.remove(0);
@@ -54,7 +51,7 @@ impl RouteWatch {
         if recent
             .iter()
             .enumerate()
-            .any(|(i, s)| recent[..i].contains(s))
+            .any(|(i, s)| s.is_empty() || recent[..i].contains(s))
             || !history.windows(4).any(|w| w == recent)
         {
             return None;
@@ -71,6 +68,26 @@ mod tests {
     use super::*;
     use buadive_uia::UiNode;
     use serde_json::json;
+
+    #[test]
+    fn unknown_click_separates_routes_without_erasing_previous_evidence() {
+        let mut watch = RouteWatch::default();
+        let mut snap = UiSnapshot::default();
+        for (i, label) in [
+            "A", "B", "C", "D", "", "A", "B", "", "C", "D", "", "A", "B", "C", "D",
+        ]
+        .iter()
+        .enumerate()
+        {
+            snap.nodes = vec![UiNode {
+                id: "e1".into(),
+                name: (*label).into(),
+                ..Default::default()
+            }];
+            let warning = watch.note(0, Some(&snap), "click", &json!({"id":"e1"}));
+            assert_eq!(warning.is_some(), i == 14);
+        }
+    }
 
     #[test]
     fn replay_form_edits_with_changing_ids_and_interruptions() {
