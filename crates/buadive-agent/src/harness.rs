@@ -2332,6 +2332,12 @@ impl AgentHarness {
                     "No progress", &final_summary));
                 break;
             }
+            if !continuous_mode && progress.idle == 3 {
+                recovery_note.push_str("\n[STALLED] Use the desktop tools in your JSON plan. Inspect the current screen and change strategy. Do not replay completed actions or bypass permissions.");
+                if cfg!(windows) {
+                    recovery_note.push_str(" For an app launch, prefer open_app. If lookup failed, use the Win key and search Start for the requested app. Verify the result before opening.");
+                }
+            }
             // Skydive-style hybrid vision-DOM:
             // - After a visual creation/drawing batch (`needs_visual_verify`), auto-capture a crisp
             //   360p verification frame so the model inspects its own artwork for seams/gaps/defects
