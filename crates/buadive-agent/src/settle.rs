@@ -72,10 +72,61 @@ pub fn has_meaningful_ui_change(prev: &UiSnapshot, curr: &UiSnapshot) -> bool {
     prev_sigs != curr_sigs
 }
 
+// No bare "m" or "h": they also mean metres and millions.
+const TIME_UNITS: [&str; 11] =
+    ["s", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hours"];
+
+/// Blanks times and countdowns inside a label, so "0:54 remaining" reads the
+/// same a second later while "tailwind 6 kt" still reads as a new value.
+pub fn without_ticks(s: &str) -> String {
+    let c: Vec<char> = s.chars().collect();
+    let digits = |from: usize| from + c[from..].iter().take_while(|d| d.is_ascii_digit()).count();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        // Digits glued to letters ("A4", "v2") name things rather than count time.
+        if !c[i].is_ascii_digit() || (i > 0 && c[i - 1].is_alphanumeric()) {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        let mut end = digits(i);
+        let mut clock = false;
+        while end + 1 < c.len() && matches!(c[end], ':' | '.') && c[end + 1].is_ascii_digit() {
+            clock |= c[end] == ':';
+            end = digits(end + 1);
+        }
+        let word_start = end + usize::from(c.get(end) == Some(&' '));
+        let word_end = word_start + c[word_start.min(c.len())..].iter().take_while(|w| w.is_alphanumeric()).count();
+        let word: String = c[word_start.min(c.len())..word_end.min(c.len())].iter().collect::<String>().to_ascii_lowercase();
+        if clock && matches!(word.as_str(), "am" | "pm") {
+            out.push('~');
+            i = word_end;
+        } else if clock || TIME_UNITS.contains(&word.as_str()) {
+            out.push('~');
+            i = if clock { end } else { word_end };
+        } else {
+            out.extend(&c[i..end]);
+            i = end;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use buadive_uia::{UiAction, WindowInfo};
+
+    #[test]
+    fn ticking_text_reads_the_same_but_new_values_do_not() {
+        assert_eq!(without_ticks("Opens in 0:54 remaining"), "Opens in ~ remaining");
+        assert_eq!(without_ticks("Arming: 42 s left, 9:01:20 AM"), "Arming: ~ left, ~");
+        assert_eq!(without_ticks("5 minutes ago"), "~ ago");
+        for kept in ["tailwind 6 kt", "$28.90", "Unread 4", "Runway 19R", "100 shares", "Site 008", "A4 paper"] {
+            assert_eq!(without_ticks(kept), kept);
+        }
+    }
 
     #[test]
     fn clock_filter_ignores_timestamps_and_keeps_real_text() {

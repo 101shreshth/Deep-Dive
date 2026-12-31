@@ -2754,6 +2754,7 @@ impl ToolExecutor {
             let mut latest: Option<UiSnapshot> = None;
             let mut triggered_msg: Option<String> = None;
             let mut recheck = None;
+            let mut missing_once = false;
             loop {
                 if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
                     aborted_by_user = true;
@@ -2765,12 +2766,15 @@ impl ToolExecutor {
                         recheck = Some("Window changed. Resolve the original target again.");
                         break;
                     }
-                    if let Some(hit) = eval_dom_watch_predicate(&spec, &snap, last_snap) {
-                        triggered_msg = Some(hit);
+                    let hit = eval_dom_watch_predicate(&spec, &snap, last_snap);
+                    // Pages drop elements for a frame while they redraw.
+                    if hit.is_some() && (!spec.reports_absence(&snap) || missing_once) {
+                        triggered_msg = hit;
                         dom_watch_hit = true;
                         latest = Some(snap);
                         break;
                     }
+                    missing_once = hit.is_some();
                     if let Some(expected) = &spec.wait_for_exact {
                         if latest.as_ref().or(last_snap).is_some_and(|old| new_status_candidate(expected, old, &snap)) {
                             recheck = Some("New text contains the expected status but no unique exact match. Verify the row and meaning before acting.");
@@ -4474,9 +4478,80 @@ struct DomWatchSpec {
     watch_name: Option<String>,
     watch_text: Option<String>,
     current_value: Option<String>,
+    /// The watched element as the model saw it. `eN` ids are renumbered on every snapshot.
+    anchor: Option<WatchAnchor>,
+    /// What the watched element and everything inside it said then.
+    content: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone)]
+struct WatchAnchor {
+    role: String,
+    name: String,
+    automation_id: String,
+    center: (i32, i32),
+}
+
+impl WatchAnchor {
+    fn of(node: &UiNode) -> Self {
+        Self {
+            role: node.role.clone(),
+            name: node.name.clone(),
+            automation_id: node.automation_id.clone(),
+            center: node.center(),
+        }
+    }
+
+    fn find<'a>(&self, snap: &'a UiSnapshot) -> Option<&'a UiNode> {
+        let distance = |n: &UiNode| {
+            let (x, y) = n.center();
+            (x - self.center.0).abs() + (y - self.center.1).abs()
+        };
+        let same = |n: &&UiNode| {
+            n.role == self.role
+                && if self.automation_id.is_empty() {
+                    n.name == self.name
+                } else {
+                    n.automation_id == self.automation_id
+                }
+        };
+        snap.nodes.iter().filter(same).min_by_key(|n| distance(n)).or_else(|| {
+            // A status line renames itself when it changes, so take what sits where it was.
+            snap.nodes
+                .iter()
+                .filter(|n| n.role == self.role && distance(n) <= 24)
+                .min_by_key(|n| distance(n))
+        })
+    }
+}
+
+/// The element and the labels drawn inside it, without running clocks. A panel
+/// keeps its own name when its text changes, so its name alone says nothing.
+fn watched_content(snap: &UiSnapshot, target: &UiNode) -> Vec<String> {
+    let line = |n: &UiNode| crate::settle::without_ticks(&node_state_signature(n));
+    let mut lines = vec![line(target)];
+    lines.extend(
+        snap.nodes
+            .iter()
+            .filter(|n| {
+                let (x, y) = n.center();
+                n.id != target.id && n.rect.area() < target.rect.area() && target.rect.contains_point(x, y)
+            })
+            .map(line),
+    );
+    lines
 }
 
 impl DomWatchSpec {
+    /// Whether a hit on this snapshot would rest on something not being there.
+    fn reports_absence(&self, snap: &UiSnapshot) -> bool {
+        self.wait_gone.is_some()
+            || (self.wait_for.is_none()
+                && self.wait_for_exact.is_none()
+                && self.wait_for_button.is_none()
+                && self.anchor.as_ref().is_some_and(|anchor| anchor.find(snap).is_none()))
+    }
+
     fn describe(&self) -> String {
         if let Some(ref s) = self.wait_for_exact {
             return format!("exact status '{s}'");
@@ -4534,39 +4609,47 @@ fn text_matches_needle(haystack: &str, needle: &str) -> bool {
     h.contains(&n)
 }
 
+/// A document or address bar URL names the page, not something shown on it.
+fn is_url(value: &str) -> bool {
+    let v = value.trim();
+    !v.contains(char::is_whitespace)
+        && (v.contains("://")
+            || v.starts_with("about:")
+            || v.starts_with("file:")
+            // Address bars usually drop the scheme: "127.0.0.1:8080/page".
+            || v.split_once('/').is_some_and(|(host, _)| host.contains(['.', ':'])))
+}
+
+/// Whether `part` shows up on the node. A URL only counts for a needle that is
+/// itself part of an address, and a developer id only for a control with no
+/// visible name, which is the one case where the model is shown that id.
+fn node_shows(node: &UiNode, part: &str, skip_value: bool) -> bool {
+    text_matches_needle(&node.name, part)
+        || (!skip_value
+            && node.value.as_deref().is_some_and(|v| {
+                (!is_url(v) || part.contains(['/', '.'])) && text_matches_needle(v, part)
+            }))
+        || (node.name.is_empty() && text_matches_needle(&node.automation_id, part))
+}
+
 /// For `wait_for` (appear), skip matching the typed `value` of a focused `edit` input so
 /// `type_text("Siam") -> wait(wait_for="Siam")` waits for real search results rather than
 /// immediately matching the search input box itself! Still matches `edit.name` (e.g. "Your answer").
 fn node_matches_wait_for(node: &UiNode, spec_pattern: &str) -> Option<String> {
     let ignore_value = node.role == "edit" && node.has_focus;
-    for part in spec_pattern.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-        if text_matches_needle(&node.name, part)
-            || (!ignore_value
-                && node
-                    .value
-                    .as_deref()
-                    .is_some_and(|v| text_matches_needle(v, part)))
-            || text_matches_needle(&node.automation_id, part)
-        {
-            return Some(part.to_string());
-        }
-    }
-    None
+    spec_pattern
+        .split('|')
+        .map(str::trim)
+        .find(|part| !part.is_empty() && node_shows(node, part, ignore_value))
+        .map(str::to_string)
 }
 
 fn node_matches_any_needle(node: &UiNode, spec_pattern: &str) -> Option<String> {
-    for part in spec_pattern.split('|').map(str::trim).filter(|s| !s.is_empty()) {
-        if text_matches_needle(&node.name, part)
-            || node
-                .value
-                .as_deref()
-                .is_some_and(|v| text_matches_needle(v, part))
-            || text_matches_needle(&node.automation_id, part)
-        {
-            return Some(part.to_string());
-        }
-    }
-    None
+    spec_pattern
+        .split('|')
+        .map(str::trim)
+        .find(|part| !part.is_empty() && node_shows(node, part, false))
+        .map(str::to_string)
 }
 
 fn node_matches_substring(node: &UiNode, needle_low: &str) -> bool {
@@ -4670,12 +4753,17 @@ fn parse_dom_watch_spec(args: &Value, last_snap: Option<&UiSnapshot>) -> Option<
         return None;
     }
 
-    // If caller passed watch_id/watch_name without explicit current_value, snapshot its current
-    // text/value/state from `last_snap` automatically!
-    if current_value.is_none() && (watch_id.is_some() || watch_name.is_some()) {
-        if let Some(node) = last_snap.and_then(|s| s.find_node(watch_id.as_deref(), watch_name.as_deref())) {
-            current_value = Some(node_state_signature(node));
-        }
+    // If caller passed watch_id/watch_name, remember the element the model meant and, unless
+    // it named the value to leave, what the element says right now.
+    let watched = last_snap
+        .filter(|_| watch_id.is_some() || watch_name.is_some())
+        .and_then(|s| Some((s, s.find_node(watch_id.as_deref(), watch_name.as_deref())?)));
+    let anchor = watched.map(|(_, node)| WatchAnchor::of(node));
+    let content = watched
+        .filter(|_| current_value.is_none())
+        .map(|(s, node)| watched_content(s, node));
+    if current_value.is_none() {
+        current_value = watched.map(|(_, node)| node_state_signature(node));
     }
 
     Some(DomWatchSpec {
@@ -4687,6 +4775,8 @@ fn parse_dom_watch_spec(args: &Value, last_snap: Option<&UiSnapshot>) -> Option<
         watch_name,
         watch_text,
         current_value,
+        anchor,
+        content,
     })
 }
 
@@ -4804,7 +4894,27 @@ fn eval_dom_watch_predicate(
     }
 
     // Element value/text/state change watch (`watch_id` / `watch_name` + `current_value`)
-    let target_node = snap.find_node(spec.watch_id.as_deref(), spec.watch_name.as_deref());
+    let target_node = match &spec.anchor {
+        Some(anchor) => anchor.find(snap),
+        None => snap.find_node(spec.watch_id.as_deref(), spec.watch_name.as_deref()),
+    };
+    if let (Some(node), Some(before)) = (target_node, &spec.content) {
+        let now = watched_content(snap, node);
+        return (now != *before).then(|| {
+            let fresh: Vec<&str> = now
+                .iter()
+                .filter(|line| !before.contains(line))
+                .map(|line| line.trim_end_matches('|'))
+                .take(4)
+                .collect();
+            format!(
+                "Watched {} \"{}\" changed. Now: {}",
+                node.role,
+                node.name,
+                if fresh.is_empty() { "some of its text is gone".into() } else { fresh.join("; ") }
+            )
+        });
+    }
     match (target_node, spec.current_value.as_deref()) {
         (Some(node), Some(cur)) => {
             let cur_low = cur.trim().to_ascii_lowercase();
@@ -5411,6 +5521,61 @@ mod tests {
         )
         .unwrap();
         assert!(eval_dom_watch_predicate(&spec_multi, &sf_snap, Some(&s1)).is_some());
+    }
+
+    #[test]
+    fn watches_read_what_the_page_shows_and_follow_renumbered_elements() {
+        let at = |id: &str, role: &str, name: &str, rect: (i32, i32, i32, i32)| UiNode {
+            id: id.into(),
+            role: role.into(),
+            name: name.into(),
+            rect: Rect { left: rect.0, top: rect.1, right: rect.2, bottom: rect.3 },
+            is_enabled: true,
+            ..Default::default()
+        };
+        let watch = |args: serde_json::Value, snap: &UiSnapshot| parse_dom_watch_spec(&args, Some(snap)).unwrap();
+
+        // The page address mentions the event; the page does not yet.
+        let mut page = UiSnapshot::default();
+        let mut doc = at("e1", "doc", "Shop scene", (0, 0, 800, 600));
+        doc.value = Some("127.0.0.1:15091/rt_cue_at_the_door_a?episode=1".into());
+        page.nodes.push(doc);
+        let door = watch(serde_json::json!({"wait_for":"door"}), &page);
+        assert!(eval_dom_watch_predicate(&door, &page, Some(&page)).is_none());
+        let route = watch(serde_json::json!({"wait_for":"/rt_cue_at_the_door_a"}), &page);
+        assert!(eval_dom_watch_predicate(&route, &page, Some(&page)).is_some());
+
+        // A relay panel keeps its own name while its lines and ids change.
+        page.nodes.push(at("e2", "group", "Booth relay", (500, 0, 800, 200)));
+        page.nodes.push(at("e3", "text", "Stage: 0:12", (520, 20, 700, 40)));
+        let relay = watch(serde_json::json!({"watch_name":"Booth relay","until_change":true}), &page);
+        let mut later = page.clone();
+        later.nodes[1].id = "e9".into();
+        later.nodes[2].name = "Stage: 0:13".into();
+        assert!(eval_dom_watch_predicate(&relay, &later, Some(&page)).is_none(), "a clock is not news");
+        later.nodes.push(at("e10", "text", "The shop door opens.", (520, 50, 700, 70)));
+        let hit = eval_dom_watch_predicate(&relay, &later, Some(&page)).unwrap();
+        assert!(hit.contains("The shop door opens."), "{hit}");
+        assert!(!relay.reports_absence(&later));
+
+        // `e3` now names a different element; the watch still follows the text it was given.
+        let score = watch(serde_json::json!({"watch_id":"e3","current_value":"Stage: 0:12"}), &page);
+        let mut shuffled = page.clone();
+        shuffled.nodes[2].id = "e4".into();
+        shuffled.nodes.push(at("e3", "btn", "GO", (0, 500, 60, 560)));
+        assert!(eval_dom_watch_predicate(&score, &shuffled, Some(&page)).is_none());
+
+        // A developer id only counts for a control shown by that id.
+        let mut ids = UiSnapshot::default();
+        let mut button = at("e1", "btn", "Save", (0, 0, 10, 10));
+        button.automation_id = "open-door".into();
+        ids.nodes.push(button);
+        let by_id = watch(serde_json::json!({"wait_for":"door"}), &ids);
+        assert!(eval_dom_watch_predicate(&by_id, &ids, Some(&ids)).is_none());
+        ids.nodes[0].name.clear();
+        assert!(eval_dom_watch_predicate(&by_id, &ids, Some(&ids)).is_some());
+        let gone = watch(serde_json::json!({"wait_gone":"Spinner"}), &ids);
+        assert!(gone.reports_absence(&ids));
     }
 
     #[test]
