@@ -703,10 +703,10 @@ impl AgentHarness {
             }
         }
         self.observer.set_active(true);
+        // A run pinned to one window still gets Live Eyes: the observer is pointed at that window.
+        self.observer.set_target_hwnd(pinned_hwnd);
         self.observer.set_visual_eyes_active(
-            cfg.local_reflex_enabled
-                && pinned_hwnd.is_none()
-                && buadive_providers::discover_dive_vision().has_vision(),
+            cfg.local_reflex_enabled && buadive_providers::discover_dive_vision().has_vision(),
             &input.text,
         );
         let _observer_guard = ObserverGuard(self.observer.clone());
@@ -2635,22 +2635,38 @@ impl AgentHarness {
                 turn_prompt.push_str(&tag);
                 turn_prompt.push('\n');
             }
-            if pending_images.is_empty() && cfg.local_reflex_enabled {
-                let fg_hwnd = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
-                if let Some(eyes) = self
-                    .observer
-                    .fresh_visual_eyes(fg_hwnd, Duration::from_secs(5))
-                {
+            if cfg.local_reflex_enabled {
+                if !pending_images.is_empty() {
+                    // A fresh screenshot already carries the visual state; a text summary adds nothing.
                     self.traces.push_event(&run_id, TraceEvent::new(
-                        step, TraceEventKind::LocalDecision, "Live Eyes added to planner prompt",
-                        format!("frame age {}ms, local inference {}ms", eyes.captured_at.elapsed().as_millis(), eyes.infer_ms),
+                        step, TraceEventKind::LocalDecision, "Live Eyes skipped",
+                        "a fresh screenshot is attached to this planner turn".to_string(),
                     ));
-                    turn_prompt.push_str(&format!(
-                        "[LIVE EYES (Dive-Vision · {}ms ago, {}ms infer)]: {}\n",
-                        eyes.captured_at.elapsed().as_millis(),
-                        eyes.infer_ms,
-                        eyes.summary,
-                    ));
+                } else {
+                    use crate::observer::EyesVerdict;
+                    let fg_hwnd = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
+                    match self.observer.eyes_for_prompt(fg_hwnd) {
+                        EyesVerdict::Fresh(eyes) => {
+                            let age_ms = eyes.captured_at.elapsed().as_millis();
+                            self.traces.push_event(&run_id, TraceEvent::new(
+                                step, TraceEventKind::LocalDecision, "Live Eyes added to planner prompt",
+                                format!("frame age {age_ms}ms, local inference {}ms", eyes.infer_ms),
+                            ));
+                            turn_prompt.push_str(&format!(
+                                "[LIVE EYES (Dive-Vision · {age_ms}ms ago, {}ms infer)]: {}\n",
+                                eyes.infer_ms,
+                                eyes.summary,
+                            ));
+                        }
+                        EyesVerdict::None => {}
+                        dropped => {
+                            // Stale text or text from another goal/window/route is worse than none.
+                            self.traces.push_event(&run_id, TraceEvent::new(
+                                step, TraceEventKind::LocalDecision, "Live Eyes dropped",
+                                format!("{dropped:?}"),
+                            ));
+                        }
+                    }
                 }
             }
             if cfg!(windows) && cfg.pointer_independent_mode {
@@ -3561,6 +3577,7 @@ impl AgentHarness {
                         let game_direction = false;
                         if s_act.is_consequential
                             || violates_draft_hold(&input.text, &s_act.step.tool, &s_act.step.args)
+                            || blocks_automatic_reload(&input.text, &s_act.step.tool, &s_act.step.args, last_snap.as_ref()).is_some()
                             || streamed_in_turn >= MAX_STREAMED_CHAIN
                             || crate::plan_guard::blocks_click_for_highlight_goal(
                                 &input.text,
@@ -4109,6 +4126,17 @@ impl AgentHarness {
 
             if let Some(note) = repeated_route {
                 last_action_report = streamed_batch_reports.join("\n");
+                if routes.should_abort() {
+                    final_success = false;
+                    final_summary = format!(
+                        "Stopped after {} repeated-route warnings without making verified progress. {}",
+                        routes.alerts(),
+                        note
+                    );
+                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
+                        "Aborted repeated-route loop", &final_summary));
+                    break 'planning;
+                }
                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
                     "Replanning repeated clicks", &note));
                 recovery_note = note;
@@ -4217,6 +4245,20 @@ impl AgentHarness {
                         self.traces.push_event(&run_id, TraceEvent::new(step,
                             TraceEventKind::LocalDecision, "Recheck pending live condition", &recovery_note));
                         continue;
+                    }
+                    if premature_done_rejects < 2
+                        && !self.hub.is_cancelled()
+                        && !is_clarification_or_incomplete(&summary)
+                    {
+                        if let Some(reason) = unverified_end_state_reason(&input.text, &summary) {
+                            premature_done_rejects += 1;
+                            recovery_note = format!(
+                                "[VERIFY END STATE]: {reason} Inspect the current visible confirmation/state against every constraint stated by the user (edited vs. confirmed, pending vs. delivered, partial vs. complete cleanup) before calling done."
+                            );
+                            self.traces.push_event(&run_id, TraceEvent::new(step,
+                                TraceEventKind::LocalDecision, "Recheck unverified end state", &recovery_note));
+                            continue;
+                        }
                     }
                     // Reject premature "checkmate/won" claims on Chess.com/Lichess when the live
                     // DOM still shows an active game (no Rematch / Checkmate / Game Over popup)!
@@ -5386,6 +5428,24 @@ impl AgentHarness {
                                 }
                             }
                         }
+                        if let Some(reason) = blocks_automatic_reload(
+                            &input.text,
+                            &planned.tool,
+                            &planned.args,
+                            last_snap.as_ref(),
+                        ) {
+                            self.traces.push_event(
+                                &run_id,
+                                TraceEvent::new(
+                                    step,
+                                    TraceEventKind::LocalDecision,
+                                    "Blocked automatic reload",
+                                    reason,
+                                ),
+                            );
+                            recovery_note = reason.to_string();
+                            break;
+                        }
                         self.set_status_text(format!("Step {} · {}", step, planned.tool));
                         {
                             let mut st = self.live_status.write();
@@ -5869,6 +5929,18 @@ impl AgentHarness {
                                     break;
                                 }
                                 if let Some(note) = route_note {
+                                    if routes.should_abort() {
+                                        aborted = true;
+                                        final_success = false;
+                                        final_summary = format!(
+                                            "Stopped after {} repeated-route warnings without making verified progress. {}",
+                                            routes.alerts(),
+                                            note
+                                        );
+                                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
+                                            "Aborted repeated-route loop", &final_summary));
+                                        break;
+                                    }
                                     self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
                                         "Replanning repeated clicks", &note));
                                     recovery_note = note;
@@ -7656,6 +7728,125 @@ fn pending_live_observation(goal: &str, summary: &str) -> bool {
             .iter().any(|phrase| summary.contains(phrase))
 }
 
+fn user_requested_reload(goal: &str) -> bool {
+    let g = goal.to_ascii_lowercase();
+    ["reload", "refresh", "hard refresh", "hard reload", "restart the page", "reset the page", "press f5", "hit f5"]
+        .iter()
+        .any(|p| g.contains(p))
+}
+
+fn is_reload_hotkey_str(keys: &str) -> bool {
+    let norm = keys
+        .to_ascii_lowercase()
+        .split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("+");
+    matches!(
+        norm.as_str(),
+        "f5" | "shift+f5" | "ctrl+r" | "ctrl+f5" | "ctrl+shift+r" | "cmd+r" | "super+r" | "ctrl+alt+r"
+    )
+}
+
+/// Blocks browser reload/refresh as an automatic recovery action unless explicitly requested by
+/// the user. Keeps stateful forms and interactive canvases intact.
+fn blocks_automatic_reload(
+    goal: &str,
+    tool: &str,
+    args: &serde_json::Value,
+    snap: Option<&UiSnapshot>,
+) -> Option<&'static str> {
+    if user_requested_reload(goal) {
+        return None;
+    }
+    match tool {
+        "hotkey" | "press" | "press_key" | "keypress" | "key" => {
+            let keys = args
+                .get("keys")
+                .or_else(|| args.get("key"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if is_reload_hotkey_str(keys) {
+                return Some(
+                    "[RELOAD BLOCKED]: Browser reload/refresh was blocked because the user did not request it. Keep the current page/session state intact and inspect the live controls instead.",
+                );
+            }
+        }
+        "click" => {
+            let name = snap
+                .and_then(|s| s.find_node(args["id"].as_str(), args["name"].as_str()))
+                .map(|n| n.name.as_str())
+                .or_else(|| args.get("name").and_then(|v| v.as_str()))
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(name.as_str(), "reload" | "reload this page" | "refresh" | "refresh page") {
+                return Some(
+                    "[RELOAD BLOCKED]: Clicking the browser reload/refresh control was blocked because the user did not request it. Keep the current page/session state intact.",
+                );
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+/// Rejects premature `done!` claims when the summary describes an intermediate, pending, or
+/// partial state rather than verified completion against the user's stated constraints.
+fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str> {
+    let g = goal.to_ascii_lowercase();
+    let s = summary.to_ascii_lowercase().replace('’', "'");
+
+    // Do not block honest failure/blocker reports (do not include "cancelled" here because
+    // "cancelled two orders" is an action verb on cancellation tasks).
+    if ["could not", "couldn't", "failed", "unable to", "blocked", "timed out", "deadline passed", "stopped"]
+        .iter()
+        .any(|p| s.contains(p))
+    {
+        return None;
+    }
+
+    // 1. Edited / drafted / filled vs. actually confirmed / submitted.
+    let requires_commit = ["submit", "book", "reserve", "confirm", "register", "send", "pay", "place order", "purchase", "save", "schedule"]
+        .iter()
+        .any(|p| g.contains(p));
+    let sounds_only_edited = ["drafted", "edited", "filled out", "filled in", "entered", "selected", "typed", "ready to submit", "ready to send", "ready to confirm", "not yet submitted", "not submitted"]
+        .iter()
+        .any(|p| s.contains(p));
+    let sounds_confirmed = ["confirmed", "submitted", "booked", "reserved", "registered", "sent", "paid", "saved", "scheduled", "receipt", "confirmation"]
+        .iter()
+        .any(|p| s.contains(p));
+    if requires_commit && sounds_only_edited && !sounds_confirmed {
+        return Some("The goal requires a committed/confirmed result, but your summary only describes an edited or prepared state.");
+    }
+
+    // 2. Pending / queued / processing vs. delivered / completed.
+    let sounds_pending = ["still pending", "currently pending", "in progress", "processing", "queued", "awaiting confirmation", "not yet delivered", "not delivered"]
+        .iter()
+        .any(|p| s.contains(p));
+    if sounds_pending {
+        return Some("Your summary indicates the state is still pending or in progress rather than visibly completed or delivered.");
+    }
+
+    // 3. Partial vs. complete cleanup when user asked to clear/remove/cancel/delete all or multiple.
+    let requires_cleanup = ["remove all", "delete all", "cancel all", "clear all", "no remaining", "all remaining", "both ", "every "]
+        .iter()
+        .any(|p| g.contains(p));
+    let negated_remaining = ["zero remaining", "no remaining", "none remaining", "0 remaining", "nothing remaining"]
+        .iter()
+        .any(|p| s.contains(p));
+    let sounds_partial = (!negated_remaining && s.contains("remaining"))
+        || ["still left", "partially", "only one", "leftover", "some remain", "still open", "still active"]
+            .iter()
+            .any(|p| s.contains(p));
+    if requires_cleanup && sounds_partial {
+        return Some("The goal asks for complete cleanup/multi-item action, but your summary suggests items remain.");
+    }
+
+    None
+}
+
 #[test]
 fn pending_condition_is_distinct_from_a_finished_or_blocked_task() {
     let goal = "Notify me as soon as the light changes";
@@ -7666,6 +7857,34 @@ fn pending_condition_is_distinct_from_a_finished_or_blocked_task() {
         assert!(!pending_live_observation(goal, summary));
     }
     assert!(!pending_live_observation("Describe the page", "I can't see the page"));
+}
+
+#[test]
+fn blocks_unrequested_reload_hotkeys_and_buttons() {
+    let mut snap = UiSnapshot::default();
+    snap.nodes = vec![buadive_uia::UiNode {
+        id: "e1".into(),
+        name: "Reload".into(),
+        ..Default::default()
+    }];
+    assert!(blocks_automatic_reload("Play the game", "hotkey", &serde_json::json!({"keys": "Ctrl+R"}), Some(&snap)).is_some());
+    assert!(blocks_automatic_reload("Submit the form", "hotkey", &serde_json::json!({"keys": "F5"}), Some(&snap)).is_some());
+    assert!(blocks_automatic_reload("Submit the form", "hotkey", &serde_json::json!({"keys": "ctrl+shift+r"}), Some(&snap)).is_some());
+    assert!(blocks_automatic_reload("Play the game", "click", &serde_json::json!({"id": "e1"}), Some(&snap)).is_some());
+    assert!(blocks_automatic_reload("Play the game", "hotkey", &serde_json::json!({"keys": "left"}), Some(&snap)).is_none());
+    // Explicit user request is allowed.
+    assert!(blocks_automatic_reload("Refresh the page", "hotkey", &serde_json::json!({"keys": "Ctrl+R"}), Some(&snap)).is_none());
+    assert!(blocks_automatic_reload("Please reload this page", "click", &serde_json::json!({"id": "e1"}), Some(&snap)).is_none());
+}
+
+#[test]
+fn unverified_end_state_distinguishes_edited_pending_and_partial() {
+    assert!(unverified_end_state_reason("Book a pickup slot and confirm", "I filled in the form and selected a time.").is_some());
+    assert!(unverified_end_state_reason("Book a pickup slot and confirm", "Booking confirmed with receipt #123.").is_none());
+    assert!(unverified_end_state_reason("Send the message", "Message is still pending confirmation.").is_some());
+    assert!(unverified_end_state_reason("Cancel all pending orders", "Cancelled two orders; one order still remaining.").is_some());
+    assert!(unverified_end_state_reason("Cancel all pending orders", "All orders cancelled; zero remaining.").is_none());
+    assert!(unverified_end_state_reason("Book a slot", "Failed: deadline passed before confirming.").is_none());
 }
 
 fn is_clarification_or_incomplete(summary: &str) -> bool {

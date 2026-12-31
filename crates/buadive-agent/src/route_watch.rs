@@ -2,6 +2,9 @@
 use buadive_uia::UiSnapshot;
 use serde_json::Value;
 
+/// After this many repeated-route alerts in the same scope without progress, abort the loop.
+pub const MAX_ROUTE_ALERTS: usize = 5;
+
 #[derive(Default)]
 pub(crate) struct RouteWatch {
     scope: (u64, isize),
@@ -12,6 +15,14 @@ pub(crate) struct RouteWatch {
 }
 
 impl RouteWatch {
+    pub fn alerts(&self) -> usize {
+        self.alerts
+    }
+
+    pub fn should_abort(&self) -> bool {
+        self.alerts >= MAX_ROUTE_ALERTS
+    }
+
     pub fn take_recheck(&mut self, generation: u64, hwnd: isize) -> bool {
         std::mem::take(&mut self.recheck) && self.scope == (generation, hwnd)
     }
@@ -96,6 +107,8 @@ mod tests {
             assert!(!watch.take_recheck(1, 7));
         }
         assert_eq!(checks, [11, 19]);
+        assert!(watch.should_abort());
+        assert!(watch.alerts() >= MAX_ROUTE_ALERTS);
         watch.recheck = true;
         assert!(!watch.take_recheck(2, 7));
         watch.recheck = true;
