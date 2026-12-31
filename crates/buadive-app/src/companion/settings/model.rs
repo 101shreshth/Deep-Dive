@@ -216,7 +216,7 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.cli_isolation = !s.cfg_snapshot.cli_isolation;
                     s.commit_config(true);
-                    s.reset_session();
+                    s.reconfigure_session();
                 },
                 k,
             ));

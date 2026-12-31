@@ -190,6 +190,8 @@ pub struct AppDeps {
     pub quit_signal: Arc<AtomicBool>,
     pub instance: Arc<crate::instance::Instance>,
     pub new_session_signal: Arc<AtomicBool>,
+    /// Set when a settings change should move the session to a new provider conversation.
+    pub reconfigured_signal: Arc<AtomicBool>,
     pub start_in_background: bool,
 }
 
@@ -828,7 +830,7 @@ impl CompanionState {
                 s.connecting = None;
                 s.logging_out = false;
                 s.set_providers(list);
-                if result.is_ok() && installed { s.reset_session(); }
+                if result.is_ok() && installed { s.reconfigure_session(); }
                 if onboarding && result.is_ok() && s.setup_page.is_some() {
                     if s.providers.iter().any(|p| p.kind == kind && p.installed) {
                         s.choose_account(kind, id);
@@ -949,7 +951,7 @@ impl CompanionState {
         let next = !self.cfg_snapshot.ultra_fast_mode;
         self.cfg_snapshot.set_ultra_fast_mode(next);
         self.commit_config(true);
-        self.reset_session();
+        self.reconfigure_session();
         if next {
             let missing_mb = crate::install::ultra_fast_missing_mb();
             let runtime_missing = buadive_providers::discover_dive_vision().server_exe.is_none();
@@ -1900,7 +1902,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         if old.signed_in == fresh.signed_in && old.account_email == fresh.account_email {return;}
                         *old = fresh;
                         s.connection_note = None;
-                        s.reset_session();
+                        s.reconfigure_session();
                         if let Some(deps) = &s.deps {
                             let engine = deps.harness.providers.for_account(id);
                             deps.runtime.spawn(async move { engine.disconnect(&kind).await; });

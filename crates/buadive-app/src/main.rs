@@ -88,6 +88,9 @@ enum Commands {
         steer_delay_ms: u64,
         #[arg(long)]
         trace_out: Option<String>,
+        /// Start a new session instead of continuing the saved one
+        #[arg(long)]
+        fresh: bool,
     },
     /// Inspect foreground window accessibility DOM + estimated token count
     UiaDump {
@@ -265,6 +268,7 @@ fn main() -> Result<()> {
             steer_after,
             steer_delay_ms,
             trace_out,
+            fresh,
         } => run_desktop_task(&rt, run_cli_task(
             goal,
             provider,
@@ -277,6 +281,7 @@ fn main() -> Result<()> {
             steer_after,
             steer_delay_ms,
             trace_out,
+            fresh,
         )),
         Commands::UiaDump { max_nodes, text } => rt.block_on(run_uia_dump(max_nodes, text)),
         Commands::Providers { discover } => rt.block_on(run_providers_probe(discover)),
@@ -504,6 +509,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         let _guard = rt.enter();
         harness.observer.spawn_event_refresher(uia.clone(), w.change_signal());
     }
+    // The session continues across relaunches, and a model picked mid-task takes it over.
+    harness.persist_session = true;
+    let live_cfg = Arc::clone(&cfg);
+    harness = harness.with_live_settings(move || live_cfg.read().clone());
     let installed_names: Vec<String> = apps
         .search(None, 200)
         .into_iter()
@@ -603,10 +612,12 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
     let settings = Arc::clone(&cfg);
     let new_session_signal = Arc::new(AtomicBool::new(false));
     let new_session_bg = Arc::clone(&new_session_signal);
+    let reconfigured_signal = Arc::new(AtomicBool::new(false));
+    let reconfigured_bg = Arc::clone(&reconfigured_signal);
     #[cfg(all(windows, target_arch = "x86_64"))]
     let speaker = tts::Speaker::start(&rt, voice.clone());
     rt.spawn(async move {
-        let mut active_session: Option<buadive_agent::AgentRunOutcome> = None;
+        let mut active_session = runner.load_session();
         loop {
             let ev = match events.recv().await {
                 #[cfg(target_os = "linux")]
@@ -646,6 +657,12 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
             }
             if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 active_session = None;
+                runner.forget_session();
+            }
+            if reconfigured_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                if let Some(session) = active_session.as_mut() {
+                    session.reconfigured();
+                }
             }
             notch::wake();
             let config = settings.read().clone();
@@ -661,6 +678,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                             let _ = published_at;
                             speaker.read(&live.output_text);
                         }
+                    }
+                    // Already handed over, so the next command need not do it again.
+                    if outcome.switched_mid_task {
+                        reconfigured_bg.store(false, std::sync::atomic::Ordering::SeqCst);
                     }
                     active_session = Some(outcome);
                     notch::wake();
@@ -697,6 +718,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         quit_signal: quit,
         instance: Arc::clone(&instance),
         new_session_signal,
+        reconfigured_signal,
         start_in_background,
     });
 
@@ -816,6 +838,7 @@ async fn run_cli_task(
     steer_after: Option<String>,
     steer_delay_ms: u64,
     trace_out: Option<String>,
+    fresh: bool,
 ) -> Result<()> {
     let mut cfg = AppConfig::load();
     if let Some(p) = provider.and_then(|s| ProviderKind::from_id(&s)) {
@@ -868,6 +891,11 @@ async fn run_cli_task(
     }
     let mut harness = AgentHarness::new(providers.clone(), executor, traces.clone(), hub.clone());
     harness.fixed_effort = effort.as_deref().and_then(ReasoningEffort::from_str_loose).is_some();
+    harness.persist_session = true;
+    if fresh {
+        harness.forget_session();
+    }
+    let session = harness.load_session();
 
     let mut events = hub.subscribe();
     let initial_event = if let Some(extra_steer) = steer_after {
@@ -905,7 +933,7 @@ async fn run_cli_task(
     );
 
     let outcome = harness
-        .run_with_events(initial_event, cfg, None, None, &mut events)
+        .run_with_events(initial_event, cfg, None, session.as_ref(), &mut events)
         .await?;
     drop(watcher);
 
