@@ -84,9 +84,12 @@ impl LiveClaudeProcess {
         let stdout = child.stdout.take().unwrap();
         let active_turn: Arc<Mutex<Option<ActiveClaudeTurn>>> = Arc::new(Mutex::new(None));
         let active_bg = Arc::clone(&active_turn);
+        let usage_model = model.to_string();
 
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
+            // The CLI reports the session's running cost, so each turn is the difference.
+            let mut spent = 0.0_f64;
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
                 if !trimmed.starts_with('{') {
@@ -95,6 +98,15 @@ impl LiveClaudeProcess {
                 let Ok(evt) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
+                if evt["type"] == "result" {
+                    if let Some(mut usage) = evt.get("usage").filter(|u| u.is_object()).cloned() {
+                        if let Some(total) = evt.get("total_cost_usd").and_then(Value::as_f64) {
+                            usage["cost"] = json!((total - spent).max(0.0));
+                            spent = total;
+                        }
+                        crate::usage::record(&usage_model, usage);
+                    }
+                }
                 match parse_claude_stream_line(&evt) {
                     ClaudeStreamEvent::ThinkingDelta(th) => {
                         let guard = active_bg.lock().await;

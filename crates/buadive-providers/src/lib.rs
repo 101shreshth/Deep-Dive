@@ -16,6 +16,7 @@ pub mod ril;
 pub mod stream_parser;
 pub mod trace_engine;
 pub mod types;
+mod usage;
 
 pub use cli_runners::test_byok_connection;
 pub use cli_version::{CliVersion, OutdatedCli, check_version};

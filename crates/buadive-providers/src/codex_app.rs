@@ -70,6 +70,7 @@ pub struct WarmCodexClient {
     active_effort: Arc<Mutex<ReasoningEffort>>,
     active_system_prompt: Arc<Mutex<String>>,
     standby_thread: Arc<Mutex<Option<StandbyThread>>>,
+    thread_models: Arc<std::sync::Mutex<HashMap<String, String>>>,
 }
 
 fn isolated_thread_config(config: &Value, skills: &Value) -> Result<Value> {
@@ -165,9 +166,12 @@ impl WarmCodexClient {
         let active_bg = Arc::clone(&active_turn);
         let notify_bg = Arc::clone(&turn_done_notify);
         let stdin_bg = Arc::clone(&stdin);
+        let thread_models: Arc<std::sync::Mutex<HashMap<String, String>>> = Arc::default();
+        let models_bg = Arc::clone(&thread_models);
 
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
+            let mut token_totals = HashMap::new();
             while let Ok(Some(line)) = lines.next_line().await {
                 let trimmed = line.trim();
                 if !trimmed.starts_with('{') {
@@ -346,6 +350,14 @@ impl WarmCodexClient {
                             notify_bg.notify_waiters();
                         }
                     }
+                    "thread/tokenUsage/updated" => {
+                        let tid = params.get("threadId").and_then(|v| v.as_str()).unwrap_or("");
+                        let total = params.pointer("/tokenUsage/total").unwrap_or(&Value::Null);
+                        if let Some(call) = crate::usage::codex_call(&mut token_totals, tid, total) {
+                            let model = models_bg.lock().ok().and_then(|m| m.get(tid).cloned()).unwrap_or_default();
+                            crate::usage::record(&model, call);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -383,6 +395,7 @@ impl WarmCodexClient {
             active_effort: Arc::new(Mutex::new(ReasoningEffort::Low)),
             active_system_prompt: Arc::new(Mutex::new(String::new())),
             standby_thread: Arc::new(Mutex::new(None)),
+            thread_models,
         };
 
         client
@@ -517,6 +530,9 @@ impl WarmCodexClient {
             .and_then(|v| v.as_str())
             .ok_or_else(|| anyhow!("Codex thread/start returned no thread.id"))?
             .to_string();
+        if let Ok(mut models) = self.thread_models.lock() {
+            models.insert(tid.clone(), model.to_string());
+        }
         Ok(tid)
     }
 
