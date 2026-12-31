@@ -3881,6 +3881,8 @@ impl AgentHarness {
                 None => break,
             };
 
+            // A healthy response ends the outage. Later turns get their own retry budget.
+            retry_attempts = 0;
             if !resp.thoughts.trim().is_empty() {
 
                 self.traces.push_event(
