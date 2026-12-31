@@ -533,9 +533,14 @@ impl ToolExecutor {
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
 
-                // 1. First check ALL open browser windows for an already-open matching tab
-                //    (unless targeting generic "browser", which should focus the active browser window!).
-                if !is_generic_browser
+                // OPEN labels can identify a window without enumerating browser tabs.
+                let labeled = if target_low.ends_with(')') && target_low.contains(" (") {
+                    let wins = self.uia.list_windows().await.unwrap_or_default();
+                    unique_open_label(&wins, &target_low)
+                } else {
+                    None
+                };
+                if labeled.is_none() && !is_generic_browser
                     && let Some((win, tab)) = self
                         .try_activate_existing_tab(raw_target, fallback_url)
                         .await
@@ -550,13 +555,17 @@ impl ToolExecutor {
                 } else {
                     // 2. Check open non-self desktop windows (e.g. Dia/Chrome for "browser",
                     //    Paint, Blender, File Explorer, T3 Code — including projects named BUADive!).
-                    let wins = self.uia.list_windows().await.unwrap_or_default();
-                    let matched_win = if is_generic_browser {
-                        best_browser_window(wins.clone())
+                    let matched_win = if labeled.is_some() {
+                        labeled
                     } else {
-                        wins.iter()
-                            .find(|w| !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low))
-                            .cloned()
+                        let wins = self.uia.list_windows().await.unwrap_or_default();
+                        if is_generic_browser {
+                            best_browser_window(wins.clone())
+                        } else {
+                            wins.iter()
+                                .find(|w| !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low))
+                                .cloned()
+                        }
                     };
                     if let Some(win) = matched_win {
                         manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
@@ -3599,6 +3608,33 @@ fn window_matches_query(w: &WindowInfo, query_low: &str) -> bool {
         }
     }
     false
+}
+
+fn unique_open_label(wins: &[WindowInfo], query_low: &str) -> Option<WindowInfo> {
+    let mut matches = wins.iter().filter(|w| {
+        let proc = w.process_name.to_ascii_lowercase();
+        let suffix = format!(" ({})", proc.trim_end_matches(".exe"));
+        !buadive_uia::is_self_window(w)
+            && query_low.strip_suffix(&suffix).is_some_and(|title| {
+                let prefix = title.trim_end_matches('…').trim_end_matches("...").trim();
+                !prefix.is_empty() && w.title.to_ascii_lowercase().starts_with(prefix)
+                    && (prefix.len() != title.len() || prefix.len() == w.title.len())
+            })
+    });
+    let win = matches.next()?;
+    matches.next().is_none().then(|| win.clone())
+}
+
+#[test]
+fn literal_open_label_skips_tab_search_only_for_unique_windows() {
+    let dia = WindowInfo {
+        hwnd: 9, title: "Main: alisharjeell (Ali Sharjeel)".into(),
+        process_name: "Dia.exe".into(), ..Default::default()
+    };
+    let label = "main: alisharjeell (ali sharj… (dia)";
+    assert_eq!(unique_open_label(&[dia.clone()], label).unwrap().hwnd, 9);
+    assert!(unique_open_label(&[dia.clone()], "main: ali (dia)").is_none());
+    assert!(unique_open_label(&[dia.clone(), dia], label).is_none());
 }
 
 fn is_chromium_or_browser(process_name: &str) -> bool {
