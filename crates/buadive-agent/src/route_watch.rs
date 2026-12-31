@@ -5,6 +5,18 @@ use serde_json::Value;
 /// After this many repeated-route alerts in the same scope without progress, abort the loop.
 pub const MAX_ROUTE_ALERTS: usize = 5;
 
+/// Clicks that commit something. Buttons repeated after one of these usually
+/// belong to the next item (a second booking), not to a loop.
+fn is_commit(label: &str) -> bool {
+    let first = label.split_whitespace().next().unwrap_or_default();
+    [
+        "submit", "confirm", "place", "pay", "purchase", "buy", "book", "reserve", "send", "save",
+        "finish",
+    ]
+    .iter()
+    .any(|verb| first.eq_ignore_ascii_case(verb))
+}
+
 #[derive(Default)]
 pub(crate) struct RouteWatch {
     scope: (u64, isize),
@@ -66,14 +78,28 @@ impl RouteWatch {
         }
         // A detour can change the fourth click on every visit. Require a
         // third visit and a prior full-route warning for shorter sequences.
-        let repeated = |len, prior| {
+        let visits = |len: usize| {
             let (history, recent) = self.path.split_at(n - len);
-            recent.iter().enumerate().all(|(i, s)| !s.is_empty() && !recent[..i].contains(s))
-                && history.windows(len).filter(|w| *w == recent).take(prior).count() == prior
+            let distinct = recent
+                .iter()
+                .enumerate()
+                .all(|(i, s)| !s.is_empty() && !recent[..i].contains(s));
+            history
+                .windows(len)
+                .enumerate()
+                .filter(|(_, w)| distinct && *w == recent)
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
         };
-        let len = if repeated(4, 1) {
+        // A second visit after something was committed is the next item.
+        let looping = |len: usize| match visits(len).as_slice() {
+            [] => false,
+            [at] => !self.path[*at..n - len].iter().any(|s| is_commit(s)),
+            _ => true,
+        };
+        let len = if looping(4) {
             4
-        } else if self.alerts > 0 && repeated(3, 2) {
+        } else if self.alerts > 0 && visits(3).len() >= 2 {
             3
         } else {
             return None;
@@ -83,7 +109,7 @@ impl RouteWatch {
         self.alerts += 1;
         self.recheck = matches!(self.alerts, 2 | 4);
         Some(format!(
-            "[REPEATED ROUTE] Same {len} clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete. Identify the first unmet requirement. Keep the form open and inspect missing fields, validation messages or offscreen controls before restarting. Preserve valid entries. Only repeat for a distinct requested item. Never submit twice."
+            "[REPEATED ROUTE] Same {len} clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete and find the first unmet requirement. If this is another item the goal still needs, such as a second booking, finish it including its submit button. Otherwise keep the form open and look for missing fields, validation messages or offscreen controls before restarting, preserving valid entries. Never submit the same item twice."
         ))
     }
 }
@@ -107,6 +133,35 @@ mod tests {
             watch.note(0, Some(&snap), "click", &json!({"id":"e1"}));
         }
         assert_eq!(watch.alerts(), 2);
+    }
+
+    #[test]
+    fn a_second_checkout_is_not_a_loop_but_a_third_is() {
+        let mut watch = RouteWatch::default();
+        let mut snap = UiSnapshot::default();
+        let pass = [
+            "Proceed",
+            "To cart",
+            "To payment",
+            "Next",
+            "Place Order",
+            "Alerts",
+        ];
+        let mut warned = Vec::new();
+        for (i, label) in pass.iter().cycle().take(16).enumerate() {
+            snap.nodes = vec![UiNode {
+                id: "e1".into(),
+                name: (*label).into(),
+                ..Default::default()
+            }];
+            if watch
+                .note(0, Some(&snap), "click", &json!({"id":"e1"}))
+                .is_some()
+            {
+                warned.push(i);
+            }
+        }
+        assert_eq!(warned, [15]);
     }
 
     #[test]
