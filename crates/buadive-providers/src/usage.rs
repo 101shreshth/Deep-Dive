@@ -25,13 +25,14 @@ pub(crate) fn record(model: &str, usage: Value) {
 
 /// What one Codex model call added to its thread's running token total.
 /// `None` when the total did not grow, so a repeated update is not counted twice.
-pub(crate) fn codex_call(seen: &mut HashMap<String, [u64; 4]>, thread: &str, total: &Value) -> Option<Value> {
+pub(crate) fn codex_call(seen: &mut HashMap<String, [u64; 5]>, thread: &str, total: &Value) -> Option<Value> {
     let read = |key: &str| total.get(key).and_then(Value::as_u64).unwrap_or(0);
     let now = [
         read("inputTokens"),
         read("cachedInputTokens"),
         read("outputTokens"),
         read("reasoningOutputTokens"),
+        read("cacheWriteInputTokens"),
     ];
     let before = seen.insert(thread.to_string(), now).unwrap_or_default();
     let grew = |i: usize| now[i].saturating_sub(before[i]);
@@ -41,6 +42,7 @@ pub(crate) fn codex_call(seen: &mut HashMap<String, [u64; 4]>, thread: &str, tot
             "cached_input_tokens": grew(1),
             "output_tokens": grew(2),
             "reasoning_output_tokens": grew(3),
+            "cache_write_input_tokens": grew(4),
         })
     })
 }
