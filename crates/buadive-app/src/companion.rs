@@ -2513,6 +2513,43 @@ mod tests {
     }
 
     #[test]
+    fn aiapi_network_preset_sets_the_endpoint_and_drops_another_services_key() {
+        let url = providers::openai::PRESETS
+            .iter()
+            .find(|(label, _)| *label == "AI API (aiapi.network)")
+            .unwrap()
+            .1;
+        let parsed = reqwest::Url::parse(url).unwrap();
+        assert_eq!(parsed.scheme(), "https");
+        assert_eq!(parsed.host_str(), Some("api.aiapi.network"));
+        assert_eq!(parsed.path(), "/v1");
+
+        let mut state = CompanionState::preview_demo();
+        state.tab = ActiveTab::Models;
+        state.settings_page = 0;
+        state.cfg_snapshot.provider = ProviderKind::OpenAiByok;
+        state.model_edit = TextEdit::new("gpt-6.1-terra");
+        state.openai_key_edit = TextEdit::new("test-key");
+        let mut rt = preview_runtime(state, (1140., 720.), 1.);
+        rt.frame(0.);
+        assert_eq!(rt.state.cfg_snapshot.byok.openai_base_url, "");
+
+        rt.click("byok-preset-AI API (aiapi.network)");
+        rt.frame(0.1);
+        let cfg = &rt.state.cfg_snapshot;
+        assert_eq!(cfg.byok.openai_base_url, "https://api.aiapi.network/v1");
+        assert_eq!(cfg.byok.openai_api_key, "");
+        assert_eq!(cfg.model, "gpt-6.1-terra");
+        assert_eq!(cfg.provider, ProviderKind::OpenAiByok);
+
+        // Clicking the active preset again keeps the AI API key.
+        rt.state.openai_key_edit = TextEdit::new("aiapi-key");
+        rt.click("byok-preset-AI API (aiapi.network)");
+        rt.frame(0.2);
+        assert_eq!(rt.state.cfg_snapshot.byok.openai_api_key, "aiapi-key");
+    }
+
+    #[test]
     fn startup_notice_tracks_selection_without_moving_the_prompt() {
         let mut state = CompanionState::preview_demo();
         state.runs.clear();
