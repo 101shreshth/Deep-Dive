@@ -185,6 +185,12 @@ impl IncrementalWordSteerer {
         if trimmed.is_empty() {
             return SteerDecision::None;
         }
+        // A queued request must not interrupt the current task as a partial.
+        if ["after that ", "after that, ", "queue this ", "queue this: ", "when you're done, "]
+            .iter().any(|prefix| trimmed.to_ascii_lowercase().starts_with(prefix))
+        {
+            return SteerDecision::None;
+        }
         // "Don't do the ..." or "Okay okay scratch this ..." can refer to a paused task.
         // Strip leading conversational filler before checking control phrases so a partial
         // never spawns a zombie discard fragment onto the task stack.

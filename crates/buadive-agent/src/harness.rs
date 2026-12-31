@@ -3714,22 +3714,7 @@ impl AgentHarness {
                                 if agenda::is_stale_revision(&input, &ev) {
                                     continue;
                                 }
-                                if let Some(goal) = agenda::queued_goal(&input, &ev) {
-                                    if !pending.iter().any(|p| p.queued && p.status.is_pending() && p.input.text == goal) {
-                                        let mut queued = ev.clone();
-                                        queued.text = goal.clone();
-                                        queued.word_count = goal.split_whitespace().count();
-                                        queued.stable_prefix.clear();
-                                        queued.provisional_tail.clear();
-                                        pending.insert(0, Paused {
-                                            queued: true, input: queued, status: PausedTaskStatus::new(&goal),
-                                            prefix: String::new(), actions: Vec::new(), last_result: String::new(),
-                                            window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
-                                        });
-                                        self.live_status.write().set_paused_tasks(&pending);
-                                        self.traces.push_event(&run_id, TraceEvent::new(step,
-                                            TraceEventKind::WordSteer, "Queued follow-up", goal));
-                                    }
+                                if self.queue_follow_up(&run_id, step, &mut pending, &input, &ev) {
                                     continue;
                                 }
                                 // D4.2: Standalone courtesy phrases ("Thank you.", "Nice") never
@@ -4802,22 +4787,7 @@ impl AgentHarness {
                                 if agenda::is_stale_revision(&input, &ev) {
                                     continue;
                                 }
-                                if let Some(goal) = agenda::queued_goal(&input, &ev) {
-                                    if !pending.iter().any(|p| p.queued && p.status.is_pending() && p.input.text == goal) {
-                                        let mut queued = ev.clone();
-                                        queued.text = goal.clone();
-                                        queued.word_count = goal.split_whitespace().count();
-                                        queued.stable_prefix.clear();
-                                        queued.provisional_tail.clear();
-                                        pending.insert(0, Paused {
-                                            queued: true, input: queued, status: PausedTaskStatus::new(&goal),
-                                            prefix: String::new(), actions: Vec::new(), last_result: String::new(),
-                                            window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
-                                        });
-                                        self.live_status.write().set_paused_tasks(&pending);
-                                        self.traces.push_event(&run_id, TraceEvent::new(step,
-                                            TraceEventKind::WordSteer, "Queued follow-up", goal));
-                                    }
+                                if self.queue_follow_up(&run_id, step, &mut pending, &input, &ev) {
                                     continue;
                                 }
                                 // D4.2: Standalone courtesy phrases ("Thank you.", "Nice") never
@@ -6055,6 +6025,29 @@ impl AgentHarness {
                 }
             }
         }
+    }
+
+    fn queue_follow_up(&self, run_id: &str, step: usize, pending: &mut Vec<Paused>,
+        input: &SteerEvent, ev: &SteerEvent) -> bool {
+        if let Some(goal) = agenda::queued_goal(input, ev) {
+            if !pending.iter().any(|p| p.queued && p.status.is_pending() && p.input.text == goal) {
+                let mut queued = ev.clone();
+                queued.text = goal.clone();
+                queued.word_count = goal.split_whitespace().count();
+                queued.stable_prefix.clear();
+                queued.provisional_tail.clear();
+                pending.insert(0, Paused {
+                    queued: true, input: queued, status: PausedTaskStatus::new(&goal),
+                    prefix: String::new(), actions: Vec::new(), last_result: String::new(),
+                    window: None, verify: false, passes: 0, round: 0, created_at: Instant::now(),
+                });
+                self.live_status.write().set_paused_tasks(pending);
+                self.traces.push_event(run_id, TraceEvent::new(step,
+                    TraceEventKind::WordSteer, "Queued follow-up", goal));
+            }
+            return true;
+        }
+        false
     }
 
     fn apply_steer_event(
