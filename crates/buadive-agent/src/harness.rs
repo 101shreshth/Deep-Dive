@@ -4606,7 +4606,7 @@ impl AgentHarness {
                             continue;
                         }
                     }
-                    final_success = !is_clarification_or_incomplete(&summary);
+                    final_success = completion_supported(&input.text, &summary);
                     final_quiet = quiet;
                     final_summary = summary;
                     if final_success && !pending.is_empty() {
@@ -5218,7 +5218,14 @@ impl AgentHarness {
                                 );
                                 break;
                             }
-                            final_success = !is_clarification_or_incomplete(&final_summary);
+                            if premature_done_rejects < 2 && !is_clarification_or_incomplete(&final_summary)
+                                && !completion_supported(&input.text, &final_summary)
+                            {
+                                premature_done_rejects += 1;
+                                recovery_note = "[VERIFY END STATE] This batch reports an intermediate result. Recheck the relevant state against the requested outcome. Do not repeat completed actions.".into();
+                                break;
+                            }
+                            final_success = completion_supported(&input.text, &final_summary);
                             final_quiet = planned.args.get("quiet").and_then(|v| v.as_bool()) == Some(true);
                             if final_success && !pending.is_empty() && !is_placeholder_done(&final_summary) {
                                 transition = Some(Change::Finished);
@@ -7846,6 +7853,14 @@ fn blocks_automatic_reload(
 
 /// Rejects premature `done!` claims when the summary describes an intermediate, pending, or
 /// partial state rather than verified completion against the user's stated constraints.
+fn completion_supported(goal: &str, summary: &str) -> bool {
+    !is_clarification_or_incomplete(summary)
+        && !pending_live_observation(goal, summary)
+        && unverified_end_state_reason(goal, summary).is_none()
+        && !["i failed to ", "i couldn't ", "i could not ", "unable to ", "failed:", "deadline passed"]
+            .iter().any(|prefix| summary.trim().to_ascii_lowercase().starts_with(prefix))
+}
+
 fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str> {
     let g = goal.to_ascii_lowercase();
     let s = summary.to_ascii_lowercase().replace('’', "'");
@@ -7869,7 +7884,10 @@ fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str
     let sounds_confirmed = ["confirmed", "submitted", "booked", "reserved", "registered", "sent", "paid", "saved", "scheduled", "receipt", "confirmation"]
         .iter()
         .any(|p| s.contains(p));
-    if requires_commit && sounds_only_edited && !sounds_confirmed {
+    let explicitly_uncommitted = ["not submitted", "not yet submitted", "not confirmed", "not sent",
+        "not paid", "not booked", "not yet confirmed", "not yet sent", "not yet saved"]
+        .iter().any(|p| s.contains(p));
+    if requires_commit && (explicitly_uncommitted || (sounds_only_edited && !sounds_confirmed)) {
         return Some("The goal requires a committed/confirmed result, but your summary only describes an edited or prepared state.");
     }
 
@@ -7931,6 +7949,10 @@ fn blocks_unrequested_reload_hotkeys_and_buttons() {
 
 #[test]
 fn unverified_end_state_distinguishes_edited_pending_and_partial() {
+    assert!(!completion_supported("Submit both requests", "Filled in but not submitted."));
+    assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
+    assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
+    assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
     assert!(unverified_end_state_reason("Book a pickup slot and confirm", "I filled in the form and selected a time.").is_some());
     assert!(unverified_end_state_reason("Book a pickup slot and confirm", "Booking confirmed with receipt #123.").is_none());
     assert!(unverified_end_state_reason("Send the message", "Message is still pending confirmation.").is_some());
