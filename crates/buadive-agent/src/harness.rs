@@ -4,6 +4,7 @@ use crate::executor::{ToolExecutor, VIEW_NODES};
 use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
 use crate::lens_flow::resolve_lens_selection;
 use crate::prepare::SessionPreparer;
+use crate::session_chain::{self, LiveModel, SavedNotes, SavedSession, Transcript};
 use crate::task_record::{SendAuthVerdict, TaskRecord};
 use crate::verify::VerificationTracker;
 use anyhow::Result;
@@ -14,8 +15,8 @@ use buadive_core::{
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
 use buadive_providers::{
-    extract_decision, AgentDecision, ChatImage, PlannedStep, ProviderEngine, StreamParseEvent,
-    StreamingActionParser, TurnDelta, TurnRequest,
+    extract_decision, AgentDecision, ChatImage, ContextFill, PlannedStep, ProviderCapabilities,
+    ProviderEngine, StreamParseEvent, StreamingActionParser, TurnDelta, TurnRequest,
 };
 use buadive_uia::UiSnapshot;
 use parking_lot::RwLock;
@@ -150,7 +151,7 @@ impl LiveStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionTurn {
     pub goal: String,
     pub summary: String,
@@ -197,6 +198,23 @@ pub struct AgentRunOutcome {
     cancel_epoch: u64,
     pub task_record: Option<TaskRecord>,
     pub total_ms: u64,
+    /// A model picked in settings took over during this run.
+    pub switched_mid_task: bool,
+    /// How full the live provider conversation is, when reported.
+    context: Option<ContextFill>,
+    /// The live conversation, for asking it for notes before it is left.
+    live: Option<LiveModel>,
+    transcript: Transcript,
+    /// When this was saved, if it was read back from disk. The next run continues it.
+    restored_at: Option<i64>,
+}
+
+impl AgentRunOutcome {
+    /// Settings changed what runs the model: the next run hands the session to a new
+    /// conversation instead of reusing the old one.
+    pub fn reconfigured(&mut self) {
+        self.model_signature.clear();
+    }
 }
 
 #[derive(Clone)]
@@ -217,6 +235,10 @@ pub struct AgentHarness {
     pub context_sync: Option<Arc<dyn Fn(&str, Vec<String>) + Send + Sync>>,
     /// Optional native confirmation hook for consequential actions (e.g. un-bypassable Win32 Confirm dialog).
     pub confirm_handler: Option<Arc<dyn Fn(&str, &str, &str) -> bool + Send + Sync>>,
+    /// Save the session as it goes, so a relaunch continues it.
+    pub persist_session: bool,
+    /// The settings as they are now: a model picked mid-task takes over the running task.
+    pub live_settings: Option<Arc<dyn Fn() -> AppConfig + Send + Sync>>,
 }
 
 /// Turns of one drawing that the stronger model may take. Most drawings need two or three.
@@ -244,7 +266,108 @@ impl AgentHarness {
             observer: crate::observer::ObservationRing::new(),
             context_sync: None,
             confirm_handler: None,
+            persist_session: false,
+            live_settings: None,
         }
+    }
+
+    pub fn with_live_settings<F>(mut self, settings: F) -> Self
+    where
+        F: Fn() -> AppConfig + Send + Sync + 'static,
+    {
+        self.live_settings = Some(Arc::new(settings));
+        self
+    }
+
+    /// The session saved by an earlier launch, to pass to `run_with_events`.
+    pub fn load_session(&self) -> Option<AgentRunOutcome> {
+        let saved = SavedSession::load(&self.executor.memory.session_chain_path())?;
+        let words = saved.goal.split_whitespace().count();
+        Some(AgentRunOutcome {
+            run_id: String::new(),
+            latest_input: SteerEvent::text_final(&saved.goal, words),
+            used_provider: false,
+            provider_turns_in_session: 0,
+            model_signature: String::new(),
+            model_label: saved.model_label,
+            history: saved.turns,
+            total_history_turns: saved.total_turns,
+            compacted: saved.notes.map(|notes| CompactedMemory {
+                summary: notes.summary,
+                covered_turns: notes.covered_turns,
+                covered_actions: notes.covered_actions,
+                elapsed_ms: 0,
+                // What happened stays true whatever the next request corrects.
+                watermark_intent_generation: u64::MAX,
+            }),
+            recent_actions: saved.recent_actions,
+            success: saved.success,
+            summary: saved.summary,
+            steps_taken: 0,
+            pending_tasks: Vec::new(),
+            recall: saved.recall,
+            total_actions_count: saved.total_actions,
+            cancel_epoch: 0,
+            task_record: None,
+            total_ms: 0,
+            switched_mid_task: false,
+            context: None,
+            live: None,
+            transcript: saved.transcript,
+            restored_at: Some(saved.saved_at),
+        })
+    }
+
+    /// Starts the next run as a new session. Saved memory files stay.
+    pub fn forget_session(&self) {
+        let _ = std::fs::remove_file(self.executor.memory.session_chain_path());
+    }
+
+    fn save_session(&self, mut session: SavedSession) {
+        session.saved_at = chrono::Local::now().timestamp();
+        if let Err(error) = session.save(&self.executor.memory.session_chain_path()) {
+            tracing::warn!("could not save the session: {error}");
+        }
+    }
+
+    /// Asks the conversation about to be left for handoff notes, on that conversation, which
+    /// still holds everything it saw.
+    async fn write_notes(
+        &self,
+        live: Option<&LiveModel>,
+        context: Option<ContextFill>,
+        goal: &str,
+        latest: &str,
+    ) -> Option<String> {
+        let live = live?;
+        let request = TurnRequest {
+            system_prompt: live.system_prompt.clone(),
+            prompt: crate::prompt::notes_request(goal, latest),
+            images: Vec::new(),
+            model: live.model.clone(),
+            effort: live.effort,
+            codex_fast: live.codex_fast,
+            new_session: false,
+        };
+        let providers = self.providers.for_account(live.account).with_cli_isolation(live.cli_isolation);
+        let reply = tokio::select! {
+            biased;
+            _ = self.hub.cancelled() => None,
+            reply = providers.send_turn(&live.provider, &live.byok, &request, None) => Some(reply),
+        };
+        let Some(reply) = reply else {
+            providers.cancel_inflight(&live.provider).await;
+            return None;
+        };
+        let reply = reply.map_err(|error| tracing::warn!("could not write handoff notes: {error:#}")).ok()?;
+        // Notes are written after reading everything before them. A smaller size means a new
+        // conversation answered, which knows nothing.
+        if let (Some(before), Some(after)) = (context, reply.context) {
+            if after.used < before.used {
+                return None;
+            }
+        }
+        session_chain::notes_text(&reply.raw_text)
     }
 
     pub async fn shutdown_local_reflex(&self) {
@@ -714,32 +837,19 @@ impl AgentHarness {
         );
         let _observer_guard = ObserverGuard(self.observer.clone());
 
-        let account = cfg.account_id(&cfg.provider);
-        let providers = self.providers.for_account(account).with_cli_isolation(cfg.cli_isolation_enabled());
-        let model_signature = format!(
-            "{}:{}:{}:{account:?}",
-            cfg.provider.id(),
-            cfg.model,
-            cfg.reasoning_effort.as_str()
-        );
-        let model_label = cfg.model_pill_label();
-        // Roll over the underlying ACP LLM context after a while (or on model switch) so turn #92
-        // stays just as fast as turn #1 (~2s instead of 14s!). At turn 7 (70% full), fire an async
-        // background sidecar pre-compactor + standby session pre-warm so the swap costs 0ms!
-        // A rollover forgets whatever was read from pages beyond a 120-word summary. With
-        // prompt caching a long session stays quick, so give those providers a whole task.
-        // Terra takes 500k tokens and a call costs about 2k more; Claude's window is smaller.
-        let (max_turns_per_session, precompact_turn) = match cfg.provider {
-            buadive_core::ProviderKind::Codex => (80, 76),
-            buadive_core::ProviderKind::Claude => (60, 56),
-            _ => (10, 7),
-        };
+        let mut account = cfg.account_id(&cfg.provider);
+        let mut providers = self.providers.for_account(account).with_cli_isolation(cfg.cli_isolation_enabled());
+        let mut model_signature = signature(&cfg, account);
+        let mut model_label = cfg.model_pill_label();
+        // A conversation is replaced when it nears the model's window (see `session_chain`).
+        // Transports that report no size are replaced after this many turns, with a sidecar
+        // summary and a standby session warmed shortly before.
+        let (mut max_turns_per_session, mut precompact_turn) = turn_limits(&cfg.provider);
+        // A session read back from disk is the same session, in a new run.
+        let same_chain = |p: &&AgentRunOutcome| p.run_id == run_id || p.restored_at.is_some();
         let switched_model = resume.filter(|p| p.run_id == run_id && p.model_signature != model_signature);
         let same_acp_context = resume.is_some_and(|p| {
-            p.used_provider
-                && p.run_id == run_id
-                && p.model_signature == model_signature
-                && p.provider_turns_in_session < max_turns_per_session
+            p.used_provider && p.run_id == run_id && p.model_signature == model_signature
         });
         let mut needs_session = !same_acp_context;
         let mut used_provider = same_acp_context;
@@ -755,7 +865,7 @@ impl AgentHarness {
             .map(|p| p.total_history_turns.max(p.history.len()))
             .unwrap_or(0);
         let mut compacted_memory: Option<CompactedMemory> = resume
-            .filter(|p| p.run_id == run_id)
+            .filter(same_chain)
             .and_then(|p| p.compacted.clone())
             .filter(|c| c.is_fresh_for_generation(self.hub.intent_generation()));
         let mut precompact_slot: Arc<RwLock<Option<CompactedMemory>>> = Arc::new(RwLock::new(None));
@@ -763,28 +873,27 @@ impl AgentHarness {
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
             .unwrap_or_default();
-        let mut total_actions_count = resume.filter(|p| p.run_id == run_id)
+        let mut total_actions_count = resume.filter(same_chain)
             .map_or(recent_actions.len(), |p| p.total_actions_count);
+        let mut context_fill = resume.filter(|_| same_acp_context).and_then(|p| p.context);
+        let mut live = resume.and_then(|p| p.live.clone());
+        let mut transcript = resume.map(|p| p.transcript.clone()).unwrap_or_default();
+        let run_started_at = chrono::Local::now().timestamp();
+        let mut chosen = self.live_settings.as_ref().map(|read| model_choice(&read()));
+        let mut switched_mid_task = false;
 
         // T3-style Provider Context Handoff when user switches provider/model mid-session!
         let mut handoff_packet: Option<String> = None;
         if let Some(prev) = switched_model {
-            let mut packet = format!(
-                "[PROVIDER CONTEXT HANDOFF]\nSwitched from {} to {} inside the SAME continuous session.\nContinue seamlessly from the current desktop state without repeating already completed work.\n",
-                prev.model_label, model_label
-            );
-            if !prev.history.is_empty() {
-                packet.push_str("Prior completed turns handed off:\n");
-                for (i, h) in prev.history.iter().rev().take(6).rev().enumerate() {
-                    packet.push_str(&format!("{}. User: \"{}\" -> {}\n", i + 1, h.goal, h.summary));
+            // The model being left writes down what it knows while its conversation lasts.
+            if prev.used_provider {
+                if let Some(notes) = self.write_notes(prev.live.as_ref(), prev.context, &input.text, "").await {
+                    transcript.notes(&notes);
+                    self.executor.memory.append_session_summary(&input.text, &notes);
                 }
             }
-            if !prev.recent_actions.is_empty() {
-                packet.push_str("Recent actions already executed:\n");
-                for act in prev.recent_actions.iter().rev().take(8).rev() {
-                    packet.push_str(&format!("- {}\n", act));
-                }
-            }
+            live = None;
+            let mut packet = session_chain::switched(&prev.model_label, &model_label, &transcript);
             let mem = self.executor.memory.compact_prompt_context(1100);
             if !mem.is_empty() {
                 packet.push_str(&mem);
@@ -792,7 +901,7 @@ impl AgentHarness {
             let visible_note = format!(
                 "Handed off {} turn(s) and {} action(s) from {} -> {}",
                 prev.history.len(),
-                prev.recent_actions.len(),
+                prev.total_actions_count,
                 prev.model_label,
                 model_label
             );
@@ -806,12 +915,21 @@ impl AgentHarness {
                 ),
             );
             handoff_packet = Some(packet);
+        } else if let Some(saved) = resume.and_then(|p| p.restored_at) {
+            let mut packet = session_chain::restored(saved, &transcript);
+            // A sidecar summary is not in the log; the conversation's own notes are.
+            if let Some(summary) = compacted_memory.as_ref().map(|c| c.summary.trim()).filter(|s| !packet.contains(s)) {
+                packet.push_str(&format!("[EARLIER SUMMARY]:\n{summary}\n"));
+            }
+            handoff_packet = Some(packet);
         }
+        transcript.user(&input.text);
+        let mut logged_goal = input.text.clone();
         // Keep a separate checkpoint for each unfinished task. Never queue stale model
         // steps or screen coordinates: resumption always starts from a fresh observation.
         let cancel_epoch = self.hub.cancel_epoch();
         let mut recall = resume
-            .filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
+            .filter(|p| p.restored_at.is_some() || (p.run_id == run_id && p.cancel_epoch == cancel_epoch))
             .map(|p| p.recall.clone()).unwrap_or_default();
         let mut pending = resume.filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
             .map(|p| p.pending_tasks.clone()).unwrap_or_default();
@@ -915,6 +1033,7 @@ impl AgentHarness {
                         } else if final_success {
                             prior_history.push(SessionTurn { goal: input.text.clone(), summary: final_summary.clone() });
                             total_history_turns += 1;
+                            transcript.reply(&final_summary);
                             self.executor.memory.append_session_turn(&input.text, &final_summary);
                             recall.remember(&input.text, Some(&final_summary));
                             log("Interruption completed", &final_summary);
@@ -1186,12 +1305,64 @@ impl AgentHarness {
                 break;
             }
 
+            if logged_goal != input.text {
+                transcript.user(&input.text);
+                logged_goal.clone_from(&input.text);
+            }
+
+            // A model picked in settings takes over the running task, with the whole session.
+            if let Some(settings) = self.live_settings.as_ref().map(|read| read()) {
+                if chosen.as_ref() != Some(&model_choice(&settings)) {
+                    chosen = Some(model_choice(&settings));
+                    switched_mid_task = true;
+                    if used_provider && !needs_session {
+                        if let Some(notes) = self.write_notes(live.as_ref(), context_fill, &input.text, &last_action_report).await {
+                            transcript.notes(&notes);
+                            self.executor.memory.append_session_summary(&input.text, &notes);
+                            compacted_memory = Some(checkpoint(notes, total_history_turns, total_actions_count));
+                        }
+                    }
+                    let from = model_label.clone();
+                    cfg.provider = settings.provider.clone();
+                    cfg.model = settings.model.clone();
+                    cfg.reasoning_effort = settings.reasoning_effort;
+                    cfg.codex_fast = settings.codex_fast;
+                    cfg.cli_isolation = settings.cli_isolation;
+                    cfg.accounts = settings.accounts.clone();
+                    cfg.byok = settings.byok.clone();
+                    account = cfg.account_id(&cfg.provider);
+                    providers = self.providers.for_account(account).with_cli_isolation(cfg.cli_isolation_enabled());
+                    model_signature = signature(&cfg, account);
+                    model_label = cfg.model_pill_label();
+                    (max_turns_per_session, precompact_turn) = turn_limits(&cfg.provider);
+                    model_ready = cfg.saves_model_requests() || providers.is_ready_cached(&cfg.provider, cfg.api(),
+                        &cfg.model, cfg.reasoning_effort, cfg.codex_fast_enabled(), readiness_ttl);
+                    needs_session = true;
+                    used_provider = false;
+                    provider_turns_in_session = 0;
+                    context_fill = None;
+                    live = None;
+                    precompact_launched = false;
+                    precompact_slot = Arc::new(RwLock::new(None));
+                    let mut packet = session_chain::switched(&from, &model_label, &transcript);
+                    packet.push_str(&self.executor.memory.compact_prompt_context(1100));
+                    handoff_packet = Some(packet);
+                    self.traces.update_model_info(&run_id, cfg.provider.id(), &cfg.model, cfg.reasoning_effort.as_str());
+                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ContextHandoff,
+                        format!("Handoff · {from} → {model_label}"), "Switched mid-task with the session log and notes."));
+                    if self.hub.is_cancelled() {
+                        continue 'planning;
+                    }
+                }
+            }
+            let window = session_chain::context_window(&cfg.provider, &cfg.model, context_fill.and_then(|c| c.window));
+
             // Background watermarked pre-compaction + standby session pre-warm shortly before the
             // rollover. Runs concurrently on an isolated sidecar session so the last turns
             // execute with ZERO interruption, and the rollover swaps in the compressed memory + verbatim
             // delta turns with 0ms stall!
-            if provider_turns_in_session >= precompact_turn
-                && provider_turns_in_session < max_turns_per_session
+            if session_chain::replace_near(context_fill, window, provider_turns_in_session, precompact_turn)
+                && !session_chain::replace_due(context_fill, window, provider_turns_in_session, max_turns_per_session)
                 && !precompact_launched
                 && used_provider
             {
@@ -1255,12 +1426,37 @@ impl AgentHarness {
             // In long-running sessions, roll over the underlying ACP session so
             // turn #100 stays just as fast (~2s) as turn #1 without overflowing provider context!
             // Never block waiting for background pre-compaction: swap instantaneously if ready!
-            if provider_turns_in_session >= max_turns_per_session {
+            if !needs_session
+                && used_provider
+                && session_chain::replace_due(context_fill, window, provider_turns_in_session, max_turns_per_session)
+            {
                 needs_session = true;
                 provider_turns_in_session = 0;
                 precompact_launched = false;
-                if let Some(ready) = precompact_slot.write().take() {
+                let sidecar = precompact_slot.write().take();
+                // Codex and Claude have no sidecar, so they write notes on the conversation
+                // itself before it is dropped.
+                if sidecar.is_none() && !ProviderCapabilities::for_kind(&cfg.provider).supports_sidecar_compaction {
+                    let started_notes = Instant::now();
+                    if let Some(notes) = self.write_notes(live.as_ref(), context_fill, &input.text, &last_action_report).await {
+                        let held = context_fill.map_or_else(String::new, |c| format!("{} of {window} tokens held; ", c.used));
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ContextHandoff,
+                            "Context checkpoint",
+                            format!("{held}wrote {} chars of notes in {}ms and started a fresh conversation", notes.chars().count(), started_notes.elapsed().as_millis())));
+                        transcript.notes(&notes);
+                        self.executor.memory.append_session_summary(&input.text, &notes);
+                        compacted_memory = Some(checkpoint(notes, total_history_turns, total_actions_count));
+                    } else {
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate,
+                            "Context replaced without notes", "The fresh conversation reads the session log instead."));
+                    }
+                }
+                context_fill = None;
+                if let Some(ready) = sidecar {
                     if ready.is_fresh_for_generation(self.hub.intent_generation()) {
+                        // Not added to the log: it stops at its snapshot, and the log
+                        // must keep every action since.
+                        self.executor.memory.append_session_summary(&input.text, &ready.summary);
                         let detail = format!(
                             "Swapped pre-compacted summary (0ms main-loop stall · background {}ms · covered {} turns, {} actions)",
                             ready.elapsed_ms, ready.covered_turns, ready.covered_actions
@@ -2018,6 +2214,7 @@ impl AgentHarness {
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ToolResult,
                                 &action.summary, &action.output).with_duration(action.duration_ms));
                             recent_actions.push(format!("{}: {}", action.summary, action.output.chars().take(120).collect::<String>()));
+                            transcript.action(tool, &args, &action.output, session_chain::is_secret(tool, &args, &input.text, last_snap.as_ref()));
                             total_actions_count += 1;
                             task_actions_taken += 1;
                             if recent_actions.len() > 10 { recent_actions.remove(0); }
@@ -2725,6 +2922,8 @@ impl AgentHarness {
                 turn_prompt.push_str("Emit steps first. Send each directional hotkey as a complete object immediately, with one key per step. No introductory text.\n");
             }
             turn_prompt.push_str(&recall.render(&input.text, needs_session || round == 1));
+            // A handoff or restored log stands in for the session memory below.
+            let handed_over = handoff_packet.is_some();
             if let Some(packet) = handoff_packet.take() {
                 turn_prompt.push_str(&packet);
                 turn_prompt.push('\n');
@@ -2752,7 +2951,7 @@ impl AgentHarness {
             if needs_session && !strong_plan.is_empty() {
                 turn_prompt.push_str(&format!("[PLAN FROM A STRONGER MODEL]: {strong_plan}\n"));
             }
-            if (round == 1 || needs_session) && (switched_model.is_none() || round > 1) {
+            if (round == 1 || needs_session) && !handed_over {
                 compacted_memory = compacted_memory.filter(|c| c.is_fresh_for_generation(self.hub.intent_generation()));
                 // Promote any completed background pre-compaction even if rollover was triggered
                 // by a task transition or cross-turn continuation!
@@ -2763,17 +2962,32 @@ impl AgentHarness {
                         }
                     }
                 }
+                // A conversation started mid-task reads the session log, results included.
+                let fresh = needs_session && !recent_actions.is_empty();
                 let session_mem = format_session_memory_block(
                     compacted_memory.as_ref(),
                     &prior_history,
                     total_history_turns,
                     &recent_actions,
                     total_actions_count,
-                    needs_session || continuous_mode,
+                    continuous_mode && !fresh,
                 );
                 if !session_mem.is_empty() {
                     turn_prompt.push_str(&session_mem);
                 }
+                if fresh {
+                    turn_prompt.push_str(&format!("[SESSION LOG]:\n{}\n", transcript.render(4000, true)));
+                }
+            }
+            if needs_session && round > 1 {
+                let notes = self.executor.memory.scratchpad_since(run_started_at, 2500);
+                if !notes.is_empty() {
+                    turn_prompt.push_str(&format!("[YOUR NOTES FOR THIS TASK (scratchpad.md)]:\n{notes}\n"));
+                }
+            }
+            if round == 1 && pinned_hwnd.is_none() {
+                let related = self.executor.memory.recall_for(&input.text, &turn_prompt, 3);
+                turn_prompt.push_str(&related);
             }
             if let Some(prev) = continuation.filter(|prev| prev.success && input.extends(&prev.latest_input)) {
                 turn_prompt.push_str(&format!(
@@ -3070,6 +3284,8 @@ impl AgentHarness {
                                                             );
                                                             last_out = exec.summary.clone();
                                                             recent_actions.push(format!("{} -> {}", sa.step.tool, exec.summary));
+                                                            transcript.action(&sa.step.tool, &sa.step.args, &exec.output,
+                                                                session_chain::is_secret(&sa.step.tool, &sa.step.args, &input.text, last_snap.as_ref()));
                                                             if let Some(ns) = exec.new_snapshot {
                                                                 self.observer.record(ns.clone());
                                                                 last_snap = Some(ns);
@@ -3809,6 +4025,8 @@ impl AgentHarness {
                                 }
                                 recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
                                 if recent_actions.len() > 10 { recent_actions.remove(0); }
+                                transcript.action(&s_act.step.tool, &s_act.step.args, &exec.output,
+                                    session_chain::is_secret(&s_act.step.tool, &s_act.step.args, &input.text, last_snap.as_ref()));
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
                                 if let Some(s) = exec.new_snapshot {
@@ -4072,6 +4290,32 @@ impl AgentHarness {
 
             // A healthy response ends the outage. Later turns get their own retry budget.
             retry_attempts = 0;
+            context_fill = resp.context.or(if req.new_session { None } else { context_fill });
+            live = Some(LiveModel {
+                provider: cfg.provider.clone(),
+                account,
+                cli_isolation: cfg.cli_isolation_enabled(),
+                byok: cfg.api().clone(),
+                model: req.model.clone(),
+                effort: req.effort,
+                codex_fast: req.codex_fast,
+                system_prompt: req.system_prompt.clone(),
+            });
+            // A long task is saved as it goes, so a crash does not lose it.
+            if self.persist_session && model_calls_count % 10 == 0 {
+                self.save_session(SavedSession {
+                    goal: input.text.clone(),
+                    model_label: model_label.clone(),
+                    turns: prior_history.clone(),
+                    total_turns: total_history_turns,
+                    notes: compacted_memory.as_ref().map(saved_notes),
+                    recent_actions: recent_actions.clone(),
+                    total_actions: total_actions_count,
+                    recall: recall.clone(),
+                    transcript: transcript.clone(),
+                    ..Default::default()
+                });
+            }
             if !resp.thoughts.trim().is_empty() {
 
                 self.traces.push_event(
@@ -5872,6 +6116,8 @@ impl AgentHarness {
                                 }
                                 batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
+                                transcript.action(&planned.tool, &planned.args, &exec.output,
+                                    session_chain::is_secret(&planned.tool, &planned.args, &input.text, last_snap.as_ref()));
                                 total_actions_count += 1;
                                 task_actions_taken += 1;
                                 if recent_actions.len() > 10 {
@@ -6219,6 +6465,7 @@ impl AgentHarness {
                 summary: final_summary.clone(),
             });
             total_history_turns += 1;
+            transcript.reply(&final_summary);
             if history.len() > 14 {
                 let drop_n = history.len() - 14;
                 history.drain(0..drop_n);
@@ -6231,6 +6478,22 @@ impl AgentHarness {
             && final_summary != "Discarded the current task."
         {
             recall.remember(&input.text, final_success.then_some(final_summary.as_str()));
+        }
+        if self.persist_session && !silent {
+            self.save_session(SavedSession {
+                saved_at: 0,
+                goal: input.text.clone(),
+                summary: final_summary.clone(),
+                success: final_success,
+                model_label: model_label.clone(),
+                turns: history.clone(),
+                total_turns: total_history_turns,
+                notes: compacted_memory.as_ref().map(saved_notes),
+                recent_actions: recent_actions.clone(),
+                total_actions: total_actions_count,
+                recall: recall.clone(),
+                transcript: transcript.clone(),
+            });
         }
         Ok(AgentRunOutcome {
             recall,
@@ -6252,6 +6515,11 @@ impl AgentHarness {
             pending_tasks: if self.hub.is_cancelled() { Vec::new() } else { pending },
             task_record: if self.hub.is_cancelled() { None } else { Some(task_record) },
             total_ms,
+            switched_mid_task,
+            context: context_fill,
+            live,
+            transcript,
+            restored_at: None,
         })
     }
 
@@ -7639,6 +7907,39 @@ fn partial_answer(raw: &str) -> Option<String> {
         text = &text[..text.rfind('\\')?];
     }
     None
+}
+
+/// Turns before a replacement for transports that report no context size, and the turn to
+/// warm the next session at.
+fn turn_limits(provider: &buadive_core::ProviderKind) -> (usize, usize) {
+    match provider {
+        buadive_core::ProviderKind::Codex => (80, 76),
+        buadive_core::ProviderKind::Claude => (60, 56),
+        _ => (10, 7),
+    }
+}
+
+fn signature(cfg: &AppConfig, account: Option<uuid::Uuid>) -> String {
+    format!("{}:{}:{}:{account:?}", cfg.provider.id(), cfg.model, cfg.reasoning_effort.as_str())
+}
+
+/// The model picks in settings that move a running task to another model.
+fn model_choice(cfg: &AppConfig) -> (buadive_core::ProviderKind, String, buadive_core::ReasoningEffort, Option<uuid::Uuid>) {
+    (cfg.provider.clone(), cfg.model.clone(), cfg.reasoning_effort, cfg.account_id(&cfg.provider))
+}
+
+/// Notes written on a conversation itself. They record what happened, so a later
+/// correction does not make them stale.
+fn checkpoint(summary: String, covered_turns: usize, covered_actions: usize) -> CompactedMemory {
+    CompactedMemory { summary, covered_turns, covered_actions, elapsed_ms: 0, watermark_intent_generation: u64::MAX }
+}
+
+fn saved_notes(memory: &CompactedMemory) -> SavedNotes {
+    SavedNotes {
+        summary: memory.summary.clone(),
+        covered_turns: memory.covered_turns,
+        covered_actions: memory.covered_actions,
+    }
 }
 
 fn ready_reply(raw: &str) -> bool {

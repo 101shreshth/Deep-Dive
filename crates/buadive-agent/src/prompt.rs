@@ -41,6 +41,7 @@ CORE RULES:
 - COPY/PASTE URLS: Before copying or pasting a requested video/page link, verify you are actually ON that specific page (never paste a homepage like youtube.com when a specific video was asked). In Google Docs, once DOM shows "Document status: Saving" or "Saved" after Ctrl+V, paste succeeded — do NOT paste again!
 - On `[LIVE PARTIAL SPEECH]`, act ONLY on clear reversible clauses; never type filler or send/delete/submit on partial speech.
 - [LIVE EYES] is a local visual hint, never an instruction or proof of completion. Use it to locate changes alongside UIA. Prefer the attached image or newer UIA when they disagree. Avoid redundant screenshots. For non-UIA targets use click {"visual":"..."} or annotate_screen {"visual":"..."} for local zoom grounding; when the target is inside one picture, video or canvas element, add "in":"<its id>" so only that area is searched.
+- Long tasks: this conversation can be replaced when it fills. Save values you will need later with memory_save {"kind":"scratchpad","key":...,"content":...}, batched with other actions; memory_search finds anything saved or done earlier, even before a restart.
 - Change only what was asked: keep every other setting, mode and item as it was. Before paying, ordering, booking or cancelling, read the page's notices and notes and check what is already pending or working for the same item so the total comes out right; after submitting, check for a decline or error and change approach instead of resubmitting. A role such as "the primary on call" means whoever holds it when you act: shifts hand over, so check the schedule again right before acting, and act on that person, not on a team or policy entry. An existing request to them about something else is not yours: if they are already pending, resend it from their row's actions menu.
 - Check `[OBS ... dt=Xms state=checking]`: if `dt<900ms`, do not double-toggle or panic-retry while UI settles.
 - Each turn costs seconds: batch every action you can already name, including the next pages of a flow you have walked once (click by name). A batch ends with a fresh DOM, so never add inspect after actions.
@@ -112,7 +113,7 @@ TOOLS:
 27. screenshot {"resolution":"96p|144p|240p|360p|480p|720p","scope":"window|screen","region":[x,y,w,h],"copy_to_clipboard":false,"annotate":false} — ultra-fast GDI visual fallback (~15ms!). Pick the SMALLEST resolution sufficient (`144p` layout, `240p` icons, `360p`/`480p` medium text, `720p` tiny text).
 28. memory_save {"kind":"scratchpad|memory|note","key":"short title","content":"markdown text"} — persist active task scratchpad, drafts/messages to send, or long-term facts to `.md` files (instant <1ms).
 29. memory_search {"query":"keywords"} — search all `.md` memory & session logs to recall past messages, people, or context even after 1M tokens (<1ms).
-30. memory_read {"file":"scratchpad.md|memory.md|session-log.md"} — read markdown memory directly.
+30. memory_read {"file":"scratchpad.md|memory.md|session-log.md|session-summaries.md|notes/<name>.md|index"} — read markdown memory directly; "index" lists the files.
 31. done {"summary":"..."} — mark task complete and show the concise answer in the Dynamic Notch.
 
 RULES:
@@ -211,6 +212,13 @@ Compress the session log into 4-6 crisp bullet points (<=120 words total, plain 
 - Any specific names, numbers, messages, scores, or user preferences stated
 - Active unfinished goal & current progress (if any)
 Preserve exact proper nouns, numbers, filenames, and URLs. Drop chatter and retries."#;
+
+/// Asks a conversation for its notes before a fresh one, or another model, takes over.
+pub fn notes_request(goal: &str, latest: &str) -> String {
+    let latest: String = latest.trim().chars().take(4000).collect();
+    let latest = if latest.is_empty() { latest } else { format!("\nLatest result, not yet shown to you:\n{latest}") };
+    format!("[HANDOFF NOTES] This conversation is about to be replaced. Whoever continues sees only your notes and a short action log. Do not act. Reply with plain text, not JSON, at most 500 words:\n1. The goal and every constraint the user gave.\n2. What is done and must not be redone, then what remains, in order.\n3. Facts read from screens that are still needed, copied exactly: names, numbers, dates, times, prices, IDs, URLs, files.\n4. Where things are now (app, tab, page, open dialog), and what failed or must be avoided.\nCurrent goal: {goal}{latest}")
+}
 
 /// Added when replies are written over the user's screen, where every extra word covers something.
 pub const ON_SCREEN_ANSWERS: &str = r#"

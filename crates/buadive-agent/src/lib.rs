@@ -50,4 +50,5 @@ pub use sandbox::{
 };
 pub use task_record::TaskRecord;
 
+mod session_chain;
 mod session_recall;
