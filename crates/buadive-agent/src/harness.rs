@@ -2595,6 +2595,17 @@ impl AgentHarness {
 
             // Build compact prompt for this step
             let mut turn_prompt = String::with_capacity(2048);
+            let goal_lower = input.text.to_ascii_lowercase();
+            if ["as soon as", "the moment", "when ", "once ", "if ", "before ", "until ", "while "]
+                .iter().any(|phrase| goal_lower.contains(phrase))
+            {
+                turn_prompt.push_str("[LIVE] Identify the actual trigger. For a unique UIA text status, batch wait({\"wait_for_exact\":\"status text\",\"ms\":12000}) then the authorized action. Match the correct row. Instructions, timers and enabled controls alone do not prove a condition. For visual cues inspect the relevant region on change. Track each independent condition and deadline.\n");
+            }
+            if ["rebook", "reschedule", "appointment", "booking", "reservation"]
+                .iter().any(|phrase| goal_lower.contains(phrase))
+            {
+                turn_prompt.push_str("[FORM] Read constraints and notes first. Track the specific record, date, start AND end, and confirmed changes. Preserve valid fields, repair only the missing value and verify confirmation. Avoid cancelling or repeating a completed step.\n");
+            }
             let spoken = cfg!(target_os = "linux")
                 && matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial);
             #[cfg(target_os = "linux")]

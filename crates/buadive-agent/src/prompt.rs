@@ -59,7 +59,6 @@ const ADDENDUM_WHATSAPP: &str = r#"[APP GUIDE: WHATSAPP WEB]
 Switch with switch_tab(target:"whatsapp",fallback_url:"https://web.whatsapp.com/"). If waiting for WhatsApp Web to load, use wait_for:"Chat list|Search or start a new chat" (never "WhatsApp chats"). Never click bottom-left btn "You" profile icon! Scan visible chat rows first (e.g. "(You)"), else click "Search or start a new chat". Send downloaded file cleanly in 1 batch: [click(chat_id), wait(250), clipboard_copy_files(paths,paste:true), wait(wait_for:"Add a caption",ms:5000), click(name:"Send")]."#;
 
 const ADDENDUM_GAMES: &str = r#"[APP GUIDE: TIMED GAMES]
-For a timed condition, identify the live status first. Chain wait(wait_for_exact:unique status text,ms:remaining budget) then the intended action. Instructions and available controls are not evidence of a trigger. If only visual, recheck the relevant region on change.
 Zero preamble, minimal tokens! Krillion: [type_text(id,text,press_enter:true), wait(wait_for_button:"DESCEND ▼|SURFACE ▲",ms:7500), click(one_of:"DESCEND ▼|SURFACE ▲"), wait(wait_for:"Your answer|Come back tomorrow|Share results",ms:6500)]. Chess: [click(from), click(to), wait(until_change:true,ms:3500)]; verify checkmate before reporting winner."#;
 
 /// Ultra-compact, high-signal system prompt tuned so even lightweight fast models
