@@ -3811,7 +3811,7 @@ impl AgentHarness {
                                         providers.cancel_inflight(&cfg.provider)).await;
                                     break None;
                                 }
-                                let revised_now = agenda::revises_plan(&planned_for, &ev);
+                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
                                 if revised_now || correction {
                                     self.hub.bump_intent_generation();
                                 }
@@ -4898,7 +4898,7 @@ impl AgentHarness {
                                     transition = Some(change);
                                     continue 'planning;
                                 }
-                                let revised_now = agenda::revises_plan(&planned_for, &ev);
+                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
                                 if revised_now {
                                     self.hub.bump_intent_generation();
                                 }
@@ -5452,7 +5452,7 @@ impl AgentHarness {
                                         }
                                         // Additive mid-sentence continuation while an action runs: record it
                                         // without dropping the in-flight tool, then stop after this step if needed.
-                                        plan_revised |= agenda::revises_plan(&planned_for, &ev);
+                                        plan_revised |= revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
                                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
                                         interrupted_by_steer = Some(input.clone());
                                     }
@@ -6293,6 +6293,27 @@ async fn next_user_intent(
             _ => {}
         }
     }
+}
+
+// Compare the planned composite request with a composite update. Comparing
+// against only the newest ASR clause cancels every extension after a VAD split.
+fn revises_cumulative_plan(planned: &SteerEvent, prefix: &str, ev: &SteerEvent) -> bool {
+    if prefix.is_empty() || planned.session != ev.session || planned.utterance != ev.utterance {
+        return agenda::revises_plan(planned, ev);
+    }
+    let mut merged = ev.clone();
+    merged.text = merge_voice_clauses(prefix, &ev.text);
+    agenda::revises_plan(planned, &merged)
+}
+
+#[test]
+fn extending_the_second_clause_preserves_work_but_corrections_cancel() {
+    let goal = SteerEvent::voice_partial("Review logs. And draft a prompt", "", 6)
+        .in_session(4).in_utterance(2);
+    let update = |text: &str| SteerEvent::voice_partial(text, "", 5).in_session(4).in_utterance(2);
+    assert!(!revises_cumulative_plan(&goal, "Review logs.", &update("And draft a prompt for me")));
+    assert!(revises_cumulative_plan(&goal, "Review logs.", &update("And draft a report")));
+    assert!(revises_cumulative_plan(&goal, "Review logs.", &update("And draft a prompt, don't press enter")));
 }
 
 fn apply_cumulative_voice_update(
