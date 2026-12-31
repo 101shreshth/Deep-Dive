@@ -7633,6 +7633,20 @@ mod tests {
     }
 
     #[test]
+    fn editor_location_and_hold_extend_the_dictation() {
+        let mut goal = SteerEvent::voice_final("Tell it to review my logs.", 6).in_session(4).in_utterance(1);
+        let first = SteerEvent::voice_partial("in the prompt.", "in the prompt.", 3).in_session(4).in_utterance(2);
+        let last = SteerEvent::voice_final("In the prompt, don't press enter yet.", 7).in_session(4).in_utterance(2);
+        let mut prefix = String::new();
+        assert!(agenda::revises_plan(&goal, &last));
+        for e in [first, last] {
+            assert!(agenda::route(&goal, &e).is_none());
+            apply_cumulative_voice_update(&mut goal, &mut prefix, &e);
+        }
+        assert_eq!(goal.text, "Tell it to review my logs. In the prompt, don't press enter yet.");
+    }
+
+    #[test]
     fn typed_refinement_preserves_the_voice_goal() {
         let mut input = SteerEvent::voice_final("Draw a house", 3).in_session(1);
         let edit = SteerEvent::text_final("make it red", 3).in_session(2);

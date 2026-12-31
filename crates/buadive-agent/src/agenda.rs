@@ -624,6 +624,7 @@ pub(crate) fn revises_plan(planned_for: &SteerEvent, ev: &SteerEvent) -> bool {
     ]
     .iter()
     .any(|start| text.starts_with(start))
+        || is_draft_qualifier(text)
         || text.contains("not click")
         || text.contains("don't click")
         || text.contains("do not click")
@@ -679,12 +680,24 @@ fn extract_abandonment_pivot(raw_text: &str, normalized: &str) -> Option<Option<
     None
 }
 
+pub(crate) fn is_draft_qualifier(text: &str) -> bool {
+    let text = clean(text);
+    ["in the prompt", "into the prompt", "in the message box", "in the text box",
+        "in the editor", "in that same field", "don't press enter", "do not press enter",
+        "don't hit enter", "do not hit enter", "don't send", "do not send", "draft only"]
+        .iter().any(|lead| text.strip_prefix(lead)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', ',', '.'])))
+}
+
 /// True when `incoming` is a dependent continuation clause, pronoun follow-up, VAD split
 /// fragment, or feedback/coaching line for `active` that MUST stay attached to the active
 /// workflow instead of pausing the prerequisite task and jumping ahead!
 fn is_dependent_continuation(active_text: &str, raw_incoming: &str, normalized_incoming: &str) -> bool {
     let words: Vec<&str> = normalized_incoming.split_whitespace().collect();
     if words.is_empty() {
+        return true;
+    }
+    if is_draft_qualifier(normalized_incoming) {
         return true;
     }
     // 1. Single-word VAD split spillover (e.g. "game." after "Just search Tetris and play")
