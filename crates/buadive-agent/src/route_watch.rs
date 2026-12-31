@@ -53,7 +53,7 @@ impl RouteWatch {
             .map(|n| n.name.split_whitespace().collect::<Vec<_>>().join(" "))
             .unwrap_or_default();
         self.path.push(label);
-        if self.path.len() > 36 {
+        if self.path.len() > 64 {
             self.path.remove(0);
         }
         if self.cooldown > 0 {
@@ -64,20 +64,26 @@ impl RouteWatch {
         if n < 8 {
             return None;
         }
-        let (history, recent) = self.path.split_at(n - 4);
-        if recent
-            .iter()
-            .enumerate()
-            .any(|(i, s)| s.is_empty() || recent[..i].contains(s))
-            || !history.windows(4).any(|w| w == recent)
-        {
+        // A detour can change the fourth click on every visit. Require a
+        // third visit and a prior full-route warning for shorter sequences.
+        let repeated = |len, prior| {
+            let (history, recent) = self.path.split_at(n - len);
+            recent.iter().enumerate().all(|(i, s)| !s.is_empty() && !recent[..i].contains(s))
+                && history.windows(len).filter(|w| *w == recent).take(prior).count() == prior
+        };
+        let len = if repeated(4, 1) {
+            4
+        } else if self.alerts > 0 && repeated(3, 2) {
+            3
+        } else {
             return None;
-        }
+        };
+        let recent = &self.path[n - len..];
         self.cooldown = 3;
         self.alerts += 1;
         self.recheck = matches!(self.alerts, 2 | 4);
         Some(format!(
-            "[REPEATED ROUTE] Same four clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete. Identify the first unmet requirement. Keep the form open and inspect missing fields, validation messages or offscreen controls before restarting. Preserve valid entries. Only repeat for a distinct requested item. Never submit twice."
+            "[REPEATED ROUTE] Same {len} clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete. Identify the first unmet requirement. Keep the form open and inspect missing fields, validation messages or offscreen controls before restarting. Preserve valid entries. Only repeat for a distinct requested item. Never submit twice."
         ))
     }
 }
@@ -87,6 +93,21 @@ mod tests {
     use super::*;
     use buadive_uia::UiNode;
     use serde_json::json;
+
+    #[test]
+    fn detours_after_a_confirmed_loop_require_three_visits() {
+        let mut watch = RouteWatch::default();
+        let mut snap = UiSnapshot::default();
+        for label in "ABCDABCDxEFGyEFGzEFG".chars() {
+            snap.nodes = vec![UiNode {
+                id: "e1".into(),
+                name: label.to_string(),
+                ..Default::default()
+            }];
+            watch.note(0, Some(&snap), "click", &json!({"id":"e1"}));
+        }
+        assert_eq!(watch.alerts(), 2);
+    }
 
     #[test]
     fn repeated_routes_request_at_most_two_fresh_frames_per_scope() {
