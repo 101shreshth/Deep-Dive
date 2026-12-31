@@ -865,6 +865,10 @@ impl TaskRecord {
         if low.contains("most popular") || low.contains("top video") {
             push_unique("Select Videos -> Popular (never substitute latest upload)");
         }
+        if crate::agenda::hold_enter(&low) {
+            push_unique("Draft only. Do not press Enter or submit. Editor directions are not text to type.");
+            hold = true;
+        }
         if low.contains("don't send") || low.contains("dont send") || low.contains("do not send") || low.contains("draft only") {
             push_unique("Draft only — do not send or post yet");
             hold = true;

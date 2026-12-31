@@ -607,6 +607,7 @@ pub(crate) fn revises_plan(planned_for: &SteerEvent, ev: &SteerEvent) -> bool {
         }
         return suffix_changes_target_or_negates(&prev, &next[prev.len()..]);
     }
+    if hold_enter(&ev.text) { return true; }
     if !ev.is_final {
         return false;
     }
@@ -685,6 +686,13 @@ fn extract_abandonment_pivot(raw_text: &str, normalized: &str) -> Option<Option<
 pub(crate) fn revised_clause(raw: &str) -> Option<String> {
     strip_mid_sentence_reversal(raw)
         .or_else(|| extract_abandonment_pivot(raw, &clean(raw)).flatten())
+}
+
+pub(crate) fn hold_enter(text: &str) -> bool {
+    let lower = clean(text);
+    ["don't press enter", "dont press enter", "do not press enter", "don't hit enter",
+        "do not hit enter", "without pressing enter", "draft only", "don't submit", "do not submit"]
+        .iter().any(|phrase| lower.contains(phrase))
 }
 
 pub(crate) fn is_draft_qualifier(text: &str) -> bool {

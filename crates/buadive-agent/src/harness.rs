@@ -1763,7 +1763,7 @@ impl AgentHarness {
                         }
                     }
                 }
-                if let Some(launch) = direct {
+                if let Some(launch) = direct.filter(|l| !violates_draft_hold(&input.text, l.tool, &l.args)) {
                     let tool = launch.tool;
                     let mut args = launch.args;
                     if tool == "type_text" {
@@ -2754,7 +2754,7 @@ impl AgentHarness {
             // both user speech AND live interactive UIA controls; ANY ungrounded output escalates
             // cleanly to the configured Cloud LLM without touching the screen!
             let cur_reflex_rev = (input.utterance, input.revision);
-            if cfg.local_reflex_enabled
+            if cfg.local_reflex_enabled && !agenda::hold_enter(&input.text)
                 && pending_images.is_empty()
                 && !continuous_mode
                 && pinned_hwnd.is_none()
@@ -3515,6 +3515,7 @@ impl AgentHarness {
                         #[cfg(not(target_os = "linux"))]
                         let game_direction = false;
                         if s_act.is_consequential
+                            || violates_draft_hold(&input.text, &s_act.step.tool, &s_act.step.args)
                             || streamed_in_turn >= MAX_STREAMED_CHAIN
                             || crate::plan_guard::blocks_click_for_highlight_goal(
                                 &input.text,
@@ -5224,6 +5225,12 @@ impl AgentHarness {
                                     break 'planning;
                                 }
                             }
+                        }
+                        if violates_draft_hold(&input.text, &planned.tool, &planned.args) {
+                            recovery_note = "Draft held. Write the requested content only. Exclude instructions about the editor or submission. Set press_enter=false and do not submit.".into();
+                            self.traces.push_event(&run_id, TraceEvent::new(step,
+                                TraceEventKind::LocalDecision, "Protected draft", &recovery_note));
+                            break;
                         }
                         // Only compress repeat observation requests in a persistent session.
                         // Never substitute a user capture, saved file, marked region or canvas review.
@@ -7513,6 +7520,40 @@ fn replenish_stopped_codex(provider: &buadive_core::ProviderKind, stopped: bool)
 
 fn should_prewarm_standby_session(turns_in_session: usize, precompact_trigger_turn: usize) -> bool {
     turns_in_session + 1 >= precompact_trigger_turn
+}
+
+fn normalized_draft(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+fn violates_draft_hold(goal: &str, tool: &str, args: &serde_json::Value) -> bool {
+    if !agenda::hold_enter(goal) { return false; }
+    match tool {
+        "hotkey" | "press" | "key" | "press_key" | "keypress" | "hold_key" =>
+            crate::executor::extract_hotkey_string(args).split('+')
+                .any(|key| matches!(key.trim().to_ascii_lowercase().as_str(), "enter" | "return")),
+        "type_text" | "set_value" => {
+            let body = args["text"].as_str().or_else(|| args["value"].as_str()).unwrap_or("");
+            args["press_enter"].as_bool() == Some(true)
+                || (agenda::is_draft_qualifier(body) && agenda::hold_enter(body)
+                    && normalized_draft(goal).contains(&normalized_draft(body)))
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn draft_hold_rejects_submit_and_echoed_editor_instructions() {
+    let goal = "Review the logs. In the prompt, don't press enter yet.";
+    for (tool, args) in [
+        ("hotkey", serde_json::json!({"keys":["ctrl","Enter"]})),
+        ("type_text", serde_json::json!({"text":"Review the logs","press_enter":true})),
+        ("type_text", serde_json::json!({"text":"in the prompt. Don't press enter."})),
+    ] {
+        assert!(violates_draft_hold(goal, tool, &args));
+        assert!(!violates_draft_hold("submit it", tool, &args));
+    }
+    assert!(!violates_draft_hold(goal, "type_text", &serde_json::json!({"text":"Review the logs."})));
 }
 
 fn missing_instruction(summary: &str) -> bool {
