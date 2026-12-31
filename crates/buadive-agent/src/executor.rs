@@ -3016,6 +3016,14 @@ impl ToolExecutor {
             .as_ref()
             .zip(last_snap)
             .is_some_and(|(new, old)| new.diff_from(old).is_some());
+        if tool == "inspect" && observe_after {
+            let snap = new_snapshot.as_ref().ok_or_else(|| anyhow!(
+                "Foreground UIA inspection failed. Previous element IDs may be stale."
+            ))?;
+            output = format!("{} ({} nodes). Use the current DOM below.",
+                if dom_changed { "Updated foreground UIA" } else { "No UIA change detected" },
+                snap.nodes.len());
+        }
         let is_raw_xy_click = tool == "click"
             && args.get("id").is_none()
             && args.get("name").is_none()
