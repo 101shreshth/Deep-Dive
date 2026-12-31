@@ -141,10 +141,16 @@ pub fn onejev_download_mb() -> u64 {
 }
 
 /// Total missing download size in MiB for Ultra-Fast local models.
-/// Satisfied by either the unified `Dive-Vision-0.8B` pack (620 MiB) or both legacy packs.
+/// Satisfied by either the current `Dive-Vision-0.8B v2.5` pack (620 MiB) or both legacy
+/// Reflex + OneJev packs. Returns `vision_download_mb()` when an outdated `v1` Dive-Vision pack
+/// is installed so users are clearly prompted to upgrade to `v2.5`.
 pub fn ultra_fast_missing_mb() -> u64 {
-    if buadive_providers::discover_dive_vision().is_installed() {
+    let vision = buadive_providers::discover_dive_vision();
+    if vision.is_current() {
         return 0;
+    }
+    if vision.needs_update {
+        return vision_download_mb();
     }
     if buadive_providers::discover_local_reflex().model_path.is_some()
         && buadive_providers::discover_onejev().is_installed()
@@ -520,16 +526,68 @@ pub async fn download_onejev(progress: impl FnMut(u8) + Send) -> Result<PathBuf>
     Ok(dir)
 }
 
-/// One-click SHA-256-verified installer for unified `Dive-Vision-0.8B` (GGUF Q4_K_M + mmproj + GBNF)
-/// into `%LOCALAPPDATA%\BUADive-Computer\vision-pack\`.
+async fn migrate_legacy_vision_pack_in(dir: &Path) -> Result<bool> {
+    let pairs = [
+        (buadive_providers::onejev::DIVE_VISION_LEGACY_MODEL_FILE, DIVE_VISION_FILES[0]),
+        (buadive_providers::onejev::DIVE_VISION_LEGACY_MMPROJ_FILE, DIVE_VISION_FILES[1]),
+    ];
+    let mut migrated = false;
+    for (legacy_name, (current_name, _url, expected_size, expected_hash)) in pairs {
+        let legacy = dir.join(legacy_name);
+        let target = dir.join(current_name);
+        if target.is_file() || !legacy.is_file() {
+            continue;
+        }
+        if verify_file_sha256(legacy.clone(), expected_size, expected_hash).await? {
+            atomic_replace(&legacy, &target).await?;
+            migrated = true;
+        }
+    }
+    Ok(migrated)
+}
+
+/// Promotes already-downloaded `Dive-Vision-0.8B v2.5` weights stored under the pre-versioned
+/// legacy filenames (`dive-vision-0.8b-Q4_K_M.gguf`) to the versioned `v2.5` filenames with
+/// zero re-download once SHA-256 verification succeeds. Leaves genuine `v1` files untouched so
+/// the UI prompts the user to upgrade.
+pub async fn migrate_legacy_vision_pack_if_current() -> Result<bool> {
+    static ONCE: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    let migrated = ONCE
+        .get_or_try_init(|| async {
+            let Some(dir) = buadive_providers::vision_pack_dir() else {
+                return Ok::<bool, anyhow::Error>(false);
+            };
+            if !dir.is_dir() {
+                return Ok(false);
+            }
+            migrate_legacy_vision_pack_in(&dir).await
+        })
+        .await?;
+    Ok(*migrated)
+}
+
+/// One-click SHA-256-verified installer for unified `Dive-Vision-0.8B v2.5` (GGUF Q4_K_M + mmproj + GBNF)
+/// into `%LOCALAPPDATA%\BUADive-Computer\vision-pack\`. Migrates verified v2.5 legacy files in place
+/// and removes obsolete `v1` files after upgrading so disk space is reclaimed cleanly.
 pub async fn download_dive_vision(progress: impl FnMut(u8) + Send) -> Result<PathBuf> {
     let dir = buadive_providers::vision_pack_dir()
         .context("Missing local application folder for vision-pack")?;
+    let _ = migrate_legacy_vision_pack_in(&dir).await;
     download_pinned_set(&dir, &DIVE_VISION_FILES, progress).await?;
+    buadive_providers::shared_onejev().shutdown().await;
+    for obsolete in [
+        buadive_providers::onejev::DIVE_VISION_LEGACY_MODEL_FILE,
+        buadive_providers::onejev::DIVE_VISION_LEGACY_MMPROJ_FILE,
+    ] {
+        let p = dir.join(obsolete);
+        if p.is_file() {
+            let _ = tokio::fs::remove_file(&p).await;
+        }
+    }
     Ok(dir)
 }
 
-/// Downloads the unified `Dive-Vision-0.8B` Ultra-Fast local pack (620 MiB) with SHA-256 verification.
+/// Downloads the unified `Dive-Vision-0.8B v2.5` Ultra-Fast local pack (620 MiB) with SHA-256 verification.
 pub async fn download_ultra_fast_packs(progress: impl FnMut(u8) + Send) -> Result<()> {
     if ultra_fast_missing_mb() == 0 {
         return Ok(());
@@ -710,10 +768,32 @@ fn every_speech_model_has_a_pinned_download() {
     assert_eq!(onejev_download_mb(), 751);
     assert_eq!(reflex_download_mb(), 378);
     assert_eq!(vision_download_mb(), 620);
-    for (name, url, size, hash) in ONEJEV_FILES.into_iter().chain(REFLEX_FILES).chain(DIVE_VISION_FILES) {
+    for (name, url, size, hash) in ONEJEV_FILES.into_iter().chain(REFLEX_FILES) {
         assert!(url.starts_with("https://huggingface.co/") && url.ends_with(name) && !url.contains("/main/"));
         assert!(size > 0 && hash.len() == 64);
     }
+    for (name, url, size, hash) in DIVE_VISION_FILES {
+        assert!(url.starts_with("https://huggingface.co/alisharjeell/dive-vision-0.8b-gguf/resolve/") && !url.contains("/main/"));
+        assert!(name.contains(buadive_providers::DIVE_VISION_VERSION) || name.ends_with(".gbnf"));
+        assert!(size > 0 && hash.len() == 64);
+    }
+}
+
+#[tokio::test]
+async fn legacy_vision_migration_leaves_v1_files_untouched_for_upgrade_prompt() {
+    let dir = std::env::temp_dir().join(format!("buadive-vision-mig-{}", buadive_core::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let legacy_model = dir.join(buadive_providers::onejev::DIVE_VISION_LEGACY_MODEL_FILE);
+    let legacy_mmproj = dir.join(buadive_providers::onejev::DIVE_VISION_LEGACY_MMPROJ_FILE);
+    std::fs::write(&legacy_model, b"stale-v1-weights").unwrap();
+    std::fs::write(&legacy_mmproj, b"stale-v1-mmproj").unwrap();
+
+    // Non-v2.5 hashes must NOT be renamed, so the user gets prompted to upgrade!
+    assert!(!migrate_legacy_vision_pack_in(&dir).await.unwrap());
+    assert!(legacy_model.is_file());
+    assert!(!dir.join(buadive_providers::onejev::DIVE_VISION_MODEL_FILE).exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

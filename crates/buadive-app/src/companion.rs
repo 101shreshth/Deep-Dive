@@ -297,6 +297,8 @@ pub struct CompanionState {
     reflex_error: Option<String>,
     ultra_fast_installing: Option<u8>,
     ultra_fast_error: Option<String>,
+    vision_update_dismissed: bool,
+    preview_vision_update: bool,
     setup_page: Option<usize>,
     intro_seconds: f32,
     toast: Option<String>,
@@ -378,6 +380,8 @@ impl CompanionState {
             reflex_error: None,
             ultra_fast_installing: None,
             ultra_fast_error: None,
+            vision_update_dismissed: false,
+            preview_vision_update: false,
             setup_page: (!welcome_marker().is_file()).then_some(0),
             intro_seconds: 0.,
             selected_run_id: None,
@@ -528,6 +532,8 @@ impl CompanionState {
             reflex_error: None,
             ultra_fast_installing: None,
             ultra_fast_error: None,
+            vision_update_dismissed: false,
+            preview_vision_update: false,
             setup_page: None,
             intro_seconds: 3.,
             selected_run_id: Some(rid.clone()),
@@ -996,7 +1002,7 @@ impl CompanionState {
                             s.cfg_snapshot.onejev_enabled = true;
                             s.commit_config(true);
                         }
-                        s.toast = Some("Dive Vision 0.8B installed and ready".into());
+                        s.toast = Some("Dive-Vision 0.8B v2.5 installed and ready".into());
                     }
                     Err(e) => {
                         s.ultra_fast_error = Some(format!("{e:#}"));
@@ -1495,6 +1501,9 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
     if let Some(banner) = welcome::speech_model_banner(s, &k) {
         content = content.child(banner);
     }
+    if let Some(banner) = welcome::vision_model_update_banner(s, &k) {
+        content = content.child(banner);
+    }
     // Keep the notification out of layout and above a docked command bar.
     let mut notice = s.cli_starting().then(|| welcome::startup_notice(&s.cfg_snapshot.provider, cx.window_size()));
     content = content.child(match s.tab {
@@ -1757,6 +1766,12 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                 loop {
                     updates.update(|s, _| s.check_updates());
                     tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+                }
+            });
+            let vision_mig = ready_handle.clone();
+            ready_deps.runtime.spawn(async move {
+                if let Ok(true) = crate::install::migrate_legacy_vision_pack_if_current().await {
+                    vision_mig.update(|_, _| {});
                 }
             });
             // Reconcile external CLI sign-ins as well as browser callbacks after the login terminal exits.
@@ -2665,5 +2680,28 @@ mod tests {
         );
         rt.click("sidebar-feedback");
         assert!(rt.state.toast.as_deref().is_some_and(|t| t.contains("Feedback / Complaints")));
+    }
+
+    #[test]
+    fn vision_v2_5_upgrade_banner_and_settings_prompt_show_and_dismiss() {
+        let mut state = CompanionState::preview_demo();
+        state.preview_vision_update = true;
+        let mut rt = preview_runtime(state, (1140., 720.), 1.);
+        rt.frame(0.);
+        assert!(rt.find("vision-update-banner").is_some());
+        assert!(rt.find("banner-update-vision").is_some());
+
+        // Settings -> Model also surfaces the v2.5 upgrade CTA on Ultra-fast card.
+        rt.click("nav-models");
+        rt.update(|s, _| s.cfg_snapshot.ultra_fast_mode = true);
+        rt.frame(0.1);
+        assert!(rt.find("ultra-fast-setup").is_some());
+        assert!(rt.find("btn-install-ultra-fast").is_some());
+
+        // Clicking Later dismisses the top banner for the current session.
+        rt.click("banner-dismiss-vision");
+        rt.frame(0.2);
+        assert!(rt.state.vision_update_dismissed);
+        assert!(rt.find("vision-update-banner").is_none());
     }
 }
