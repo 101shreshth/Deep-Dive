@@ -239,6 +239,7 @@ pub struct CompanionState {
     custom_test_edit: TextEdit,
     model_edit: TextEdit,
     hotkey_edit: TextEdit,
+    mic_recorder: rune_kit::ShortcutRecorderState,
     openai_key_edit: TextEdit,
     openai_url_edit: TextEdit,
     anthropic_key_edit: TextEdit,
@@ -324,6 +325,7 @@ impl CompanionState {
             custom_test_edit: TextEdit::new("Open Calculator and compute 57 * 8"),
             model_edit: TextEdit::new(&cfg.model),
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
+            mic_recorder: rune_kit::ShortcutRecorderState::new(cfg.hotkeys.toggle_notch.parse().ok()),
             openai_key_edit: TextEdit::new(&cfg.api().openai_api_key),
             openai_url_edit: TextEdit::new(&cfg.api().openai_base_url),
             anthropic_key_edit: TextEdit::new(&cfg.api().anthropic_api_key),
@@ -477,6 +479,7 @@ impl CompanionState {
             custom_test_edit: TextEdit::new("Open Calculator and compute 57 * 8"),
             model_edit: TextEdit::new(&cfg.model),
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
+            mic_recorder: rune_kit::ShortcutRecorderState::new(cfg.hotkeys.toggle_notch.parse().ok()),
             openai_key_edit: TextEdit::new(""),
             openai_url_edit: TextEdit::new(""),
             anthropic_key_edit: TextEdit::new(""),
@@ -1142,6 +1145,7 @@ impl CompanionState {
         }
         self.cfg_snapshot.hotkeys.toggle_notch = chord.clone();
         self.hotkey_edit = TextEdit::new(&chord);
+        self.mic_recorder = rune_kit::ShortcutRecorderState::new(chord.parse().ok());
         self.commit_config(true);
         if self.toast.as_deref().is_some_and(|message| message.starts_with("Save error:")) {
             return;

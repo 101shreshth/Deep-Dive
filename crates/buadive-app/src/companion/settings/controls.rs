@@ -438,7 +438,24 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                                 },
                                 text_primary(),
                             ))
-                            .child(
+                            .child(if cfg!(target_os = "macos") && !s.recording_hotkey {
+                                // A logical key event can already contain a composed character
+                                // when Option is down. Register the physical chord instead.
+                                rune_kit::ShortcutRecorder::new("btn-record-hotkey", &s.mic_recorder,
+                                    |s: &mut CompanionState| &mut s.mic_recorder)
+                                    .label("Record microphone shortcut")
+                                    .width(190.)
+                                    .on_change(|s, next, _| {
+                                        let key = next.ok_or_else(|| rune::ShortcutError::InvalidAccelerator(
+                                            "Choose a microphone shortcut".into()))?;
+                                        s.apply_recorded_hotkey(key.to_string().replace("super+", "Cmd+"));
+                                        if let Some(message) = &s.hotkey_error {
+                                            return Err(rune::ShortcutError::Backend(message.clone()));
+                                        }
+                                        Ok(())
+                                    })
+                                    .build(k)
+                            } else {
                                 Button::new(if s.recording_hotkey { "Cancel" } else { "Record shortcut" })
                                     .variant(if s.recording_hotkey {
                                         ButtonVariant::Contrast
@@ -448,8 +465,8 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                                     .control_size(ControlSize::Regular)
                                     .on_press(|s: &mut CompanionState| s.start_recording_hotkey())
                                     .build(k)
-                                    .key("btn-record-hotkey"),
-                            ),
+                                    .key("btn-record-hotkey")
+                            }),
                     ),
             )
             .child(if cfg!(target_os = "macos") && !s.recording_hotkey {
