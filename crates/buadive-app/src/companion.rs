@@ -2192,6 +2192,7 @@ mod tests {
     #[test]
     fn deepinfra_and_opencode_go_are_openai_compatible_presets() {
         for (label, host, path) in [
+            ("1Endpoint", "1endpoint.dev", "/api/v1"),
             ("DeepInfra", "api.deepinfra.com", "/v1/openai"),
             ("OpenCode Go", "opencode.ai", "/inference/go/openai/v1"),
         ] {
