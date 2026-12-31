@@ -118,6 +118,11 @@ pub fn reset_eyes_stats() {
 }
 
 fn note_ready(eyes: &LiveVisualEyes) {
+    tracing::info!(
+        infer_ms = eyes.infer_ms,
+        ready_age_ms = eyes.captured_at.elapsed().as_millis() as u64,
+        "Live Eyes inference completed"
+    );
     let mut s = stats().lock();
     s.infer.push(eyes.infer_ms);
     s.age.push(eyes.captured_at.elapsed().as_millis() as u64);
@@ -354,7 +359,7 @@ impl ObservationRing {
                 .ok()
                 .and_then(Result::ok);
 
-                if let Some(curr) = luma_res {
+                if let Some(curr) = luma_res.filter(|f| f.hwnd != 0 && target.is_none_or(|w| w == f.hwnd)) {
                     // Close the loop on the previous shadow prediction: what changed on screen?
                     if let Some((_, base, at)) = pending_effect.as_ref() {
                         if at.elapsed() >= Duration::from_millis(250) {
@@ -379,7 +384,8 @@ impl ObservationRing {
                         && ring.active.load(Ordering::Acquire)
                         && ring.visual_enabled.load(Ordering::Acquire)
                     {
-                        let fg_info = ring.fresh_observed(Duration::from_secs(3));
+                        let fg_info = ring.fresh_observed(Duration::from_secs(3))
+                            .filter(|s| s.window.hwnd == curr.hwnd);
                         let is_self = fg_info
                             .as_ref()
                             .is_some_and(|s| buadive_uia::is_self_window(&s.window));
@@ -407,7 +413,7 @@ impl ObservationRing {
                             last_luma = Some(curr.clone());
                             last_infer_at = Some(Instant::now());
 
-                            if let Some(shot) = shot {
+                            if let Some(shot) = shot.filter(|_| epoch == ring.epoch()) {
                                 let frame = ShotFrame {
                                     b64: shot.base64_data.clone(),
                                     captured_at,
