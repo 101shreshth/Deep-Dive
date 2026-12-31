@@ -70,6 +70,12 @@ fn model_file(model: SpeechModel) -> PinnedFile {
             2352361856,
             "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
         ),
+        SpeechModel::IndicFlexBengali => (
+            model.file_name(),
+            "https://huggingface.co/paribompally/indic-transcribe-flex-gguf/resolve/63c619e5b16cca525294143a679a5a74b3c8f5b9/indic-transcribe-flex-Q8_0.gguf",
+            1410453952,
+            "1084edcfe3abc21c413ae956580d761f844baf4d687d385c94b09a54fe57e2ab",
+        ),
         SpeechModel::WhisperTurkish => (
             model.file_name(),
             "https://huggingface.co/ZannCudo/whisper-medium-gguf/resolve/434f24bd8df082dee0e43dd445f97c51af41b607/whisper-medium-Q8_0.gguf",

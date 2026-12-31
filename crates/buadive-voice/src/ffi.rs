@@ -171,6 +171,7 @@ enum SttModelFamily {
     WhisperUrdu,
     WhisperBengali,
     WhisperTurkish,
+    IndicFlexBengali,
     Generic,
 }
 
@@ -184,7 +185,7 @@ impl SttModelFamily {
             // Wait 500 ms before the first Cohere 2 partial so clicks/breaths never trigger junk.
             Self::CohereTranscribe2 | Self::ParakeetUltra => 8_000,
             // Below about a second Qwen3 turns Indonesian speech into unrelated words.
-            Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperTurkish | Self::WhisperBengali => 16_000,
+            Self::Qwen3Asr | Self::WhisperUrdu | Self::IndicFlexBengali | Self::WhisperTurkish | Self::WhisperBengali => 16_000,
             _ => 0,
         }
     }
@@ -192,7 +193,7 @@ impl SttModelFamily {
     /// Has no usable streaming mode here, so partials come from repeated `transcribe_run()` calls.
     fn is_windowed(self) -> bool {
         matches!(self, Self::CohereTranscribe2 | Self::MoonshineStreaming | Self::ParakeetUltra
-            | Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperTurkish | Self::WhisperBengali)
+            | Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::IndicFlexBengali | Self::WhisperTurkish | Self::WhisperBengali)
     }
 
     /// Moonshine is English-only and GigaAM detects its two languages itself. Both reject a language tag.
@@ -203,7 +204,7 @@ impl SttModelFamily {
         match self {
             Self::WhisperUrdu => Some(c"ur"),
             Self::WhisperTurkish => Some(c"tr"),
-            Self::WhisperBengali => Some(c"bn"),
+            Self::WhisperBengali | Self::IndicFlexBengali => Some(c"bn"),
             Self::CohereTranscribe2 if cohere_vietnamese => Some(c"vi"),
             Self::CohereTranscribe2 | Self::MoonshineStreaming | Self::ParakeetUltra | Self::GigaAm
             | Self::Qwen3Asr => None,
@@ -248,7 +249,7 @@ impl SttModelFamily {
         } else {
             16_000 // 1000ms @ 16kHz
         };
-        if matches!(self, Self::ParakeetUltra | Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperTurkish | Self::WhisperBengali) || self.uses_cohere_tail() {
+        if matches!(self, Self::ParakeetUltra | Self::Qwen3Asr | Self::WhisperUrdu | Self::IndicFlexBengali | Self::WhisperTurkish | Self::WhisperBengali) || self.uses_cohere_tail() {
             base.max((last_decode.as_secs_f64() * 1.5 * 16_000.0) as usize)
         } else {
             base
@@ -287,6 +288,8 @@ fn detect_model_family_and_label(model_path: &Path) -> (SttModelFamily, String) 
         (SttModelFamily::GigaAm, label.to_string())
     } else if lower == "whisper-small-q5_k_m" {
         (SttModelFamily::WhisperUrdu, "Whisper Small (Urdu, Pakistan)".to_string())
+    } else if lower == "indic-transcribe-flex-q8_0" {
+        (SttModelFamily::IndicFlexBengali, "Indic-Transcribe-Flex (Bengali)".to_string())
     } else if lower == "whisper-medium-q8_0" {
         (SttModelFamily::WhisperTurkish, "Whisper Medium (Türkçe)".to_string())
     } else if lower.contains("bengali") {
@@ -627,7 +630,7 @@ impl TranscribeEngine {
     pub fn allows_fuzzy_names(&self) -> bool {
         !matches!(self.model_family,
             SttModelFamily::ParakeetUltra | SttModelFamily::Qwen3Asr | SttModelFamily::WhisperUrdu
-                | SttModelFamily::WhisperTurkish | SttModelFamily::WhisperBengali)
+                | SttModelFamily::IndicFlexBengali | SttModelFamily::WhisperTurkish | SttModelFamily::WhisperBengali)
     }
 
     fn uses_windowed_run(&self) -> bool {
@@ -719,7 +722,7 @@ impl TranscribeEngine {
                 | SttModelFamily::GigaAm
                 | SttModelFamily::Qwen3Asr
                 | SttModelFamily::WhisperUrdu
-                | SttModelFamily::WhisperTurkish | SttModelFamily::WhisperBengali
+                | SttModelFamily::IndicFlexBengali | SttModelFamily::WhisperTurkish | SttModelFamily::WhisperBengali
                 | SttModelFamily::Generic => {}
             }
 
@@ -986,6 +989,7 @@ mod tests {
             ("cohere-transcribe-2.0-nano-Q4_K_M.gguf", SttModelFamily::CohereTranscribe2, "Cohere Transcribe 2 Nano"),
             ("cohere-transcribe-2.0-Q4_K_M.gguf", SttModelFamily::CohereTranscribe2, "Cohere Transcribe 2"),
             ("gigaam-v4-e2e-rnnt-Q8_0.gguf", SttModelFamily::GigaAm, "GigaAM v4"),
+            ("indic-transcribe-flex-Q8_0.gguf", SttModelFamily::IndicFlexBengali, "Indic-Transcribe-Flex (Bengali)"),
             ("whisper-medium-Q8_0.gguf", SttModelFamily::WhisperTurkish, "Whisper Medium (Türkçe)"),
             ("bengali-whisper-medium-Q5_K_M.gguf", SttModelFamily::WhisperBengali, "Whisper Medium (Bengali)"),
             ("Qwen3-ASR-0.6B-Q4_K_M.gguf", SttModelFamily::Qwen3Asr, "Qwen3-ASR"),
@@ -1070,6 +1074,7 @@ mod tests {
             (SttModelFamily::MoonshineStreaming, true, None),
             (SttModelFamily::GigaAm, true, None),
             (SttModelFamily::ParakeetUltra, true, None),
+            (SttModelFamily::IndicFlexBengali, true, Some(c"bn")),
             (SttModelFamily::WhisperTurkish, true, Some(c"tr")),
             (SttModelFamily::WhisperBengali, true, Some(c"bn")),
             (SttModelFamily::ParakeetNemotron, false, Some(c"en")),

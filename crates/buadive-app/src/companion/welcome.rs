@@ -12,6 +12,7 @@ pub(super) fn speech_help(model: SpeechModel) -> &'static str {
         SpeechModel::GigaAm => "Russian + English, runs locally",
         SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
         SpeechModel::WhisperUrdu => "Urdu (Pakistan), runs locally",
+        SpeechModel::IndicFlexBengali => "Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat. Bengali, native script.",
         SpeechModel::WhisperTurkish => "Turkish (Türkçe), runs locally",
         SpeechModel::WhisperBengali => "Bengali (Bangladesh), runs locally",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
