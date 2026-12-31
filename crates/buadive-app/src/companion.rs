@@ -2196,7 +2196,10 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     if open_req { pulse_handle.open(); }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
-                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone());
+                    // The status text and load count too: a reload can end in the same state it started in,
+                    // and leaving either out left the UI on "Checking speech files…" (#97).
+                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone(),
+                        pulse_voice.backend_label.clone(), pulse_voice.revision);
                     let voice_changed = voice_state.as_ref() != Some(&next);
                     if voice_changed { crate::notch::wake(); }
                     voice_state = Some(next);
