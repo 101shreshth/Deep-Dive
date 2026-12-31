@@ -7929,6 +7929,8 @@ fn completion_supported(goal: &str, summary: &str) -> bool {
     !is_clarification_or_incomplete(summary)
         && !pending_live_observation(goal, summary)
         && unverified_end_state_reason(goal, summary).is_none()
+        && !["so i could not verify", "so i couldn't verify", "so i was unable to verify",
+             "so i could not complete", "so i couldn't complete"].iter().any(|p| normalized.contains(p))
         // A progress update can precede the actual outcome. Check the final
         // sentence too, without treating an earlier recovered error as failure.
         && !normalized.split(['.', '!', '?', '\n']).map(str::trim).filter(|s| !s.is_empty())
@@ -8054,6 +8056,7 @@ fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
     assert!(!completion_supported("Start when ready", "Standing by. I could not see the signal, so I did not start. The panel was locked."));
     assert!(!completion_supported("Submit both", "First submitted. I couldn't submit the second."));
+    assert!(!completion_supported("Register both", "Payment declined, so I could not verify both registrations. Please advise."));
     assert!(completion_supported("Upload the file", "Retried. I could not use drag and drop. Upload confirmed via file picker."));
     assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
     assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
