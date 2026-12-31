@@ -451,10 +451,13 @@ pub enum SpeechModel {
     WhisperTurkish,
     IndicFlexBengali,
     ParakeetUltra,
+    TinyAsrEnglish,
+    TinyAsrBengali,
+    TinyAsrTurkish,
 }
 
 impl SpeechModel {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 14] = [
         Self::Cohere2Nano,
         Self::Cohere2Q6,
         Self::Cohere2Q8,
@@ -466,9 +469,12 @@ impl SpeechModel {
         Self::WhisperTurkish,
         Self::IndicFlexBengali,
         Self::ParakeetUltra,
+        Self::TinyAsrEnglish,
+        Self::TinyAsrBengali,
+        Self::TinyAsrTurkish,
     ];
     /// Active speech models shown prominently in Voice settings (Cohere 2 Nano is the primary default).
-    pub const PRIMARY: [Self; 10] = [
+    pub const PRIMARY: [Self; 13] = [
         Self::Cohere2Nano,
         Self::Cohere2Q6,
         Self::Cohere2Q8,
@@ -479,6 +485,9 @@ impl SpeechModel {
         Self::WhisperTurkish,
         Self::IndicFlexBengali,
         Self::ParakeetUltra,
+        Self::TinyAsrEnglish,
+        Self::TinyAsrBengali,
+        Self::TinyAsrTurkish,
     ];
     /// Retired speech models kept accessible via the Legacy models dropdown for existing users.
     pub const LEGACY: [Self; 1] = [Self::Moonshine];
@@ -489,7 +498,13 @@ impl SpeechModel {
 
     pub fn from_path(path: &str) -> Self {
         let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-        if name.eq_ignore_ascii_case(Self::WhisperUrdu.file_name()) {
+        if name == Self::TinyAsrEnglish.file_name() {
+            Self::TinyAsrEnglish
+        } else if name == Self::TinyAsrBengali.file_name() {
+            Self::TinyAsrBengali
+        } else if name == Self::TinyAsrTurkish.file_name() {
+            Self::TinyAsrTurkish
+        } else if name.eq_ignore_ascii_case(Self::WhisperUrdu.file_name()) {
             Self::WhisperUrdu
         } else if name.eq_ignore_ascii_case(Self::IndicFlexBengali.file_name()) {
             Self::IndicFlexBengali
@@ -528,6 +543,7 @@ impl SpeechModel {
             Self::IndicFlexBengali => "Indic-Transcribe-Flex",
             Self::WhisperBengali | Self::WhisperTurkish => "Whisper Medium",
             Self::ParakeetUltra => "Parakeet Ultra",
+            Self::TinyAsrEnglish | Self::TinyAsrBengali | Self::TinyAsrTurkish => "TinyASR",
         }
     }
 
@@ -541,6 +557,9 @@ impl SpeechModel {
             Self::WhisperBengali | Self::IndicFlexBengali => "Bengali",
             Self::WhisperTurkish => "Turkish",
             Self::ParakeetUltra => "Romanian + 24 languages",
+            Self::TinyAsrEnglish => "English",
+            Self::TinyAsrBengali => "Bengali",
+            Self::TinyAsrTurkish => "Turkish",
         }
     }
 
@@ -557,6 +576,9 @@ impl SpeechModel {
             Self::WhisperBengali => "Whisper Medium (Bengali)",
             Self::WhisperTurkish => "Whisper Medium (Türkçe)",
             Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
+            Self::TinyAsrEnglish => "TinyASR (English)",
+            Self::TinyAsrBengali => "TinyASR (Bengali)",
+            Self::TinyAsrTurkish => "TinyASR (Türkçe)",
         }
     }
 
@@ -573,6 +595,9 @@ impl SpeechModel {
             Self::WhisperBengali => "Bengali (BD)",
             Self::WhisperTurkish => "Türkçe (TR)",
             Self::ParakeetUltra => "Parakeet (25 lang)",
+            Self::TinyAsrEnglish => "TinyASR (EN)",
+            Self::TinyAsrBengali => "TinyASR (BN)",
+            Self::TinyAsrTurkish => "TinyASR (TR)",
         }
     }
 
@@ -582,6 +607,7 @@ impl SpeechModel {
             Self::WhisperUrdu | Self::WhisperBengali => "Q5_K_M",
             Self::Cohere2Q6 => "Q6_K",
             Self::Cohere2Q8 | Self::IndicFlexBengali | Self::WhisperTurkish | Self::Moonshine | Self::GigaAm => "Q8_0",
+            Self::TinyAsrEnglish | Self::TinyAsrBengali | Self::TinyAsrTurkish => "INT4",
         }
     }
 
@@ -598,6 +624,9 @@ impl SpeechModel {
             Self::WhisperTurkish => "whisper-medium-Q8_0.gguf",
             Self::WhisperBengali => "bengali-whisper-medium-Q5_K_M.gguf",
             Self::ParakeetUltra => "parakeet-ultra-Q4_K_M.gguf",
+            Self::TinyAsrEnglish => "tinyasr-en.tzf",
+            Self::TinyAsrBengali => "tinyasr-bn.tzf",
+            Self::TinyAsrTurkish => "tinyasr-tr.tzf",
         }
     }
 
@@ -605,7 +634,8 @@ impl SpeechModel {
         match self {
             Self::Cohere2Nano => find_cohere_2_nano(),
             Self::Moonshine => find_moonshine_medium(),
-            Self::Cohere2Q6 | Self::Cohere2Q8 | Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperBengali | Self::IndicFlexBengali | Self::WhisperTurkish | Self::ParakeetUltra => {
+            Self::Cohere2Q6 | Self::Cohere2Q8 | Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperBengali | Self::IndicFlexBengali | Self::WhisperTurkish | Self::ParakeetUltra
+            | Self::TinyAsrEnglish | Self::TinyAsrBengali | Self::TinyAsrTurkish => {
                 let base = crate::paths::local_data_root()?.join("BUADive-Computer");
                 ["models", "voice-0.6"]
                     .iter()

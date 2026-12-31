@@ -413,6 +413,7 @@ dependencies = [
  "buadive-voice",
  "chrono",
  "clap",
+ "flate2",
  "fontdue",
  "image",
  "keyframe",
