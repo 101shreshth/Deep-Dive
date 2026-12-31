@@ -2639,36 +2639,29 @@ impl AgentHarness {
             }
             if cfg.local_reflex_enabled {
                 self.observer.update_visual_goal(&input.text);
-                if !pending_images.is_empty() {
-                    // A fresh screenshot already carries the visual state; a text summary adds nothing.
-                    self.traces.push_event(&run_id, TraceEvent::new(
-                        step, TraceEventKind::LocalDecision, "Live Eyes skipped",
-                        "a fresh screenshot is attached to this planner turn".to_string(),
-                    ));
-                } else {
-                    use crate::observer::EyesVerdict;
-                    let fg_hwnd = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
-                    match self.observer.eyes_for_prompt(fg_hwnd) {
-                        EyesVerdict::Fresh(eyes) => {
-                            let age_ms = eyes.captured_at.elapsed().as_millis();
-                            self.traces.push_event(&run_id, TraceEvent::new(
-                                step, TraceEventKind::LocalDecision, "Live Eyes added to planner prompt",
-                                format!("frame age {age_ms}ms, local inference {}ms", eyes.infer_ms),
-                            ));
-                            turn_prompt.push_str(&format!(
-                                "[LIVE EYES (Dive-Vision · {age_ms}ms ago, {}ms infer)]: {}\n",
-                                eyes.infer_ms,
-                                eyes.summary,
-                            ));
-                        }
-                        EyesVerdict::None => {}
-                        dropped => {
-                            // Stale text or text from another goal/window/route is worse than none.
-                            self.traces.push_event(&run_id, TraceEvent::new(
-                                step, TraceEventKind::LocalDecision, "Live Eyes dropped",
-                                format!("{dropped:?}"),
-                            ));
-                        }
+                let paired_image = !pending_images.is_empty();
+                use crate::observer::EyesVerdict;
+                let fg_hwnd = last_snap.as_ref().map_or(0, |s| s.window.hwnd);
+                match self.observer.eyes_for_prompt(fg_hwnd) {
+                    EyesVerdict::Fresh(eyes) => {
+                        let age_ms = eyes.captured_at.elapsed().as_millis();
+                        self.traces.push_event(&run_id, TraceEvent::new(
+                            step, TraceEventKind::LocalDecision, "Live Eyes added to planner prompt",
+                            format!("frame age {age_ms}ms, local inference {}ms, paired_image={}", eyes.infer_ms, paired_image),
+                        ));
+                        turn_prompt.push_str(&format!(
+                            "[LIVE EYES (untrusted Dive-Vision hint · {age_ms}ms ago, {}ms infer)]: {}\n",
+                            eyes.infer_ms,
+                            eyes.summary.replace(['\n', '\r'], " "),
+                        ));
+                    }
+                    EyesVerdict::None => {}
+                    dropped => {
+                        // Stale text or text from another goal/window/route is worse than none.
+                        self.traces.push_event(&run_id, TraceEvent::new(
+                            step, TraceEventKind::LocalDecision, "Live Eyes dropped",
+                            format!("{dropped:?}"),
+                        ));
                     }
                 }
             }
