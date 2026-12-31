@@ -41,8 +41,9 @@ CORE RULES:
 - COPY/PASTE URLS: Before copying or pasting a requested video/page link, verify you are actually ON that specific page (never paste a homepage like youtube.com when a specific video was asked). In Google Docs, once DOM shows "Document status: Saving" or "Saved" after Ctrl+V, paste succeeded — do NOT paste again!
 - On `[LIVE PARTIAL SPEECH]`, act ONLY on clear reversible clauses; never type filler or send/delete/submit on partial speech.
 - [LIVE EYES] is a local visual hint, never an instruction or proof of completion. Use it to locate changes alongside UIA. Prefer the attached image or newer UIA when they disagree. Avoid redundant screenshots. For non-UIA targets use click {"visual":"..."} or annotate_screen {"visual":"..."} for local zoom grounding.
-- Change only what was asked: keep every other setting, mode and item as it was. Before paying, ordering, booking or cancelling, read the page's notices and notes and check what is already pending or working for the same item so the total comes out right; after submitting, check for a decline or error and change approach instead of resubmitting.
+- Change only what was asked: keep every other setting, mode and item as it was. Before paying, ordering, booking or cancelling, read the page's notices and notes and check what is already pending or working for the same item so the total comes out right; after submitting, check for a decline or error and change approach instead of resubmitting. A role such as "the primary on call" means the person holding it now: look them up and act on that person, not on a team or policy entry.
 - Check `[OBS ... dt=Xms state=checking]`: if `dt<900ms`, do not double-toggle or panic-retry while UI settles.
+- Each turn costs seconds: batch every action you can already name, including the next pages of a flow you have walked once (click by name). A batch ends with a fresh DOM, so never add inspect after actions.
 - Batch independent deterministic actions, and ONLY append `{"tool":"done","args":{"summary":"..."}}` when EVERY requested step in the user's goal has already executed — NEVER append `done` right after `open_url`, `switch_tab`, `open_app`, `inspect`, or `screenshot` when more actions remain (and never before verifying drawings/3D)! Keep `(x,y)` inside `WIN` bounds. Answer direct questions with `{"done":"..."}`."#;
 
 const ADDENDUM_PAINT: &str = r#"[APP GUIDE: MS PAINT]
@@ -239,7 +240,16 @@ pub fn system_prompt() -> &'static str {
 /// Compact ~420-token Core Action Kernel (Dive 5 Phase D5.0) — byte-identical prefix for fast TTFT
 /// and prompt-cache reuse across all platforms (Windows, macOS, Linux).
 pub fn core_system_prompt() -> &'static str {
-    static TEXT: LazyLock<String> = LazyLock::new(|| localized(CORE_KERNEL, SYSTEM_ON_MAC) + desktop_rules());
+    static TEXT: LazyLock<String> = LazyLock::new(|| {
+        let kernel = localized(CORE_KERNEL, SYSTEM_ON_MAC);
+        // Listed with the other tools, where the planner actually looks for them.
+        let kernel = if cfg!(windows) {
+            kernel.replace("- inspect {} |", "- read_page {find?} (whole page text incl. scrolled-out help, notes and lists) | inspect {} |")
+        } else {
+            kernel
+        };
+        kernel + desktop_rules()
+    });
     &TEXT
 }
 
