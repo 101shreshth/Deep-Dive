@@ -7919,11 +7919,13 @@ fn multi_target_settings_require_independent_evidence() {
 }
 
 fn completion_supported(goal: &str, summary: &str) -> bool {
+    let normalized = summary.trim().to_ascii_lowercase().replace('’', "'");
     !is_clarification_or_incomplete(summary)
         && !pending_live_observation(goal, summary)
         && unverified_end_state_reason(goal, summary).is_none()
-        && !["i failed to ", "i couldn't ", "i could not ", "unable to ", "failed:", "deadline passed"]
-            .iter().any(|prefix| summary.trim().to_ascii_lowercase().starts_with(prefix))
+        && !["i failed to ", "i couldn't ", "i could not ", "i wasn't able to ", "i was unable to ",
+            "i can't access ", "i cannot access ", "unable to ", "failed:", "deadline passed"]
+            .iter().any(|prefix| normalized.starts_with(prefix))
 }
 
 fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str> {
@@ -8032,6 +8034,8 @@ fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(!completion_supported("Notify the reviewer", "The reviewer is already pending."));
     assert!(completion_supported("Invite Pat", "Invitation sent. Acceptance is pending."));
     assert!(completion_supported("Show pending requests", "One request is pending."));
+    assert!(!completion_supported("Open the form", "I couldn’t access the form. No changes made."));
+    assert!(!completion_supported("Open the form", "I wasn’t able to find the form."));
     assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
     assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
     assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
