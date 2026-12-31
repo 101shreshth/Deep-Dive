@@ -728,8 +728,10 @@ impl AgentHarness {
         // background sidecar pre-compactor + standby session pre-warm so the swap costs 0ms!
         // A rollover forgets whatever was read from pages beyond a 120-word summary. With
         // prompt caching a long session stays quick, so give those providers a whole task.
+        // Terra takes 500k tokens and a call costs about 2k more; Claude's window is smaller.
         let (max_turns_per_session, precompact_turn) = match cfg.provider {
-            buadive_core::ProviderKind::Codex | buadive_core::ProviderKind::Claude => (40, 36),
+            buadive_core::ProviderKind::Codex => (80, 76),
+            buadive_core::ProviderKind::Claude => (60, 56),
             _ => (10, 7),
         };
         let switched_model = resume.filter(|p| p.run_id == run_id && p.model_signature != model_signature);
