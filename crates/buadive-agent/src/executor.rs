@@ -339,6 +339,8 @@ impl ToolExecutor {
         let mut image_meta: Option<ExecutedImageMeta> = None;
         #[cfg(target_os = "linux")]
         let mut opened_fallback = false;
+        #[cfg(target_os = "macos")]
+        let mut launched_app_q = None;
         let mut confirmed_site = None;
         let mut need_dom_refresh = false;
         let mut settle_ms: u64 = 24;
@@ -670,7 +672,8 @@ impl ToolExecutor {
             }
 
             "open_app" => {
-                let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let raw_app = args.get("app").and_then(|v| v.as_str()).unwrap_or("");
+                let app = raw_app.trim();
                 let extra_args = args.get("args").and_then(|v| v.as_str());
                 if app.is_empty() {
                     return Err(anyhow!("open_app requires 'app'"));
@@ -681,20 +684,34 @@ impl ToolExecutor {
                         "BUA Dive is already running as the overlay agent — never launch or focus BUA Dive's own window; target the user's app or browser instead"
                     ));
                 }
+                #[cfg(target_os = "macos")]
+                let window_keys = app_window_keys_for(app, None);
+                #[cfg(not(target_os = "macos"))]
                 let window_keys = app_window_keys(app, &self.apps);
                 let reuse_existing = extra_args.is_none() && is_reuse_window_app(&window_keys);
+                #[cfg(target_os = "macos")]
+                let request = self.apps.macos_open_app(raw_app)?;
+                #[cfg(target_os = "macos")]
+                let reuse_existing = reuse_existing && request.reuse_names().is_some();
+                #[cfg(target_os = "macos")]
+                let matches_app = |w: &WindowInfo| request.reuse_names().as_ref().is_some_and(|q| mac_app_matches(w, q));
+                #[cfg(not(target_os = "macos"))]
+                let matches_app = |w: &WindowInfo| {
+                    !buadive_uia::is_self_window(w) && window_matches_app(w, &window_keys)
+                };
                 let existing_win = if reuse_existing {
                     self.uia.list_windows().await.ok().and_then(|wins| {
                         wins.into_iter()
-                            .filter(|w| {
-                                !buadive_uia::is_self_window(w)
-                                    && window_matches_app(w, &window_keys)
-                            })
+                            .filter(matches_app)
                             .next_back()
                     })
                 } else {
                     None
                 };
+                #[cfg(target_os = "macos")]
+                {
+                    launched_app_q = if existing_win.is_some() { request.reuse_names() } else { request.names() };
+                }
                 if let Some(existing) = existing_win {
                     let was_minimized = existing.is_minimized;
                     manage_window_hwnd(existing.hwnd, WindowAction::Focus).with_context(|| {
@@ -707,12 +724,10 @@ impl ToolExecutor {
                     // confirm it actually came to the front instead of guessing.
                     let deadline = Instant::now() + Duration::from_millis(900);
                     loop {
-                        let front = self
-                            .uia
-                            .foreground_window_info()
-                            .await
-                            .map(|w| w.hwnd)
-                            .unwrap_or(0);
+                        let front = self.uia.foreground_window_info().await;
+                        #[cfg(target_os = "macos")]
+                        let front = front.ok().filter(matches_app);
+                        let front = front.map(|w| w.hwnd).unwrap_or(0);
                         if front == existing.hwnd {
                             break;
                         }
@@ -741,6 +756,9 @@ impl ToolExecutor {
                     };
                 } else {
                     summary = format!("Opening {}", short_label(app, 22));
+                    #[cfg(target_os = "macos")]
+                    let launch = request.launch(extra_args);
+                    #[cfg(not(target_os = "macos"))]
                     let launch = self.apps.launch_app(app, extra_args);
                     #[cfg(windows)]
                     let launch = if extra_args.is_none() && !app.contains([':', '/', '\\']) {
@@ -749,6 +767,8 @@ impl ToolExecutor {
                         launch
                     };
                     output = launch?;
+                    #[cfg(target_os = "macos")]
+                    let observe_after = observe_after && launched_app_q.is_some();
                     if observe_after {
                         let wait_budget_ms = if is_slow_launch_app(&app_low) { 4500 } else { 1500 };
                         let settle_after_ms = if is_slow_launch_app(&app_low) { 500 } else { 260 };
@@ -759,10 +779,7 @@ impl ToolExecutor {
                             }
                             tokio::time::sleep(Duration::from_millis(180)).await;
                             if let Ok(wins) = self.uia.list_windows().await {
-                                if let Some(launched) = wins.into_iter().find(|w| {
-                                    !buadive_uia::is_self_window(w)
-                                        && window_matches_app(w, &window_keys)
-                                }) {
+                                if let Some(launched) = wins.into_iter().find(matches_app) {
                                     let _ = manage_window_hwnd(launched.hwnd, WindowAction::Focus);
                                     tokio::time::sleep(Duration::from_millis(settle_after_ms)).await;
                                     break;
@@ -777,17 +794,10 @@ impl ToolExecutor {
 
             "list_apps" => {
                 let query = args.get("query").and_then(|v| v.as_str());
-                let list = self.apps.search(query, 24);
-                summary = format!("Listed {} installed apps", list.len());
-                if list.is_empty() {
-                    output = "No matching installed apps found.".into();
-                } else {
-                    output = list
-                        .into_iter()
-                        .map(|a| format!("- {} ({})", a.name, a.source))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                }
+                let (list, total) = self.apps.search_with_total(query, 24);
+                let (list_summary, list_output) = format_list_apps_result(&list, total);
+                summary = list_summary;
+                output = list_output;
             }
 
             "open_path" => {
@@ -1285,20 +1295,21 @@ impl ToolExecutor {
                         // Safety guard (multi-monitor sign-drop protection): block raw `(x, y)`
                         // coordinate clicks that fall far outside the active window bounds (e.g.
                         // dropping a minus sign `y=+1085` when active window is on an upper monitor
-                        // at `y=-2171..-61`, which would otherwise click the desktop and select files!).
+                        // at `y=-2171..-61`, which would otherwise click the desktop and select files!),
+                        // while allowing verified macOS system HUD overlays (e.g. Cmd+Shift+5 bar,
+                        // Control Center, Menu Bar Extras, Notification Center, Spotlight).
                         if let Some(win) = last_snap.map(|s| s.window.rect).filter(|r| !r.is_empty()) {
-                            let margin = 120;
-                            let dropped_y_sign = win.bottom < 0 && cy > 0;
-                            let dropped_x_sign = win.right < 0 && cx > 0;
-                            let way_outside = cx < win.left - margin
-                                || cx > win.right + margin
-                                || cy < win.top - margin
-                                || cy > win.bottom + margin;
-                            if dropped_y_sign || dropped_x_sign || way_outside {
-                                return Err(anyhow!(
-                                    "Blocked off-window click at ({cx},{cy}): active window is [{},{}..{},{}] — check coordinate signs (upper/left monitors use negative coords!) and stay inside WIN bounds!",
-                                    win.left, win.top, win.right, win.bottom
-                                ));
+                            if is_off_window_click(win, cx, cy) {
+                                #[cfg(target_os = "macos")]
+                                let hits_system_hud = buadive_uia::is_system_hud_at(cx, cy);
+                                #[cfg(not(target_os = "macos"))]
+                                let hits_system_hud = false;
+                                if should_block_off_window_click(win, cx, cy, hits_system_hud) {
+                                    return Err(anyhow!(
+                                        "Blocked off-window click at ({cx},{cy}): active window is [{},{}..{},{}] — check coordinate signs (upper/left monitors use negative coords!) and stay inside WIN bounds!",
+                                        win.left, win.top, win.right, win.bottom
+                                    ));
+                                }
                             }
                         }
                         ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "coordinate click")?;
@@ -2981,6 +2992,7 @@ impl ToolExecutor {
                 || opened_url.contains("sheets.new")
                 || opened_url.contains("slides.new");
             let is_youtube_results = opened_url.contains("youtube.com/results?");
+            #[cfg(not(target_os = "macos"))]
             let launched_app_q = if tool == "open_app" {
                 args.get("app")
                     .and_then(|v| v.as_str())
@@ -3012,6 +3024,9 @@ impl ToolExecutor {
                 let Some(now) = fresh.as_ref() else { break; };
                 let still_self = matches!(tool, "open_url" | "open_app" | "open_path")
                     && buadive_uia::is_self_process(&now.window.process_name);
+                #[cfg(target_os = "macos")]
+                let app_ready = launched_app_q.as_ref().is_none_or(|q| mac_app_matches(&now.window, q));
+                #[cfg(not(target_os = "macos"))]
                 let app_ready = if let Some(ref q) = launched_app_q {
                     let q_key = match q.as_str() {
                         "calc" => "calculator",
@@ -3028,15 +3043,20 @@ impl ToolExecutor {
                 // automatically restore & focus its window instead of wasting 3 LLM turns!
                 if !app_ready && !tried_restore_existing && started.elapsed() >= Duration::from_millis(450) {
                     if let Some(ref q) = launched_app_q {
+                        #[cfg(not(target_os = "macos"))]
                         let q_key = match q.as_str() {
                             "calc" => "calculator",
                             other => other,
                         };
                         if let Ok(wins) = self.uia.list_windows().await {
-                            if let Some(found) = wins.into_iter().find(|w| {
+                            #[cfg(target_os = "macos")]
+                            let found = wins.into_iter().find(|w| mac_app_matches(w, q));
+                            #[cfg(not(target_os = "macos"))]
+                            let found = wins.into_iter().find(|w| {
                                 w.title.to_ascii_lowercase().contains(q_key)
                                     || w.process_name.to_ascii_lowercase().contains(q_key)
-                            }) {
+                            });
+                            if let Some(found) = found {
                                 tried_restore_existing = true;
                                 if found.is_minimized {
                                     let _ = manage_window_hwnd(found.hwnd, WindowAction::Restore);
@@ -3507,6 +3527,7 @@ const GENERIC_APP_WORDS: &[&str] = &[
 /// Keys identifying the windows of `app_query`: its significant words plus the
 /// desktop entry's executable stem (`Firefox ESR Web Browser` →
 /// `firefox-esr.desktop` → `firefox-esr`, `firefox`).
+#[cfg(not(target_os = "macos"))]
 fn app_window_keys(app_query: &str, apps: &AppCatalog) -> Vec<String> {
     let launch_target = apps
         .search(Some(app_query), 1)
@@ -3539,6 +3560,19 @@ fn push_app_window_key(keys: &mut Vec<String>, word: &str) {
     keys.push(key);
 }
 
+// Core Graphics reports the owner separately. A document title cannot identify an app.
+#[cfg(target_os = "macos")]
+fn mac_app_matches(w: &WindowInfo, &(name, full): &(&str, &str)) -> bool {
+    let owner = w.process_name.trim();
+    if owner.is_empty() || !u32::try_from(w.hwnd).is_ok_and(|id| id != 0) || buadive_uia::is_self_window(w) {
+        return false;
+    }
+    owner.eq_ignore_ascii_case(name) || owner.eq_ignore_ascii_case(full)
+        || (name.eq_ignore_ascii_case("Visual Studio Code") && owner.eq_ignore_ascii_case("Code"))
+        || (name.eq_ignore_ascii_case("OBS Studio") && owner.eq_ignore_ascii_case("OBS"))
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
 fn window_matches_app(window: &WindowInfo, keys: &[String]) -> bool {
     if keys.is_empty() || window.title.trim().is_empty() {
         return false;
@@ -6246,6 +6280,47 @@ fn independent_click_respects_hit_bounds_and_protection() {
     assert!(independent_target(&nodes, 20, 30).is_err());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn open_app_mac_owner() {
+    for (query, owner, title, hwnd, expected) in [
+        ("Dia", "BUAMediaProbe", "Blender Manual", 1, false),
+        ("Blender", "BUAMediaProbe", "Blender Manual", 1, false),
+        ("Slack", "BUAMediaProbe", "Blender Manual", 1, false),
+        ("Dia", "Dia", "Schedule", 1, true),
+        ("Files.app", "Files", "", 1, true),
+        ("Files.app", "Finder", "", 1, false),
+        ("files", "Finder", "", 1, true),
+        ("Dia.app", "Dia", "", 1, true),
+        ("Dia", "Obsidian", "Dia", 1, false),
+        ("OBS Studio", "OBS", "", 1, true),
+        ("VS Code", "Visual Studio Code", "", 1, true),
+        ("Dia", "Dia Helper", "Schedule", 1, false),
+        ("Dia", "MyDia", "Schedule", 1, false),
+        ("Blender", "", "Blender", 1, false),
+        ("Slack", "Slack", "", 1, true),
+        ("Slack", "Slack", "Schedule", 0, false),
+        ("Slack", "Slack", "Schedule", -1, false),
+        ("Slack", "Slack", "Schedule", u32::MAX as isize + 1, false),
+        ("Slack", "Slack", "BUADive Cursor", 1, false),
+        ("Chrome", "Google Chrome", "Schedule", 1, true),
+        ("Google Chrome.app", " Google Chrome ", "", 1, true),
+        ("vs code", "Code", "Schedule", 1, true),
+        ("calc", "Calculator", "Schedule", 1, true),
+        ("wt", "Terminal", "Schedule", 1, true),
+        ("msedge", "Microsoft Edge", "Schedule", 1, true),
+        ("Teams", "Microsoft Teams", "Schedule", 1, true),
+        ("OBS", "OBS Studio", "Schedule", 1, true),
+        ("Brave", "Brave Browser", "Schedule", 1, true),
+    ] {
+        let w = WindowInfo {
+            hwnd, process_name: owner.into(), title: title.into(), ..Default::default()
+        };
+        let request = AppCatalog::default().macos_open_app(query).unwrap();
+        assert_eq!(mac_app_matches(&w, &request.names().unwrap()), expected, "{query}: {w:?}");
+    }
+}
+
 #[test]
 fn open_app_reuses_running_windows_of_desktop_entry_names() {
     // XDG display name resolved from /usr/share/applications/firefox-esr.desktop.
@@ -6323,6 +6398,52 @@ fn append_type_text_preserves_focused_caret_and_moves_to_end_when_refocusing() {
     assert!(!should_move_caret_to_end(false, false, None));
 }
 
+/// Returns `true` when raw coordinate `(cx, cy)` falls far outside `win` (or drops a negative
+/// multi-monitor coordinate sign), catching stray desktop clicks.
+fn is_off_window_click(win: buadive_uia::Rect, cx: i32, cy: i32) -> bool {
+    if win.is_empty() {
+        return false;
+    }
+    let margin = 120;
+    let dropped_y_sign = win.bottom < 0 && cy > 0;
+    let dropped_x_sign = win.right < 0 && cx > 0;
+    let way_outside = cx < win.left - margin
+        || cx > win.right + margin
+        || cy < win.top - margin
+        || cy > win.bottom + margin;
+    dropped_y_sign || dropped_x_sign || way_outside
+}
+
+/// Blocks off-window raw coordinate clicks unless the point hits a verified system HUD overlay
+/// (e.g. macOS `screencaptureui`, `ControlCenter`, `SystemUIServer`, `NotificationCenter`,
+/// `Spotlight`).
+fn should_block_off_window_click(
+    win: buadive_uia::Rect,
+    cx: i32,
+    cy: i32,
+    hits_system_hud: bool,
+) -> bool {
+    is_off_window_click(win, cx, cy) && !hits_system_hud
+}
+
+#[test]
+fn off_window_click_guard_allows_verified_system_hud_and_blocks_other_off_window_points() {
+    let win = buadive_uia::Rect { left: 186, top: 77, right: 1326, bottom: 797 };
+    // Inside window: never blocked.
+    assert!(!should_block_off_window_click(win, 910, 532, false));
+    // Far outside window (e.g. Cmd+Shift+5 bar at bottom or Control Center at top-right):
+    // blocked unless hitting a verified system HUD.
+    assert!(should_block_off_window_click(win, 755, 935, false));
+    assert!(!should_block_off_window_click(win, 755, 935, true));
+    assert!(should_block_off_window_click(win, 1490, 16, false));
+    assert!(!should_block_off_window_click(win, 1490, 16, true));
+
+    // Upper-monitor sign drop (active window y < 0, clicked y > 0): still blocked when non-HUD.
+    let upper = buadive_uia::Rect { left: 0, top: -1080, right: 1920, bottom: -40 };
+    assert!(should_block_off_window_click(upper, 500, 400, false));
+    assert!(!should_block_off_window_click(upper, 500, 400, true));
+}
+
 #[test]
 fn window_matches_truncated_ellipsis_nested_parens_and_snippet_crop_object() {
     let t3 = WindowInfo {
@@ -6361,4 +6482,101 @@ fn window_matches_truncated_ellipsis_nested_parens_and_snippet_crop_object() {
             height: 800
         })
     ));
+}
+
+fn format_list_apps_result(
+    list: &[buadive_cursor::InstalledApp],
+    total: usize,
+) -> (String, String) {
+    let shown = list.len();
+    let summary = if total > shown {
+        format!("Listed {} of {} installed apps", shown, total)
+    } else {
+        format!("Listed {} installed apps", shown)
+    };
+    let output = if list.is_empty() {
+        "No matching installed apps found.".into()
+    } else {
+        let mut out = list
+            .iter()
+            .map(|a| format!("- {} ({})", a.name, a.source))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if total > shown {
+            out.push_str(&format!(
+                "\n(Showing {} of {} matching apps; pass {{\"query\": \"...\"}} to filter.)",
+                shown, total
+            ));
+        }
+        out
+    };
+    (summary, output)
+}
+
+#[test]
+fn list_apps_formatting_notes_truncation_only_when_total_exceeds_shown() {
+    let app = |name: &str| buadive_cursor::InstalledApp {
+        name: name.to_string(),
+        launch_target: format!("/Applications/{name}.app"),
+        source: "app".to_string(),
+    };
+
+    // Empty result
+    let (summary, output) = format_list_apps_result(&[], 0);
+    assert_eq!(summary, "Listed 0 installed apps");
+    assert_eq!(output, "No matching installed apps found.");
+
+    // Non-truncated result keeps exact existing output
+    let two = vec![app("Alpha"), app("Beta")];
+    let (summary, output) = format_list_apps_result(&two, 2);
+    assert_eq!(summary, "Listed 2 installed apps");
+    assert_eq!(output, "- Alpha (app)\n- Beta (app)");
+
+    // Exact boundary (24 of 24) is not truncated
+    let twenty_four: Vec<_> = (1..=24).map(|i| app(&format!("App {i:02}"))).collect();
+    let (summary, output) = format_list_apps_result(&twenty_four, 24);
+    assert_eq!(summary, "Listed 24 installed apps");
+    assert!(!output.contains("Showing"));
+
+    // Truncated result appends concise filter hint and reports totals
+    let (summary, output) = format_list_apps_result(&twenty_four, 94);
+    assert_eq!(summary, "Listed 24 of 94 installed apps");
+    assert!(output.starts_with("- App 01 (app)\n"));
+    assert!(output.ends_with(
+        "\n- App 24 (app)\n(Showing 24 of 94 matching apps; pass {\"query\": \"...\"} to filter.)"
+    ));
+}
+
+#[tokio::test]
+async fn list_apps_tool_reports_truncation_and_filters_with_query() {
+    let apps: Vec<_> = (1..=30)
+        .map(|i| buadive_cursor::InstalledApp {
+            name: format!("App {i:02}"),
+            launch_target: format!("/Applications/App{i:02}.app"),
+            source: "app".to_string(),
+        })
+        .chain([buadive_cursor::InstalledApp {
+            name: "Zed".to_string(),
+            launch_target: "/Applications/Zed.app".to_string(),
+            source: "app".to_string(),
+        }])
+        .collect();
+    let uia = UiaEngine::start().unwrap();
+    let executor = ToolExecutor::new(uia, None, AppCatalog::from_apps(apps));
+    let cfg = AppConfig::default();
+
+    let all = executor
+        .execute("list_apps", &serde_json::json!({}), None, &cfg)
+        .await
+        .unwrap();
+    assert_eq!(all.summary, "Listed 24 of 31 installed apps");
+    assert!(all.output.contains("(Showing 24 of 31 matching apps; pass {\"query\": \"...\"} to filter.)"));
+    assert!(!all.output.contains("- Zed (app)"));
+
+    let filtered = executor
+        .execute("list_apps", &serde_json::json!({"query": "zed"}), None, &cfg)
+        .await
+        .unwrap();
+    assert_eq!(filtered.summary, "Listed 1 installed apps");
+    assert_eq!(filtered.output, "- Zed (app)");
 }
