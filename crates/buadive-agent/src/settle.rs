@@ -134,7 +134,8 @@ fn watch_line(n: &UiNode) -> Option<(String, String)> {
 /// Blanks bare whole numbers, such as the countdown badge in "13 Hushgate
 /// Arming". Prices, decimals, codes and names like "19R" keep their digits.
 fn without_counters(s: &str) -> String {
-    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')'));
+    // '/' too: running stamps such as "1806/32" tick like any counter.
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')' | '/'));
     let c: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -279,6 +280,7 @@ mod tests {
         let (at_18, at_13) = (badge("18 Hushgate Arming"), badge("13 Hushgate Arming"));
         assert!(screen_changes(&at_18, &at_13).is_some());
         assert_eq!(screen_changes_ignoring_counters(&at_18, &at_13), None);
+        assert_eq!(screen_changes_ignoring_counters(&badge("1806/31"), &badge("1806/32")), None);
         for (before, after) in [("$28.85", "$28.95"), ("Runway 19R", "Runway 1L"), ("Pending", "Declined")] {
             assert!(screen_changes_ignoring_counters(&badge(before), &badge(after)).is_some(), "{after}");
         }
