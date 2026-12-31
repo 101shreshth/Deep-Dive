@@ -457,6 +457,16 @@ fn capture_window_snapshot(
         }
     }
 
+    // A dialog's lower fields are pruned as off-screen, so the planner would not know
+    // they exist. Name them; it can scroll to them.
+    let below_fold = nodes
+        .iter()
+        .rev()
+        .find(|n| n.role == "win" && n.rect.width() < win_info.rect.width())
+        .and_then(|dialog| element_cache.get(&dialog.id))
+        .map(|(dialog, _)| hidden_control_names(automation, cache_req, dialog))
+        .unwrap_or_default();
+
     let browser_tabs = if is_browser_process(&win_info.process_name) {
         collect_browser_tab_elements_from_root(
             automation,
@@ -479,8 +489,45 @@ fn capture_window_snapshot(
         nodes,
         captured_ms: start.elapsed().as_millis() as u64,
         is_sparse: interactive_count < 3,
+        below_fold,
         ..Default::default()
     })
+}
+
+/// Names of up to eight buttons and fields that `dialog` keeps out of view.
+fn hidden_control_names(
+    automation: &IUIAutomation,
+    cache_req: &IUIAutomationCacheRequest,
+    dialog: &IUIAutomationElement,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    unsafe {
+        let Ok(offscreen) = automation.CreatePropertyCondition(
+            UIA_IsOffscreenPropertyId,
+            &windows::core::VARIANT::from(true),
+        ) else {
+            return names;
+        };
+        let Ok(found) = dialog.FindAllBuildCache(TreeScope_Subtree, &offscreen, cache_req) else {
+            return names;
+        };
+        for i in 0..found.Length().unwrap_or(0).min(160) {
+            let Ok(elem) = found.GetElement(i) else { continue };
+            let role = elem.CachedControlType().map_or("custom", |t| control_type_to_short_role(t.0));
+            if !matches!(role, "btn" | "combo" | "edit" | "chk" | "rad") {
+                continue;
+            }
+            let name = elem.CachedName().map(|n| n.to_string()).unwrap_or_default();
+            let name: String = name.trim().chars().take(40).collect();
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+                if names.len() == 8 {
+                    break;
+                }
+            }
+        }
+    }
+    names
 }
 
 fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Option<(UiNode, Rect)> {
