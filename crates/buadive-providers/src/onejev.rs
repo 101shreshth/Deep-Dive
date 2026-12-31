@@ -298,8 +298,8 @@ pub struct LiveVisualEyeSummary {
 }
 
 /// Resolves `--image-max-tokens` for local `llama-server` vision prefill.
-/// Unified `Dive-Vision-0.8B` defaults to `768` (~2x sharper than v1's 384 cap so icons,
-/// star counts, tabs, and small labels stay legible without cloud screenshots).
+/// Unified `Dive-Vision-0.8B` defaults to `384` to keep Live Eyes prefill latency low while
+/// preserving legibility for scene summaries; set `BUADIVE_VISION_MAX_TOKENS` to override.
 pub fn vision_max_tokens_for(is_unified_vision: bool) -> String {
     if let Ok(raw) = std::env::var("BUADIVE_VISION_MAX_TOKENS") {
         if let Ok(v) = raw.trim().parse::<u32>() {
@@ -307,7 +307,7 @@ pub fn vision_max_tokens_for(is_unified_vision: bool) -> String {
         }
     }
     if is_unified_vision {
-        "768".into()
+        "384".into()
     } else {
         "1024".into()
     }
@@ -327,6 +327,65 @@ struct RunningOneJevServer {
     model_path: PathBuf,
     has_vision: bool,
     media_marker: String,
+    backend: Option<ServerBackend>,
+}
+
+/// Compute backend the local `llama-server` actually loaded onto (parsed from its startup log).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerBackend {
+    /// `vulkan` | `cuda` | `metal` | `cpu`.
+    pub kind: String,
+    pub offloaded_layers: Option<(u32, u32)>,
+    pub device: String,
+    /// True when GPU offload was requested (`-ngl > 0`) but the server fell back to CPU.
+    pub cpu_fallback: bool,
+    pub image_max_tokens: String,
+}
+
+/// Classifies the backend from `llama-server` startup stderr. Pure; unit-tested.
+pub fn parse_backend_log(log: &str, requested_ngl: u32, image_max_tokens: &str) -> ServerBackend {
+    let low = log.to_ascii_lowercase();
+    let mut offloaded = None;
+    let mut device = String::new();
+    for line in log.lines() {
+        let l = line.to_ascii_lowercase();
+        if let Some(idx) = l.find("offloaded ") {
+            let rest = &l[idx + 10..];
+            let frac: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '/').collect();
+            if let Some((a, b)) = frac.split_once('/') {
+                if let (Ok(a), Ok(b)) = (a.parse(), b.parse()) {
+                    offloaded = Some((a, b));
+                }
+            }
+        }
+        if device.is_empty()
+            && (l.contains("ggml_vulkan: ") || l.contains("ggml_cuda_init") || l.contains("ggml_metal_init: ")
+                || l.contains("using device") || l.contains("found 1 cuda") || l.contains("found 1 vulkan"))
+        {
+            device = line.trim().chars().take(160).collect();
+        }
+    }
+    let gpu_kind = if low.contains("ggml_vulkan") {
+        Some("vulkan")
+    } else if low.contains("ggml_cuda_init") || low.contains("found 1 cuda") || low.contains("cuda devices") {
+        Some("cuda")
+    } else if low.contains("ggml_metal") {
+        Some("metal")
+    } else {
+        None
+    };
+    let layers_on_gpu = offloaded.is_some_and(|(a, _)| a > 0);
+    let kind = match gpu_kind {
+        Some(k) if layers_on_gpu || offloaded.is_none() => k,
+        _ => "cpu",
+    };
+    ServerBackend {
+        kind: kind.into(),
+        offloaded_layers: offloaded,
+        device,
+        cpu_fallback: requested_ngl > 0 && kind == "cpu",
+        image_max_tokens: image_max_tokens.into(),
+    }
 }
 
 struct ForegroundBusyGuard(Arc<AtomicUsize>);
@@ -420,6 +479,7 @@ impl OneJevClient {
             .unwrap_or(4);
         let ngl = std::env::var("BUADIVE_LOCAL_NGL").unwrap_or_else(|_| "99".into());
         let max_img_tokens = vision_max_tokens_for(status.is_unified_vision);
+        let max_img_tokens_log = max_img_tokens.clone();
 
         let mut args = vec![
             "-m".to_string(),
@@ -452,11 +512,16 @@ impl OneJevClient {
             false
         };
 
+        // Capture startup stderr so the real compute backend can be verified and logged.
+        let log_path = std::env::temp_dir().join(format!("buadive-llama-server-{port}.log"));
         let mut cmd = Command::new(&exe);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(match std::fs::File::create(&log_path) {
+                Ok(f) => Stdio::from(f),
+                Err(_) => Stdio::null(),
+            })
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
@@ -470,6 +535,7 @@ impl OneJevClient {
             model_path,
             has_vision,
             media_marker: "<__media__>".into(),
+            backend: None,
         });
         drop(guard);
 
@@ -484,8 +550,21 @@ impl OneJevClient {
                         .and_then(|v| v.as_str())
                         .unwrap_or("<__media__>")
                         .to_string();
+                    // The startup log is flushed before /props answers; classify the real backend once.
+                    let requested_ngl: u32 = std::env::var("BUADIVE_LOCAL_NGL")
+                        .ok()
+                        .and_then(|v| v.trim().parse().ok())
+                        .unwrap_or(99);
+                    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                    let backend = parse_backend_log(&log, requested_ngl, &max_img_tokens_log);
+                    if backend.cpu_fallback {
+                        tracing::warn!(?backend, "llama-server runs on CPU although GPU offload was requested; Live Eyes will be slow");
+                    } else {
+                        tracing::info!(?backend, "llama-server backend");
+                    }
                     if let Some(ref mut srv) = *self.server.lock().await {
                         srv.media_marker = marker.clone();
+                        srv.backend = Some(backend);
                     }
                     return Ok((port, has_vision, marker));
                 }
@@ -771,7 +850,7 @@ impl OneJevClient {
                 "prompt_string": prompt_str,
                 "multimodal_data": [img_base64]
             },
-            "n_predict": 64,
+            "n_predict": 56,
             "temperature": 0.0,
             "top_k": 1,
             "cache_prompt": true,
@@ -885,6 +964,11 @@ impl OneJevClient {
             raw_ril,
             elapsed_ms: started.elapsed().as_millis() as u64,
         })
+    }
+
+    /// Backend the running local server actually loaded onto (None before first start).
+    pub async fn backend_info(&self) -> Option<ServerBackend> {
+        self.server.lock().await.as_ref().and_then(|s| s.backend.clone())
     }
 
     pub async fn shutdown(&self) {
@@ -1162,6 +1246,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backend_log_distinguishes_gpu_offload_from_cpu_fallback() {
+        let vk = "ggml_vulkan: Found 1 Vulkan devices:\nggml_vulkan: 0 = AMD Radeon\nload_tensors: offloaded 25/25 layers to GPU";
+        let b = parse_backend_log(vk, 99, "768");
+        assert_eq!(b.kind, "vulkan");
+        assert_eq!(b.offloaded_layers, Some((25, 25)));
+        assert!(!b.cpu_fallback);
+        assert!(b.device.contains("ggml_vulkan"));
+
+        let cuda = "ggml_cuda_init: found 1 CUDA devices:\nload_tensors: offloaded 33/33 layers to GPU";
+        assert_eq!(parse_backend_log(cuda, 99, "768").kind, "cuda");
+
+        // Vulkan DLL loaded but zero layers offloaded is a CPU run.
+        let zero = "ggml_vulkan: Found 1 Vulkan devices:\nload_tensors: offloaded 0/25 layers to GPU";
+        let b = parse_backend_log(zero, 99, "768");
+        assert_eq!(b.kind, "cpu");
+        assert!(b.cpu_fallback);
+
+        let cpu = "load_tensors: CPU_Mapped model buffer size = 500 MiB";
+        let b = parse_backend_log(cpu, 99, "768");
+        assert!(b.cpu_fallback);
+        // Explicit -ngl 0 is not a fallback.
+        assert!(!parse_backend_log(cpu, 0, "768").cpu_fallback);
+    }
+
+    #[test]
     fn renders_qev_v2_prompt_and_replaces_image_tag_for_llama_server() {
         let st = render_state(&json!({"goal": "click save", "screen": "<image:1>"}), true, "<__media_test__>");
         assert!(st.contains("<__media_test__>"));
@@ -1200,7 +1309,7 @@ mod tests {
 
     #[test]
     fn dive_vision_uses_high_res_token_budget_and_extracts_bounded_visual_points() {
-        assert_eq!(vision_max_tokens_for(true), "768");
+        assert_eq!(vision_max_tokens_for(true), "384");
         assert_eq!(vision_max_tokens_for(false), "1024");
         let p = build_live_eyes_prompt("GitHub - BUADive", "highlight stars", "<__media__>");
         assert!(p.contains("<__media__>") && p.ends_with("<think>\n\n</think>\n"));
