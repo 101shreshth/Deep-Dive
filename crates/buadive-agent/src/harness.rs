@@ -3410,6 +3410,7 @@ impl AgentHarness {
             let mut last_streamed_sig: Option<String> = None;
             const MAX_STREAMED_CHAIN: usize = 4;
             let mut streamed_in_turn = 0usize;
+            let mut navigation_snapshot = None;
             let mut stream_order_held = false;
             #[cfg(target_os = "linux")]
             let mut early = EarlySteps::default();
@@ -3571,6 +3572,7 @@ impl AgentHarness {
                         if verdict == GateVerdict::Allow {
                             last_streamed_sig = Some(s_sig);
                             streamed_in_turn += 1;
+                            navigation_snapshot = None;
                             #[cfg(target_os = "linux")]
                             early.sent.push(s_act.step.clone());
                             stream_guard.note_dispatched(&s_act.step);
@@ -3665,6 +3667,11 @@ impl AgentHarness {
                                     self.record_snapshot_visit(&s);
                                     exec_gate.note_dom_refreshed();
                                     stream_guard.on_fresh_observation(s.window.hwnd);
+                                    if exec.tool == "switch_tab" && !s.is_sparse && !s.nodes.is_empty()
+                                        && s.window.is_foreground && !buadive_uia::is_self_window(&s.window)
+                                    {
+                                        navigation_snapshot = Some((s_act.seq, s.window.hwnd, Instant::now()));
+                                    }
                                     let url = s.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref());
                                     task_record.observe_live_context(s.window.hwnd, None, url, Some(&s.window.title), None);
                                     last_snap = Some(s);
@@ -4691,6 +4698,18 @@ impl AgentHarness {
                             seq: step_seq,
                         };
                         if exec_gate.already_executed(&step_key) {
+                            continue;
+                        }
+                        if let Some((seq, hwnd, at)) = navigation_snapshot.take()
+                            && seq + 1 == step_seq && idx + 1 == batch_len
+                            && pinned_hwnd.is_none() && !dom_changed_mid_turn
+                            && can_reuse_navigation(&planned, at.elapsed(), hwnd,
+                                buadive_cursor::foreground_window_rect().map(|w| w.0))
+                        {
+                            self.traces.push_event(&run_id, TraceEvent::new(step,
+                                TraceEventKind::LocalDecision, "Reused navigation snapshot",
+                                "The streamed switch already refreshed this foreground window."));
+                            batch_reports.push("- inspect: Current DOM below was captured after switching. Use it directly.".into());
                             continue;
                         }
                         if planned.tool != "done" {
@@ -6641,6 +6660,21 @@ pub(crate) fn chess_board_rect(snap: &UiSnapshot) -> Option<buadive_uia::Rect> {
                 bottom: top + size,
             })
         })
+}
+
+fn can_reuse_navigation(step: &PlannedStep, age: Duration, hwnd: isize, active: Option<isize>) -> bool {
+    step.tool == "inspect" && step.args.as_object().is_some_and(|o| o.is_empty())
+        && age <= Duration::from_millis(200) && hwnd != 0 && active == Some(hwnd)
+}
+
+#[test]
+fn reuse_only_immediate_empty_inspection_on_same_window() {
+    let mut step = PlannedStep { tool: "inspect".into(), args: serde_json::json!({}) };
+    assert!(can_reuse_navigation(&step, Duration::ZERO, 7, Some(7)));
+    assert!(!can_reuse_navigation(&step, Duration::ZERO, 7, Some(8)));
+    assert!(!can_reuse_navigation(&step, Duration::from_millis(201), 7, Some(7)));
+    step.args = serde_json::json!({"target":"Collections"});
+    assert!(!can_reuse_navigation(&step, Duration::ZERO, 7, Some(7)));
 }
 
 fn should_convert_mid_turn_wait(
