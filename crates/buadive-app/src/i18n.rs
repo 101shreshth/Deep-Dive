@@ -452,6 +452,14 @@ pub fn install_cohere_btn(lang: UiLanguage, mb: u64) -> String {
     )
 }
 
+pub fn confirm_delete(lang: UiLanguage, name: &str, size: &str) -> String {
+    t(lang, "Delete {name} ({size}) from this computer?", &[("name", name), ("size", size)])
+}
+
+pub fn could_not_delete(lang: UiLanguage, error: &str) -> String {
+    t(lang, "Could not delete it: {error}", &[("error", error)])
+}
+
 pub fn retry_model_download(lang: UiLanguage, model: &str) -> String {
     t(lang, "Retry {model} download", &[("model", model)])
 }
