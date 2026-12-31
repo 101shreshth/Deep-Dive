@@ -3,6 +3,7 @@
 //! periodic ticking clocks, playback counters, and blinking cursors.
 
 use buadive_uia::{UiNode, UiSnapshot};
+use std::time::{Duration, Instant};
 
 /// Returns true when a UIA text/name value is purely a ticking clock or media timestamp
 /// (e.g. `12:34`, `12:34:56`, `1:05 PM`, `04:19 / 12:00`), so settle watchers ignore it.
@@ -159,10 +160,73 @@ pub fn screen_changes(prev: &UiSnapshot, curr: &UiSnapshot) -> Option<String> {
     changes_by(prev, curr, str::to_string)
 }
 
-/// The same, also ignoring bare numbers. Used once a number proves to be a
-/// running counter.
+/// The same, also ignoring bare numbers.
 pub fn screen_changes_ignoring_counters(prev: &UiSnapshot, curr: &UiSnapshot) -> Option<String> {
     changes_by(prev, curr, without_counters)
+}
+
+/// A value that differs only in bare numbers from what was at the same spot.
+pub struct NumberChange {
+    spot: String,
+    reading: String,
+    line: String,
+}
+
+pub fn number_changes(prev: &UiSnapshot, curr: &UiSnapshot) -> Vec<NumberChange> {
+    let spot = |n: &UiNode| format!("{} {},{}", n.role, n.rect.left, n.rect.top);
+    let before: std::collections::HashMap<String, String> = prev
+        .nodes
+        .iter()
+        .filter_map(|n| Some((spot(n), watch_line(n)?.0)))
+        .collect();
+    let changed = |(i, n): (usize, &UiNode)| {
+        let (key, reading) = watch_line(n)?;
+        let old = before.get(&spot(n))?;
+        if *old == key || without_counters(old) != without_counters(&key) {
+            return None;
+        }
+        let line = match label_before(&curr.nodes, i) {
+            Some(label) => format!("+ {reading} after \"{}\"", label.chars().take(48).collect::<String>()),
+            None => format!("+ {reading}"),
+        };
+        Some(NumberChange { spot: spot(n), reading, line })
+    };
+    curr.nodes.iter().enumerate().filter_map(changed).collect()
+}
+
+/// Tells a number that changed once, such as a new count, from a running
+/// counter, each spot on its own.
+#[derive(Default)]
+pub struct Readings {
+    held: std::collections::HashMap<String, (String, Instant)>,
+    moving: std::collections::HashSet<String>,
+}
+
+impl Readings {
+    /// The changed lines that have now read the same for `hold`.
+    pub fn settled(&mut self, changes: Vec<NumberChange>, now: Instant, hold: Duration) -> Option<String> {
+        let mut settled = Vec::new();
+        for NumberChange { spot, reading, line } in changes {
+            if self.moving.contains(&spot) {
+                continue;
+            }
+            match self.held.get(&spot) {
+                Some((held, since)) if *held == reading => {
+                    if now.duration_since(*since) >= hold {
+                        settled.push(line);
+                    }
+                }
+                Some(_) => {
+                    self.moving.insert(spot);
+                }
+                None => {
+                    self.held.insert(spot, (reading, now));
+                }
+            }
+        }
+        settled.truncate(12);
+        (!settled.is_empty()).then(|| settled.join("\n"))
+    }
 }
 
 /// The name a short value such as "Open" follows, which says what it belongs to.
@@ -284,6 +348,31 @@ mod tests {
         for (before, after) in [("$28.85", "$28.95"), ("Runway 19R", "Runway 1L"), ("Pending", "Declined")] {
             assert!(screen_changes_ignoring_counters(&badge(before), &badge(after)).is_some(), "{after}");
         }
+    }
+
+    #[test]
+    fn a_number_that_holds_is_news_while_a_moving_one_is_not() {
+        let at = |name: &str, top: i32| UiNode {
+            role: "text".into(),
+            name: name.into(),
+            rect: buadive_uia::Rect { left: 0, top, right: 40, bottom: top + 10 },
+            ..Default::default()
+        };
+        let strip = |altitude: &str, wind: &str| UiSnapshot {
+            nodes: vec![at("Altitude", 0), at(altitude, 20), at("Wind", 40), at(wind, 60)],
+            ..Default::default()
+        };
+        let before = strip("4200", "3");
+        let mut readings = Readings::default();
+        let hold = Duration::from_millis(1300);
+        let t0 = Instant::now();
+        let seen = |r: &mut Readings, after: &UiSnapshot, ms| {
+            r.settled(number_changes(&before, after), t0 + Duration::from_millis(ms), hold)
+        };
+        assert_eq!(seen(&mut readings, &strip("4100", "21"), 0), None);
+        assert_eq!(seen(&mut readings, &strip("4000", "21"), 200), None);
+        let report = seen(&mut readings, &strip("3900", "21"), 1400).unwrap();
+        assert_eq!(report, "+ text \"21\" after \"Wind\"");
     }
 
     #[test]

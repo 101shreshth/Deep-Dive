@@ -2812,7 +2812,7 @@ impl ToolExecutor {
             output = match &watched.changes {
                 _ if watched.cancelled => format!("Watch cancelled after {elapsed_ms}ms."),
                 Some(changes) => format!("[SCREEN CHANGED after {elapsed_ms}ms]\n{changes}"),
-                None => format!("No change to the text or values on screen for {elapsed_ms}ms."),
+                None => format!("No change to the text or values on screen for {elapsed_ms}ms (running numbers aside)."),
             };
             aborted_by_user |= watched.cancelled;
             dom_watch_hit = watched.changes.is_some();
@@ -3164,37 +3164,11 @@ impl ToolExecutor {
     ) -> ScreenWatch {
         let deadline = Instant::now() + budget;
         let mut watch = ScreenWatch::default();
-        let mut baseline = None;
-        // Bare numbers that move again while held are counters, not events.
-        let mut ignore_counters = false;
-        let mut number_change: Option<(String, Instant)> = None;
-        // A change since the model's own view counts, over the part of the page it saw.
-        if let Some(observed) = observed.filter(|_| observed_is_current) {
-            // The same cap as the view compared against: a smaller one drops text
-            // and reports it as gone.
-            let cap = if observed.nodes.len() > VIEW_NODES { WATCH_NODES } else { VIEW_NODES };
-            watch.snapshots += 1;
-            if let Ok(now) = self.uia.snapshot_foreground(cap).await {
-                watch.changes = crate::settle::screen_changes(observed, &now);
-                let numbers_only = watch.changes.is_some()
-                    && crate::settle::screen_changes_ignoring_counters(observed, &now).is_none();
-                if watch.changes.is_some() && !numbers_only {
-                    watch.latest = Some(now);
-                    return watch;
-                }
-                if numbers_only && next_poll(cancel_hub, uia_rev.as_deref_mut(), COUNTER_HOLD.min(budget)).await {
-                    watch.snapshots += 1;
-                    if let Ok(later) = self.uia.snapshot_foreground(cap).await {
-                        if crate::settle::screen_changes(&now, &later).is_none() {
-                            watch.latest = Some(later);
-                            return watch;
-                        }
-                        ignore_counters = true;
-                    }
-                }
-                watch.changes = None;
-            }
-        }
+        let observed = observed.filter(|_| observed_is_current);
+        // The model's view was captured at VIEW_NODES: a different size would
+        // report text as appearing or disappearing.
+        let mut baseline = observed.cloned();
+        let mut readings = crate::settle::Readings::default();
         // A difference must be seen twice, so a page caught mid-render does not count.
         let mut seen = false;
         loop {
@@ -3203,39 +3177,26 @@ impl ToolExecutor {
                 break;
             }
             watch.snapshots += 1;
-            if let Ok(snap) = self.uia.snapshot_foreground(WATCH_NODES).await {
+            if let Ok(snap) = self.uia.snapshot_foreground(VIEW_NODES).await {
                 match baseline.as_ref() {
                     None => baseline = Some(snap.clone()),
                     Some(before) => {
-                        let full = crate::settle::screen_changes(before, &snap);
-                        let steady = crate::settle::screen_changes_ignoring_counters(before, &snap);
-                        let numbers_only = full.is_some() && steady.is_none();
-                        let changed = if ignore_counters { steady } else { full };
-                        match changed {
-                            Some(changes) if numbers_only => {
-                                seen = false;
-                                match &number_change {
-                                    Some((held, since)) if *held == changes => {
-                                        if since.elapsed() >= COUNTER_HOLD {
-                                            watch.changes = Some(changes);
-                                            watch.latest = Some(snap);
-                                            break;
-                                        }
-                                    }
-                                    Some(_) => ignore_counters = true,
-                                    None => number_change = Some((changes, Instant::now())),
-                                }
+                        if crate::settle::screen_changes_ignoring_counters(before, &snap).is_some() {
+                            if seen {
+                                watch.changes = crate::settle::screen_changes(before, &snap);
                             }
-                            Some(changes) if seen => {
-                                watch.changes = Some(changes);
-                                watch.latest = Some(snap);
-                                break;
-                            }
-                            changed => seen = changed.is_some(),
+                            seen = true;
+                        } else {
+                            seen = false;
+                            let numbers = crate::settle::number_changes(before, &snap);
+                            watch.changes = readings.settled(numbers, Instant::now(), COUNTER_HOLD);
                         }
                     }
                 }
                 watch.latest = Some(snap);
+                if watch.changes.is_some() {
+                    break;
+                }
             }
             let now = Instant::now();
             if now >= deadline {
