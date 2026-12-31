@@ -456,6 +456,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("The shortcut toggles listening. Stop cancels the task.", "按快捷键可随时切换麦克风开关，停止按钮或 Esc 可中止任务。"),
     ("Thinking", "思考"),
     ("Thinking  ·  {thinking}", "思考中  ·  {thinking}"),
+    ("This computer has the memory for {model}, which makes fewer mistakes than Nano.", "本机内存足以运行 {model}，它的识别错误比 Nano 更少。"),
     ("Thought", "思考"),
     ("Timeline", "时间线"),
     ("TinyASR (Bengali)", "TinyASR（孟加拉语）"),

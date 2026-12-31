@@ -456,6 +456,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("The shortcut toggles listening. Stop cancels the task.", "শর্টকাট মাইক চালু/বন্ধ করে। Stop কাজ বাতিল করে।"),
     ("Thinking", "ভাবছে"),
     ("Thinking  ·  {thinking}", "ভাবছে  ·  {thinking}"),
+    ("This computer has the memory for {model}, which makes fewer mistakes than Nano.", "এই কম্পিউটারে {model} চালানোর মতো মেমরি আছে, যা Nano-র চেয়ে কম ভুল করে।"),
     ("Thought", "ভাবনা"),
     ("Timeline", "টাইমলাইন"),
     ("TinyASR (Bengali)", "TinyASR (বাংলা)"),

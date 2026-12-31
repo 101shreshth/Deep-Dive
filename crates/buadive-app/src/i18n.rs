@@ -92,6 +92,15 @@ pub fn speech_help(lang: UiLanguage, model: SpeechModel) -> &'static str {
     tr(lang, en)
 }
 
+/// Says a larger, more accurate speech model fits this computer.
+pub fn better_model_for_memory(lang: UiLanguage, model: SpeechModel) -> String {
+    t(
+        lang,
+        "This computer has the memory for {model}, which makes fewer mistakes than Nano.",
+        &[("model", speech_display_name(lang, model))],
+    )
+}
+
 /// Localized model + reasoning effort label (e.g. `"Gemini Helium · Low"` / `"Gemini Helium · 低"`).
 pub fn model_effort_label(lang: UiLanguage, cfg: &AppConfig) -> String {
     let model_name = cfg.model_display_name();
