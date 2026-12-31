@@ -2418,6 +2418,18 @@ mod tests {
     }
 
     #[test]
+    fn typing_spaces_keeps_the_draft_local_by_default() {
+        let mut state = CompanionState::preview_demo();
+        state.goal_edit = TextEdit::new("open the document ");
+        state.handle_goal_changed();
+        assert!(!state.text_steerer.has_started());
+        assert_eq!(state.goal_edit.text, "open the document ");
+        state.cfg_snapshot.live_word_steer = true;
+        state.handle_goal_changed();
+        assert!(state.text_steerer.has_started());
+    }
+
+    #[test]
     fn home_arrow_stays_centered_and_submits_by_accessible_name() {
         for size in [(1140., 720.), (390., 700.)] {
             let mut state = CompanionState::preview_demo();
