@@ -572,17 +572,16 @@ impl ToolExecutor {
                 } else {
                     // 2. Check open non-self desktop windows (e.g. Dia/Chrome for "browser",
                     //    Paint, Blender, File Explorer, T3 Code — including projects named BUADive!).
-                    let matched_win = if labeled.is_some() {
-                        labeled
+                    let wins = match labeled {
+                        Some(win) => vec![win],
+                        None => self.uia.list_windows().await.unwrap_or_default(),
+                    };
+                    let matched_win = if is_generic_browser {
+                        best_browser_window(wins.clone())
                     } else {
-                        let wins = self.uia.list_windows().await.unwrap_or_default();
-                        if is_generic_browser {
-                            best_browser_window(wins.clone())
-                        } else {
-                            wins.iter()
-                                .find(|w| !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low))
-                                .cloned()
-                        }
+                        wins.iter()
+                            .find(|w| !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low))
+                            .cloned()
                     };
                     if let Some(win) = matched_win {
                         manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
