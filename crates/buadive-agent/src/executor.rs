@@ -1029,6 +1029,7 @@ impl ToolExecutor {
                     },
                 };
 
+                let looked_up: Option<UiNode>;
                 let mut matched_node: Option<&UiNode> = last_snap.and_then(|s| s.find_node(id, name));
                 let number_hit = if matched_node.is_none() {
                     args.get("number")
@@ -1043,6 +1044,20 @@ impl ToolExecutor {
                     }
                 }
                 explicit_xy = explicit_xy.or_else(|| number_hit.as_ref().map(|(_, c)| c.center()));
+                // A named control past the snapshot's node cap is still in the live tree:
+                // asking UIA takes milliseconds, visual grounding takes seconds.
+                looked_up = match name.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(label) if matched_node.is_none() && explicit_xy.is_none() && window != 0 => {
+                        let roles = ["btn", "link", "tab", "menu", "item", "chk", "rad", "combo"];
+                        self.uia
+                            .query_controls(window, roles.map(String::from).to_vec(), Some(label.into()), 24)
+                            .await
+                            .ok()
+                            .and_then(|found| only_exact_match(found, label))
+                    }
+                    _ => None,
+                };
+                matched_node = matched_node.or(looked_up.as_ref());
                 // Dive-Vision 2-Stage Foveated Local Hands: when `visual` is requested (or a `name`
                 // isn't in UIA) and local `Dive-Vision-0.8B` has vision ready, ground via 480p
                 // coarse + 1:1 native 448x448 crop zoom locally with zero cloud screenshot upload!
@@ -6112,6 +6127,32 @@ fn foveated_crop_clamps_to_negative_multi_monitor_and_edge_bounds() {
     // Center point: exact 448x448 tile around center
     let mid = compute_foveated_crop((2880, -540), mon, 448);
     assert_eq!(mid, (2656, -764, 3104, -316));
+}
+
+/// The one enabled, unprotected control named exactly `label`, if there is only one.
+fn only_exact_match(found: Vec<UiNode>, label: &str) -> Option<UiNode> {
+    let mut exact = found.into_iter().filter(|n| {
+        n.is_enabled
+            && !n.is_protected
+            && !n.rect.is_empty()
+            && n.name.trim().eq_ignore_ascii_case(label)
+    });
+    let first = exact.next()?;
+    exact.next().is_none().then_some(first)
+}
+
+#[test]
+fn a_looked_up_control_must_match_exactly_and_uniquely() {
+    let node = |name: &str, is_enabled: bool| UiNode {
+        name: name.into(),
+        is_enabled,
+        rect: buadive_uia::Rect { left: 0, top: 0, right: 10, bottom: 10 },
+        ..Default::default()
+    };
+    let found = |nodes: Vec<UiNode>| only_exact_match(nodes, "Next page").map(|n| n.name);
+    assert_eq!(found(vec![node("Next page of orders", true), node("Next Page", true)]).as_deref(), Some("Next Page"));
+    assert_eq!(found(vec![node("Next page", true), node("Next page", true)]), None);
+    assert_eq!(found(vec![node("Next page", false)]), None);
 }
 
 // A scrollable document is interactive in UIA, but its center is unrelated
