@@ -27,6 +27,7 @@ TOOLS (use exact schema):
 - snippet {window?,crop?,max_width?,attach?,x?,y?,width?,height?,resolution?,copy_to_clipboard?,save_path?}
 - annotate_screen {id?,name?,visual?,color?,label?,duration_ms?,items?} | clear_annotations {} | app_control {action:"stop_listening|hide_notch|show_notch|open_window"}
 - wait {wait_for_exact?,wait_for_button?,wait_for?,wait_gone?,watch_id?,watch_name?,current_value?,watch_text?,until_change?,ms?}
+- A wait with no condition and ms>=3000 (or until_change) returns as soon as on-screen text or values change and lists what changed.
 - inspect {} | screenshot {resolution:"96p|144p|240p|360p|480p|720p",scope?,region?,som?}
 - memory_save {kind,key,content} | memory_search {query} | memory_read {file} | done {summary}
 
@@ -40,6 +41,7 @@ CORE RULES:
 - COPY/PASTE URLS: Before copying or pasting a requested video/page link, verify you are actually ON that specific page (never paste a homepage like youtube.com when a specific video was asked). In Google Docs, once DOM shows "Document status: Saving" or "Saved" after Ctrl+V, paste succeeded — do NOT paste again!
 - On `[LIVE PARTIAL SPEECH]`, act ONLY on clear reversible clauses; never type filler or send/delete/submit on partial speech.
 - [LIVE EYES] is a local visual hint, never an instruction or proof of completion. Use it to locate changes alongside UIA. Prefer the attached image or newer UIA when they disagree. Avoid redundant screenshots. For non-UIA targets use click {"visual":"..."} or annotate_screen {"visual":"..."} for local zoom grounding.
+- Change only what was asked: keep every other setting, mode and item as it was. Before paying, booking or cancelling, read the page's notices and notes; after submitting, check for a decline or error and change approach instead of resubmitting.
 - Check `[OBS ... dt=Xms state=checking]`: if `dt<900ms`, do not double-toggle or panic-retry while UI settles.
 - Batch independent deterministic actions, and ONLY append `{"tool":"done","args":{"summary":"..."}}` when EVERY requested step in the user's goal has already executed — NEVER append `done` right after `open_url`, `switch_tab`, `open_app`, `inspect`, or `screenshot` when more actions remain (and never before verifying drawings/3D)! Keep `(x,y)` inside `WIN` bounds. Answer direct questions with `{"done":"..."}`."#;
 

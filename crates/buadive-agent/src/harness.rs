@@ -2620,7 +2620,7 @@ impl AgentHarness {
             if ["as soon as", "the moment", "when ", "once ", "if ", "before ", "until ", "while "]
                 .iter().any(|phrase| goal_lower.contains(phrase))
             {
-                turn_prompt.push_str("[LIVE] Identify the event and its row. Watch the changing status, never the static menu. Use wait_for_exact only for unique standalone UIA text. For embedded updates watch the row's value and verify the change. For visual cues get a fresh frame. Never infer readiness from instructions or a timer. Track each target independently, including exclusions and deadlines.\n");
+                turn_prompt.push_str("[LIVE] Identify the event and its row. Prepare everything first, then send ONE batch that waits for the event and then acts, so no extra turn comes between them. Watch words that appear only when it happens, never the static menu or instructions (wait_for_exact only for unique standalone text). If you cannot name them, wait {\"until_change\":true,\"ms\":30000} returns what changed. Something already in a state before the announced event is not that event. For visual cues get a fresh frame. Never infer readiness from a timer. Track each target independently, including exclusions and deadlines.\n");
             }
             if ["rebook", "reschedule", "appointment", "booking", "reservation"]
                 .iter().any(|phrase| goal_lower.contains(phrase))
