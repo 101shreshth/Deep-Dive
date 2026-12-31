@@ -593,7 +593,8 @@ pub(crate) fn revises_plan(planned_for: &SteerEvent, ev: &SteerEvent) -> bool {
         && ev.utterance == planned_for.utterance;
     if same_utterance {
         let prev = norm_words(&planned_for.text);
-        let next = norm_words(&ev.text);
+        let clause = revised_clause(&ev.text);
+        let next = norm_words(clause.as_deref().unwrap_or(&ev.text));
         if prev.is_empty() || next.is_empty() || prev == next {
             return false;
         }
@@ -657,7 +658,7 @@ fn extract_abandonment_pivot(raw_text: &str, normalized: &str) -> Option<Option<
         if !matched {
             continue;
         }
-        let pos = normalized.find(marker).unwrap_or(0);
+        let Some(pos) = normalized.find(marker) else { return Some(None) };
         let tail = normalized[pos + marker.len()..]
             .trim_start_matches([' ', ',', '.', '?', '!'])
             .trim();
@@ -678,6 +679,11 @@ fn extract_abandonment_pivot(raw_text: &str, normalized: &str) -> Option<Option<
         return Some(Some(preserved));
     }
     None
+}
+
+pub(crate) fn revised_clause(raw: &str) -> Option<String> {
+    strip_mid_sentence_reversal(raw)
+        .or_else(|| extract_abandonment_pivot(raw, &clean(raw)).flatten())
 }
 
 pub(crate) fn is_draft_qualifier(text: &str) -> bool {
@@ -1006,10 +1012,13 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
         return match pivot {
             None => Some(Change::Discard),
             Some(tail) => {
-                let tail_norm = clean(&tail);
+                // A revised ASR tail after the same pivot edits the ongoing request.
+                let previous = norm_words(&active.text);
+                let revised = norm_words(&tail);
                 if same_live_utterance
-                    && !active_clean.is_empty()
-                    && (tail_norm == active_clean || tail_norm.starts_with(&active_clean))
+                    && !previous.is_empty()
+                    && (revised.starts_with(&previous)
+                        || (previous.len() >= 2 && revised.starts_with(&previous[..2])))
                 {
                     return None;
                 }

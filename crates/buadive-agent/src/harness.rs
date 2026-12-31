@@ -6133,6 +6133,7 @@ impl AgentHarness {
                         ),
                     ),
                 );
+                notes.retain(|note| !note.starts_with("[LIVE USER STEER]"));
                 notes.push(format!("[LIVE USER STEER]: Full cumulative goal is now: \"{}\"", input.text));
             }
             SteerSource::DomChange => {
@@ -6231,7 +6232,7 @@ fn apply_cumulative_voice_update(
         return;
     }
     if same_utterance {
-        let effective_text = crate::agenda::strip_mid_sentence_reversal(&ev.text)
+        let effective_text = agenda::revised_clause(&ev.text)
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| ev.text.clone());
         let merged = merge_voice_clauses(committed_prefix, &effective_text);
@@ -7644,6 +7645,18 @@ mod tests {
             apply_cumulative_voice_update(&mut goal, &mut prefix, &e);
         }
         assert_eq!(goal.text, "Tell it to review my logs. In the prompt, don't press enter yet.");
+    }
+
+    #[test]
+    fn revised_pivot_does_not_restart_every_partial() {
+        let mut goal = SteerEvent::voice_partial("uh, copy all of See more.", "", 6).in_session(1).in_utterance(9);
+        let mut prefix = String::new();
+        for tail in ["uh, copy all of model", "uh, copy all of the model names and go back"] {
+            let e = SteerEvent::voice_partial(format!("Or, you know what, {tail}"), "", 8).in_session(1).in_utterance(9);
+            assert!(agenda::route(&goal, &e).is_none());
+            apply_cumulative_voice_update(&mut goal, &mut prefix, &e);
+            assert_eq!(goal.text, tail);
+        }
     }
 
     #[test]
