@@ -200,13 +200,20 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
         return Ok(format!("{} is signed in.", kind.short_name()));
     }
     let mut args = auth_args(kind, logout)?;
+    // Retry only on the next explicit sign-in click. An exit code of 1 may also
+    // mean the person cancelled the picker, so never reopen it automatically.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RETRY_SHARED: AtomicBool = AtomicBool::new(false);
+    let retry_shared = *kind == ProviderKind::OpenCode && !logout
+        && RETRY_SHARED.swap(false, Ordering::Relaxed);
     // A stale OpenCode background service can stall the integration picker.
     // Older CLIs lack --standalone, so only use it when advertised.
-    if *kind == ProviderKind::OpenCode && !logout && opencode_standalone(&path).await {
+    if *kind == ProviderKind::OpenCode && !logout && !retry_shared && opencode_standalone(&path).await {
         args.push("--standalone");
     }
     // The vendor owns the interactive OAuth browser/device flow. Never put
     // tokens in the UI, command line, trace, or the parent process environment.
+    let standalone = args.contains(&"--standalone");
     let env = account_env(kind, id)?;
     #[cfg(windows)]
     let needs_console = matches!(kind, ProviderKind::OpenCode | ProviderKind::Antigravity);
@@ -229,6 +236,10 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
             }
         }
     };
+    if standalone && exit == Some(1) {
+        RETRY_SHARED.store(true, Ordering::Relaxed);
+        anyhow::bail!("OpenCode private login exited with code 1. Choose Sign in again to try the normal OpenCode service, or run opencode auth login in a terminal. Local models need no login.");
+    }
     let confirmed = signed_in(kind, &path, id).await;
     ensure!(confirmed.map_or(exit == Some(0), |yes| yes != logout), unfinished(kind, logout, exit));
     let label = match (logout, confirmed) {
