@@ -40,6 +40,21 @@ pub fn live_eyes_resolution() -> buadive_cursor::ScreenResolution {
     }
 }
 
+/// Focus the local reader on a compact visual change. Preserve a full window
+/// for scene transitions, distant changes and two-frame shadow predictions.
+fn detail_region(
+    delta: &buadive_cursor::cv_watch::FrameDelta,
+    bounds: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    if delta.is_widespread() || delta.changed_tiles == 0 {
+        return None;
+    }
+    let pad = (bounds.3 / 24).clamp(24, 96);
+    let rect = delta.dirty_bbox_screen(bounds, pad, None)?;
+    let area = |w: i32, h: i32| i64::from(w) * i64::from(h);
+    (area(rect.2, rect.3) * 2 <= area(bounds.2, bounds.3)).then_some(rect)
+}
+
 #[derive(Debug, Clone)]
 pub struct LiveVisualEyes {
     pub hwnd: isize,
@@ -591,6 +606,23 @@ mod tests {
         assert!(ring.fresh_visual_eyes(0, Duration::from_secs(4)).is_some());
         assert!(ring.fresh_visual_eyes(99, Duration::from_secs(4)).is_none());
         assert!(ring.fresh_visual_eyes(42, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn local_reader_zooms_only_on_contained_changes() {
+        use buadive_cursor::cv_watch::FrameDelta;
+        let bounds = (-1600, -900, 1600, 900);
+        let mut d = FrameDelta { changed_tiles: 1, dirty_mask: 1, ..Default::default() };
+        let (x, y, w, h) = detail_region(&d, bounds).unwrap();
+        assert_eq!((x, y), (-1600, -900));
+        assert!(w >= 200 && h >= 150 && w < 640 && h < 360);
+        d.window_switched = true;
+        assert!(detail_region(&d, bounds).is_none());
+        d.window_switched = false;
+        d.dirty_mask |= 1 << 47;
+        d.changed_tiles = 2;
+        assert!(detail_region(&d, bounds).is_none());
+        assert!(detail_region(&FrameDelta::default(), bounds).is_none());
     }
 
     #[test]
