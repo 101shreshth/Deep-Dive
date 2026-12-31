@@ -32,6 +32,7 @@ fn event(n: u64, goal: &str) -> SteerEvent {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Scenario {
+    Replan,
     Nested,
     #[cfg(target_os = "linux")]
     Ignored,
@@ -77,6 +78,7 @@ async fn resume_discard_and_stop_during_interruptions() {
     .await
     .unwrap();
     for scenario in [
+        Scenario::Replan,
         Scenario::Nested,
         #[cfg(target_os = "linux")]
         Scenario::Ignored,
@@ -111,6 +113,7 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
 
     let server = async {
         let requests = match scenario {
+            Scenario::Replan => 4,
             Scenario::Nested => 5,
             Scenario::Discard => 3,
             #[cfg(target_os = "linux")]
@@ -140,6 +143,12 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 .or_else(|| last_msg["content"][0]["text"].as_str())
                 .unwrap();
             let decision = match n {
+                0..=2 if scenario == Scenario::Replan => json!({"steps":[{"tool":"inspect","args":{}}]}),
+                3 if scenario == Scenario::Replan => {
+                    assert!(prompt.contains("[REPLAN]"), "missing strategy change after idle observations");
+                    assert!(prompt.contains("Check the first item"));
+                    json!({"done":"First item checked"})
+                }
                 _ if scenario == Scenario::Quota => json!(
                     "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h13m56s."
                 ),
@@ -200,7 +209,7 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 .write_all(response.as_bytes())
                 .await
                 .unwrap();
-            if n == 0 && !matches!(scenario, Scenario::Quota | Scenario::Malformed) {
+            if n == 0 && !matches!(scenario, Scenario::Replan | Scenario::Quota | Scenario::Malformed) {
                 while let Ok((_, e)) = trace.recv().await {
                     if e.title == "Tool: wait" {
                         hub.send(event(2, "Check the second item"));
@@ -251,6 +260,11 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
         assert!(!run.events.iter().any(|e| e.title == "Interruption completed"));
         assert!(!result.history.iter().any(|turn| turn.summary.contains("IGNORE_SPEECH")));
         assert_eq!(harness.status().output_text, "First item checked");
+    }
+    if scenario == Scenario::Replan {
+        assert_eq!(run.events.iter().filter(|e| e.title == "Replanning unfinished request").count(), 1);
+        assert!(!run.events.iter().any(|e| e.title == "No progress"));
+        return;
     }
     if scenario == Scenario::Discard {
         assert!(
