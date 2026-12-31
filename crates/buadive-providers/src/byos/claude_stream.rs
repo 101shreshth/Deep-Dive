@@ -417,6 +417,19 @@ impl WarmClaudeClient {
         LiveClaudeProcess::spawn(self, model, effort).await
     }
 
+    /// Whether there is history for the next turn to continue.
+    pub async fn has_conversation(&self) -> bool {
+        !self.history.lock().await.is_empty()
+    }
+
+    /// Makes the next turn start over in a process of its own.
+    pub async fn forget_conversation(&self) {
+        self.history.lock().await.clear();
+        if let Some(proc) = self.active.lock().await.take() {
+            proc.shutdown().await;
+        }
+    }
+
     pub async fn cancel_active_turn(&self) {
         if let Some(proc) = self.active.lock().await.take() {
             tokio::spawn(async move {
