@@ -27,6 +27,11 @@ fn clip(s: &str, limit: usize) -> String {
 }
 
 impl Recall {
+    pub fn discard(&mut self, goal: &str) {
+        let goal = clip(goal, 2048);
+        self.entries.retain(|e| e.goal != goal);
+    }
+
     pub fn remember(&mut self, goal: &str, result: Option<&str>) {
         let goal = clip(goal, 2048);
         if goal.is_empty() || crate::agenda::is_destructive_goal(&goal) {
@@ -161,6 +166,18 @@ mod tests {
                 .contains("interrupted or unresolved")
         );
         assert!(Recall::default().render("continue", true).is_empty());
+    }
+
+    #[test]
+    fn cancelled_instructions_are_not_candidates_for_continue() {
+        let mut r = Recall::default();
+        r.remember("Review the build", None);
+        r.remember("Check the old report", None);
+        r.discard("Check the old report");
+        r.remember("Delete the original file", None);
+        let prompt = r.render("continue", true);
+        assert!(prompt.contains("Review the build"));
+        assert!(!prompt.contains("old report") && !prompt.contains("Delete"));
     }
 
     #[test]

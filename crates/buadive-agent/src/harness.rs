@@ -846,8 +846,12 @@ impl AgentHarness {
                 final_summary = "Cancelled by user.".into();
                 break;
             }
+            pending.retain(|old| {
+                let keep = old.status.is_pending();
+                if !keep { recall.discard(&old.input.text); }
+                keep
+            });
             if let Some(change) = transition.take() {
-                pending.retain(|old| old.status.is_pending());
                 bot_game = None;
                 #[cfg(target_os = "linux")]
                 { cookie_opened = false; }
@@ -881,6 +885,7 @@ impl AgentHarness {
                         if !pending.is_empty() {
                             let index = if matches!(change, Change::DropOriginal) { 0 } else { pending.len() - 1 };
                             let old = pending.remove(index);
+                            recall.discard(&old.input.text);
                             if old.status.claim() {
                                 log("Discarded paused task", &old.input.text);
                             }
@@ -902,6 +907,7 @@ impl AgentHarness {
                             log("Interruption completed", &final_summary);
                             self.live_status.write().publish_reply(&final_summary);
                         } else {
+                            recall.discard(&input.text);
                             log("Discarded current task", &input.text);
                         }
                         let mut next_restore = None;
@@ -965,6 +971,7 @@ impl AgentHarness {
                         // D4.2: Never stash a destructive, completed, closed-app, or stale task onto the paused stack!
                         if agenda::clears_pending_on_replace(&next.text) {
                             for old in pending.drain(..) {
+                                recall.discard(&old.input.text);
                                 log("Retired abandoned paused task", &old.input.text);
                             }
                         } else if last_snap.as_ref().is_some_and(|s| crate::local::navigation_reached(&input.text, s)) {
@@ -1009,11 +1016,20 @@ impl AgentHarness {
                     }
                     Change::Replace(next) => {
                         log("Replaced task", &input.text);
+                        // Navigation can be a detour to the work a user just described.
+                        // Preserve the request as context only, without scheduling a resume.
+                        if input.is_final && !agenda::is_ephemeral_paused_goal(&input.text)
+                            && ["go back", "return to ", "switch back to "].iter()
+                                .any(|p| next.text.trim().to_ascii_lowercase().starts_with(p))
+                        {
+                            recall.remember(&input.text, None);
+                        }
                         let is_consecutive_scroll = crate::local::is_scroll_command(&input.text)
                             && crate::local::is_scroll_command(&next.text);
                         if !is_consecutive_scroll {
                             if agenda::clears_pending_on_replace(&next.text) {
                                 for old in pending.drain(..) {
+                                    recall.discard(&old.input.text);
                                     log("Retired abandoned paused task", &old.input.text);
                                 }
                             } else {
