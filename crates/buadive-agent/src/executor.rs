@@ -1422,7 +1422,10 @@ impl ToolExecutor {
                     } else {
                         match self.uia.toggle(&node.id).await {
                             Ok(res) if res.used_pattern => output = res.message,
-                            _ => {
+                            // A failed readback may follow a successful dispatch.
+                            // A fallback click could undo the change.
+                            Err(err) => return Err(err),
+                            Ok(_) => {
                                 let (cx, cy) = node.center();
                                 check_pointer_fallback()?;
                                 mouse_click(window, cx, cy, false, false)?;

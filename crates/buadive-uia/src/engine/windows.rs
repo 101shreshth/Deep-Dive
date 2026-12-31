@@ -28,7 +28,7 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern, IUIAutomationScrollPattern,
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
-    ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
+    ToggleState_Off, ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
     UIA_AutomationIdPropertyId,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
@@ -521,7 +521,7 @@ fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Opt
         }
         if actions.contains(&UiAction::Toggle) {
             if let Some(t) = get_cached_i32(elem, UIA_ToggleToggleStatePropertyId) {
-                states.push(if t == ToggleState_On.0 { "checked" } else { "unchecked" });
+                states.push(toggle_label(t));
             }
         }
         if actions.contains(&UiAction::Select)
@@ -807,6 +807,23 @@ fn exec_set_value(
     })
 }
 
+fn toggle_label(state: i32) -> &'static str {
+    if state == ToggleState_On.0 {
+        "checked"
+    } else if state == ToggleState_Off.0 {
+        "unchecked"
+    } else {
+        "indeterminate"
+    }
+}
+
+#[test]
+fn mixed_state_is_not_an_unchecked_box() {
+    assert_eq!(toggle_label(ToggleState_Off.0), "unchecked");
+    assert_eq!(toggle_label(ToggleState_On.0), "checked");
+    assert_eq!(toggle_label(2), "indeterminate");
+}
+
 fn exec_toggle(
     cache: &HashMap<String, (IUIAutomationElement, Rect)>,
     id: &str,
@@ -817,10 +834,35 @@ fn exec_toggle(
     unsafe {
         if let Ok(unk) = elem.GetCurrentPattern(UIA_TogglePatternId) {
             if let Ok(pat) = unk.cast::<IUIAutomationTogglePattern>() {
+                let before = pat.CurrentToggleState().context("Read checkbox before toggle")?;
                 pat.Toggle()?;
+                // Chromium can acknowledge Toggle before the updated accessibility
+                // state arrives. Poll the same element without dispatching again.
+                let mut after = pat.CurrentToggleState().ok();
+                for delay in [16, 32, 64, 96] {
+                    if after.is_some_and(|state| state != before) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    after = pat.CurrentToggleState().ok();
+                }
+                let message = match after {
+                    Some(state) if state != before => {
+                        format!("Toggled {id}: {} -> {}", toggle_label(before.0), toggle_label(state.0))
+                    }
+                    Some(_) => return Err(anyhow!(
+                        "Toggle {id} sent but no state change verified (was {}). Inspect the exact option before saving or retrying.",
+                        toggle_label(before.0)
+                    )),
+                    // Pages often rebuild a control when it changes, which drops the old element.
+                    None => format!(
+                        "Toggle {id} sent (was {}). The control was rebuilt, so confirm its state in the current DOM.",
+                        toggle_label(before.0)
+                    ),
+                };
                 return Ok(UiaActionResult {
                     used_pattern: true,
-                    message: format!("Toggled {}", id),
+                    message,
                     center: Some(rect.center()),
                 });
             }
