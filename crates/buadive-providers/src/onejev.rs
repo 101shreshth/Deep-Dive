@@ -374,10 +374,12 @@ pub fn parse_backend_log(log: &str, requested_ngl: u32, image_max_tokens: &str) 
     } else {
         None
     };
-    let layers_on_gpu = offloaded.is_some_and(|(a, _)| a > 0);
-    let kind = match gpu_kind {
-        Some(k) if layers_on_gpu || offloaded.is_none() => k,
-        _ => "cpu",
+    // Device enumeration alone does not prove that layers were placed there.
+    let kind = match offloaded {
+        Some((0, _)) => "cpu",
+        Some(_) => gpu_kind.unwrap_or("gpu"),
+        None if requested_ngl == 0 => "cpu",
+        None => "unknown",
     };
     ServerBackend {
         kind: kind.into(),
@@ -498,6 +500,8 @@ impl OneJevClient {
             threads.to_string(),
             "-ngl".into(),
             ngl,
+            "-lv".into(),
+            "4".into(),
             "--no-webui".into(),
         ];
         let has_vision = if let Some(ref mm) = status.mmproj_path {
@@ -512,23 +516,36 @@ impl OneJevClient {
             false
         };
 
-        // Capture startup stderr so the real compute backend can be verified and logged.
-        let log_path = std::env::temp_dir().join(format!("buadive-llama-server-{port}.log"));
         let mut cmd = Command::new(&exe);
         cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(match std::fs::File::create(&log_path) {
-                Ok(f) => Stdio::from(f),
-                Err(_) => Stdio::null(),
-            })
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn {} for OneJev-0.8B", exe.display()))?;
+        // Drain continuously but only retain startup diagnostics in memory.
+        let startup = Arc::new(Mutex::new(Some(String::new())));
+        if let Some(stderr) = child.stderr.take() {
+            let startup = startup.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, BufReader};
+                let mut pipe = BufReader::new(stderr);
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = pipe.read(&mut buf).await {
+                    if n == 0 { break; }
+                    if let Some(log) = startup.lock().await.as_mut() {
+                        if log.len() < 512 * 1024 {
+                            log.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
+                    }
+                }
+            });
+        }
         *guard = Some(RunningOneJevServer {
             child,
             port,
@@ -555,7 +572,7 @@ impl OneJevClient {
                         .ok()
                         .and_then(|v| v.trim().parse().ok())
                         .unwrap_or(99);
-                    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+                    let log = startup.lock().await.take().unwrap_or_default();
                     let backend = parse_backend_log(&log, requested_ngl, &max_img_tokens_log);
                     if backend.cpu_fallback {
                         tracing::warn!(?backend, "llama-server runs on CPU although GPU offload was requested; Live Eyes will be slow");
@@ -1265,7 +1282,11 @@ mod tests {
 
         let cpu = "load_tensors: CPU_Mapped model buffer size = 500 MiB";
         let b = parse_backend_log(cpu, 99, "768");
-        assert!(b.cpu_fallback);
+        assert_eq!(b.kind, "unknown");
+        assert!(!b.cpu_fallback);
+        for log in ["", "ggml_vulkan: Found 1 Vulkan devices:"] {
+            assert_eq!(parse_backend_log(log, 99, "384").kind, "unknown");
+        }
         // Explicit -ngl 0 is not a fallback.
         assert!(!parse_backend_log(cpu, 0, "768").cpu_fallback);
     }
