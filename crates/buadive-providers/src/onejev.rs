@@ -872,10 +872,9 @@ impl OneJevClient {
         self.post_ril_completion(port, body, started, Some(target_rect)).await
     }
 
-    /// Mode D (`Dive-Vision-0.8B` Continuous Eyes): produces one ultra-compact factual scene
-    /// summary (`<=48` tokens, zero-think) from a live `480p` frame so ANY main model immediately
-    /// sees popups, loading spinners, visual icons/badges, and layout state in `0 ms` without
-    /// wasting a cloud screenshot turn!
+    /// Mode D (`Dive-Vision-0.8B` Continuous Eyes): one factual scene line (zero-think) from a
+    /// live `480p` frame or changed region, offered to the main model as an untrusted hint.
+    /// Full lines run about 45 tokens, so the model card's budget of 64 is used.
     pub async fn describe_screen_live(
         &self,
         win_title: &str,
@@ -897,7 +896,7 @@ impl OneJevClient {
                 "prompt_string": prompt_str,
                 "multimodal_data": [img_base64]
             },
-            "n_predict": 32,
+            "n_predict": 64,
             "temperature": 0.0,
             "top_k": 1,
             "cache_prompt": true,
@@ -922,14 +921,8 @@ impl OneJevClient {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .trim();
-        // An incomplete final field can invert a state claim. Keep only complete
-        // fields when generation ended at the token limit.
-        let raw = if val["stopped_limit"] == true || val["stop_type"] == "limit" {
-            raw.rsplit_once('|').map(|(complete, _)| complete).unwrap_or("")
-        } else {
-            raw
-        };
-        let clean = sanitize_live_eye_summary(raw);
+        let cut = val["stopped_limit"] == true || val["stop_type"] == "limit";
+        let clean = sanitize_live_eye_summary(raw, goal_hint, cut);
         if clean.is_empty() {
             return Err(anyhow!("Dive-Vision live eyes returned empty summary"));
         }
@@ -1038,8 +1031,8 @@ fn pick_free_loopback_port() -> Result<u16> {
 }
 
 const LIVE_EYES_SYSTEM_PROMPT: &str = "You are BUA Dive's fast local visual observer. \
-Describe the live desktop screen in ONE concise factual line (<=12 words, no markdown, no reasoning): \
-VIEW: <active page/app/view> | VISIBLE: <most relevant change or control> | STATE: <ready|loading|popup|blocked>.";
+Describe the live desktop screen in ONE concise factual line (<=35 words, no markdown, no reasoning): \
+VIEW: <active page/app/view> | VISIBLE: <key visual controls, overlays, modals, canvases, or badges> | STATE: <ready|loading|popup|blocked>.";
 
 pub(crate) fn build_live_eyes_prompt(win_title: &str, goal_hint: &str, media_marker: &str) -> String {
     let short_win: String = win_title.trim().chars().take(64).collect();
@@ -1051,18 +1044,55 @@ pub(crate) fn build_live_eyes_prompt(win_title: &str, goal_hint: &str, media_mar
     )
 }
 
-fn sanitize_live_eye_summary(raw: &str) -> String {
-    let collapsed = raw
-        .replace('\r', " ")
-        .replace('\n', " ")
-        .split_whitespace()
+fn lowercase_words(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
         .collect::<Vec<_>>()
-        .join(" ");
-    let trimmed = collapsed.trim();
-    if trimmed.is_empty() || trimmed.starts_with('«') {
+        .join(" ")
+}
+
+/// Cleans a `VIEW | VISIBLE | STATE` line. When generation stopped at the token
+/// limit the last field is unfinished and could invert a claim, so only the
+/// `VISIBLE` items completed before the cut survive from it. Items that read the
+/// goal back (five words or more of it) are dropped, as the planner would take
+/// them for text on the screen.
+fn sanitize_live_eye_summary(raw: &str, goal: &str, cut: bool) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.starts_with('«') {
         return String::new();
     }
-    trimmed.chars().take(240).collect()
+    let goal = format!(" {}", lowercase_words(goal));
+    let mut fields: Vec<&str> = collapsed.split('|').map(str::trim).collect();
+    let unfinished = if cut { fields.pop() } else { None };
+    let mut kept = Vec::new();
+    for (field, partial) in fields
+        .into_iter()
+        .map(|field| (field, false))
+        .chain(unfinished.map(|field| (field, true)))
+    {
+        let Some(list) = field.strip_prefix("VISIBLE:") else {
+            if !partial && !field.is_empty() {
+                kept.push(field.to_string());
+            }
+            continue;
+        };
+        let mut items: Vec<&str> = list.split(", ").collect();
+        if partial {
+            items.pop();
+        }
+        let mut seen = std::collections::HashSet::new();
+        items.retain_mut(|item| {
+            *item = item.trim().trim_end_matches(',');
+            let words = lowercase_words(item);
+            let echo = words.split(' ').count() >= 5 && goal.contains(&format!(" {words}"));
+            !item.is_empty() && !echo && seen.insert(item.to_lowercase())
+        });
+        if !items.is_empty() {
+            kept.push(format!("VISIBLE: {}", items.join(", ")));
+        }
+    }
+    kept.join(" | ").chars().take(320).collect()
 }
 
 pub(crate) fn extract_located_point(
@@ -1363,6 +1393,27 @@ mod tests {
         let ans = assemble_answer("choice", &["aside".into(), "other".into()], &probs);
         assert_eq!(ans["choice"], "aside");
         assert!(ans["confidence"].as_f64().unwrap() > 0.95);
+    }
+
+    #[test]
+    fn live_eyes_line_keeps_finished_items_and_drops_the_goal_read_back() {
+        let goal = "Once each window shows Open, give it an automatic bypass for Night.";
+        let cut = "VIEW: Alarm | VISIBLE: Siren, Open, Once each window shows Open, Garage Do";
+        assert_eq!(
+            sanitize_live_eye_summary(cut, goal, true),
+            "VIEW: Alarm | VISIBLE: Siren, Open"
+        );
+        assert_eq!(
+            sanitize_live_eye_summary("VIEW: Alarm | VISIBLE: Siren | STATE: read", goal, true),
+            "VIEW: Alarm | VISIBLE: Siren"
+        );
+        // Short screen text that also appears in the goal stays.
+        let rush = "If someone gives away the shortcut after the rail bridge, take down the reveal.";
+        let line = "VIEW: Chat | VISIBLE: After the rail bridge, 72, If someone gives away the shortcut, , 72, | STATE: ready";
+        assert_eq!(
+            sanitize_live_eye_summary(line, rush, false),
+            "VIEW: Chat | VISIBLE: After the rail bridge, 72 | STATE: ready"
+        );
     }
 
     #[test]
