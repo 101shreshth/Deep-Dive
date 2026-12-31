@@ -3107,11 +3107,11 @@ impl AgentHarness {
             //    fix turn sharp instead of dropping back to Off right after `inspect`!), AND
             // 2) Codex `gpt-6-luna` turns with images or genuinely complex/multi-step goals where
             //    0-reasoning-token mode frequently hallucinates or drops into empty/garbled output.
-            if (had_recovery_note && !interrupted_for_speech) || repeat_count > 0 || parse_failures > 0 {
+            if (had_recovery_note && !interrupted_for_speech && input.is_final) || repeat_count > 0 || parse_failures > 0 {
                 recovery_effort_turns = recovery_effort_turns.max(2);
             }
             let codex_complex_turn = matches!(cfg.provider, buadive_core::ProviderKind::Codex)
-                && (!pending_images.is_empty() || codex_needs_low_reasoning(&input.text));
+                && (!pending_images.is_empty() || (input.is_final && codex_needs_low_reasoning(&input.text)));
             let adaptive_effort_bump = cfg.ultra_fast_mode
                 && cfg.reasoning_effort == buadive_core::ReasoningEffort::None
                 && (recovery_effort_turns > 0 || codex_complex_turn);
@@ -3452,6 +3452,7 @@ impl AgentHarness {
             let mut restarted_for_steer = false;
             let mut dom_changed_mid_turn = false;
             let mut streamed_batch_reports: Vec<String> = Vec::new();
+            let mut stream_failure = false;
             let mut last_streamed_sig: Option<String> = None;
             const MAX_STREAMED_CHAIN: usize = 4;
             let mut streamed_in_turn = 0usize;
@@ -3737,6 +3738,7 @@ impl AgentHarness {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                     "Stream action failed", err.to_string())
                                     .with_duration(stream_started.elapsed().as_millis() as u64));
+                                stream_failure = true;
                                 streamed_batch_reports.push(format!("- {} failed: {err}. Refresh before retrying.", s_act.step.tool));
                                 plan_revised = true;
                             }
@@ -3872,6 +3874,14 @@ impl AgentHarness {
                     format!("Another model took over from {}", req.model), note));
             }
             if transition.is_some() { continue; }
+
+            if stream_failure && !self.hub.is_cancelled() {
+                last_action_report = streamed_batch_reports.join("\n");
+                recovery_note = "The streamed step failed. Its remaining plan was discarded. Use live controls or a different route, never guess a tab title or repeat a completed action.".into();
+                if pinned_hwnd.is_none() { last_snap = None; }
+                pending_images.clear();
+                continue 'planning;
+            }
 
             if restarted_for_steer && !self.hub.is_cancelled() {
                 if streamed_batch_reports.is_empty() {
@@ -5808,6 +5818,23 @@ impl AgentHarness {
                                         .with_duration(action_started.elapsed().as_millis() as u64),
                                 );
                                 batch_reports.push(format!("- {} ERROR: {err:#}", planned.tool));
+                                if emsg.contains("stale_target") {
+                                    self.traces.update_metrics(&run_id, |m| m.stale_rejected += 1);
+                                    recovery_note = "The control changed. Resolve its name and role again from fresh controls. Do not reuse coordinates or IDs from the previous screen.".into();
+                                    pending_images.clear();
+                                    view_baseline.clear();
+                                    last_snap = match pinned_hwnd {
+                                        Some(hwnd) => self.executor.uia.snapshot_window(hwnd, 90).await.ok(),
+                                        None => self.executor.uia.snapshot_foreground(90).await.ok(),
+                                    };
+                                    full_uia_count += 1;
+                                    if let Some(s) = &last_snap {
+                                        exec_gate.note_dom_refreshed();
+                                        let url = s.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref());
+                                        task_record.observe_live_context(s.window.hwnd, None, url, Some(&s.window.title), None);
+                                    }
+                                    break;
+                                }
                                 if verify_passes > 0 && last_snap.as_ref().is_some_and(is_canvas_app_snap) {
                                     // Don't burn a visual verification pass on a coordinate/tool error —
                                     // retry the polish fix cleanly!
