@@ -2616,7 +2616,7 @@ impl AgentHarness {
             if ["as soon as", "the moment", "when ", "once ", "if ", "before ", "until ", "while "]
                 .iter().any(|phrase| goal_lower.contains(phrase))
             {
-                turn_prompt.push_str("[LIVE] Identify the actual trigger. For a unique UIA text status, batch wait({\"wait_for_exact\":\"status text\",\"ms\":12000}) then the authorized action. Match the correct row. Instructions, timers and enabled controls alone do not prove a condition. For visual cues inspect the relevant region on change. Track each independent condition and deadline.\n");
+                turn_prompt.push_str("[LIVE] Identify the event and its row. Watch the changing status, never the static menu. Use wait_for_exact only for unique standalone UIA text. For embedded updates watch the row's value and verify the change. For visual cues get a fresh frame. Never infer readiness from instructions or a timer. Track each target independently, including exclusions and deadlines.\n");
             }
             if ["rebook", "reschedule", "appointment", "booking", "reservation"]
                 .iter().any(|phrase| goal_lower.contains(phrase))
@@ -4761,6 +4761,10 @@ impl AgentHarness {
                             );
                             deferred_premature_done = Some(reason);
                         }
+                    }
+                    if cfg.realtime_mode && yield_before_blocking_watch(&mut batch_steps) {
+                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                            "Review before watch", "Return the current frame before blocking on a later condition."));
                     }
                     if cfg.realtime_mode && input.is_final && pinned_hwnd.is_none()
                         && expedite_live_poll(&input.text, &mut batch_steps)
@@ -7742,6 +7746,32 @@ fn missing_instruction(summary: &str) -> bool {
      "don't have the rest of the task", "don't have the original request",
      "couldn't confirm the", "could not confirm the", "didn't take any action"]
         .iter().any(|s| lower.contains(s))
+}
+
+/// A screenshot is a request for model input. Holding it through a long watch
+/// sends the planner pixels from before the event alongside the post-event DOM.
+/// Return control to the planner and drop the whole dependent suffix together.
+fn yield_before_blocking_watch(steps: &mut Vec<PlannedStep>) -> bool {
+    if let Some(i) = steps.windows(2).position(|w| {
+        w[0].tool == "screenshot" && matches!(w[1].tool.as_str(), "wait" | "watch_dom")
+            && (w[1].args["until_change"] == true || crate::executor::has_semantic_dom_watch(&w[1].args))
+            && w[1].args["ms"].as_u64().unwrap_or(12000) > 1500
+    }) {
+        steps.truncate(i + 1);
+        return true;
+    }
+    false
+}
+
+#[test]
+fn never_mix_pre_event_pixels_with_post_event_state() {
+    let step = |tool: &str, args| PlannedStep { tool: tool.into(), args };
+    let shot = step("screenshot", serde_json::json!({}));
+    let gate = step("wait", serde_json::json!({"wait_for_exact":"Ready"}));
+    let mut batch = vec![shot.clone(), gate.clone(), step("click", serde_json::json!({"id":"e3"}))];
+    assert!(yield_before_blocking_watch(&mut batch));
+    assert_eq!(batch.len(), 1);
+    assert!(!yield_before_blocking_watch(&mut vec![gate, shot]));
 }
 
 /// Bound passive visual polling only. Never shorten a semantic condition, a
