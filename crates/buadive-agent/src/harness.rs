@@ -2343,13 +2343,14 @@ impl AgentHarness {
             }
 
             if !continuous_mode && progress.stalled(&input.text) {
+                verification_state = VerificationState::Uncertain;
                 final_summary = "Stopped after three turns without progress. Check the active window or give a more specific instruction.".into();
                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                     "No progress", &final_summary));
                 break;
             }
             if !continuous_mode && progress.idle == 3 {
-                recovery_note.push_str("\n[STALLED] Use the desktop tools in your JSON plan. Inspect the current screen and change strategy. Do not replay completed actions or bypass permissions.");
+                recovery_note.push_str("\n[STALLED] Use the current screen below and change strategy. Do not replay completed actions or bypass permissions.");
                 if cfg!(windows) {
                     recovery_note.push_str(" For an app launch, prefer open_app. If lookup failed, use the Win key and search Start for the requested app. Verify the result before opening.");
                 }
@@ -3625,6 +3626,11 @@ impl AgentHarness {
                                 total_actions_count += 1;
                                 task_actions_taken += 1;
                                 observation.note(&exec, &s_act.step.args);
+                                if exec.observed_effect && is_mutating_desktop_tool(&exec.tool) {
+                                    last_tool_sig.clear();
+                                    repeat_count = 0;
+                                    escalation.record_progress();
+                                }
                                 #[cfg(target_os = "linux")]
                                 if !exec.aborted_by_user {
                                     let changed = exec.new_snapshot.as_ref().zip(last_snap.as_ref())
@@ -5601,6 +5607,9 @@ impl AgentHarness {
                                 #[cfg(not(target_os = "linux"))]
                                 if changed {
                                     escalation.record_progress();
+                                }
+                                if planned.tool == "inspect" && observe_after && !changed && !continuous_mode {
+                                    recovery_note.push_str("\nThe last UIA inspection found no change. Do not call inspect again. Use a relevant visible control or scroll to reveal it. If UIA lacks the target, request one window screenshot. Ask for missing details before submitting.");
                                 }
                                 let is_filter_or_dropdown_change = changed
                                     && (matches!(planned.tool.as_str(), "select" | "expand")
