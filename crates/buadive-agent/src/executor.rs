@@ -39,6 +39,8 @@ pub struct ExecutedImageMeta {
 
 #[derive(Debug, Clone)]
 pub struct ExecutedAction {
+    /// None for ordinary actions. A missed condition must invalidate the batch suffix.
+    pub watch_matched: Option<bool>,
     #[cfg(target_os = "linux")]
     pub(crate) opened_fallback: bool,
     pub tool: String,
@@ -3071,6 +3073,7 @@ impl ToolExecutor {
                 || cv_saw_change);
 
         Ok(ExecutedAction {
+            watch_matched: had_dom_watch_spec.then_some(dom_watch_hit),
             #[cfg(target_os = "linux")]
             opened_fallback,
             tool: tool.to_string(),

@@ -4690,7 +4690,10 @@ impl AgentHarness {
                     let key_frame_batch = false;
                     let step_needs_observe: Vec<bool> = (0..batch_len)
                         .map(|i| {
-                            if i + 1 == batch_len {
+                            if i + 1 == batch_len
+                                || (matches!(batch_steps[i].tool.as_str(), "wait" | "watch_dom")
+                                    && crate::executor::has_semantic_dom_watch(&batch_steps[i].args))
+                            {
                                 true
                             } else {
                                 let next = &batch_steps[i + 1];
@@ -5819,6 +5822,10 @@ impl AgentHarness {
                                 if exec.aborted_by_user {
                                     aborted = true;
                                     final_summary = "Paused/cancelled by user override.".into();
+                                    break;
+                                }
+                                if exec.watch_matched == Some(false) {
+                                    recovery_note = "[UNMET CONDITION] Remaining steps discarded. Check the live state and deadline. Keep watching if still pending. Never act on a timeout or claim success.".into();
                                     break;
                                 }
                             }
