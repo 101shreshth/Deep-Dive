@@ -30,13 +30,13 @@ pub fn eyes_max_age() -> Duration {
     Duration::from_millis(ms.clamp(200, 10_000))
 }
 
-/// Keep the default background summary cheap. Grounding and explicit screenshots
-/// retain their independent full-resolution paths.
+/// Supply a near-training-width image (854 px at 16:9) for small UI details.
+/// Lower capture sizes remain available on slower machines.
 pub fn live_eyes_resolution() -> buadive_cursor::ScreenResolution {
     match std::env::var("BUADIVE_LIVE_EYES_RES").ok().as_deref().map(str::trim) {
-        Some("480p") => buadive_cursor::ScreenResolution::P480,
+        Some("240p") => buadive_cursor::ScreenResolution::P240,
         Some("360p") => buadive_cursor::ScreenResolution::P360,
-        _ => buadive_cursor::ScreenResolution::P240,
+        _ => buadive_cursor::ScreenResolution::P480,
     }
 }
 

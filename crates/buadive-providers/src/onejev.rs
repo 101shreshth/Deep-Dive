@@ -298,7 +298,7 @@ pub struct LiveVisualEyeSummary {
 }
 
 /// Resolves `--image-max-tokens` for local `llama-server` vision prefill.
-/// Unified `Dive-Vision-0.8B` defaults to `384` to keep Live Eyes prefill latency low while
+/// Unified `Dive-Vision-0.8B` uses the v2.5 training budget of `768` as a ceiling,
 /// preserving legibility for scene summaries; set `BUADIVE_VISION_MAX_TOKENS` to override.
 pub fn vision_max_tokens_for(is_unified_vision: bool) -> String {
     if let Ok(raw) = std::env::var("BUADIVE_VISION_MAX_TOKENS") {
@@ -307,7 +307,7 @@ pub fn vision_max_tokens_for(is_unified_vision: bool) -> String {
         }
     }
     if is_unified_vision {
-        "384".into()
+        "768".into()
     } else {
         "1024".into()
     }
@@ -1337,7 +1337,7 @@ mod tests {
 
     #[test]
     fn dive_vision_uses_high_res_token_budget_and_extracts_bounded_visual_points() {
-        assert_eq!(vision_max_tokens_for(true), "384");
+        assert_eq!(vision_max_tokens_for(true), "768");
         assert_eq!(vision_max_tokens_for(false), "1024");
         let p = build_live_eyes_prompt("GitHub - BUADive", "highlight stars", "<__media__>");
         assert!(p.contains("<__media__>") && p.ends_with("<think>\n\n</think>\n"));
