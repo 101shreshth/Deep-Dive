@@ -4462,6 +4462,7 @@ fn parse_annotation_args(
 
 #[derive(Debug, Clone)]
 struct DomWatchSpec {
+    wait_for_exact: Option<String>,
     wait_for_button: Option<String>,
     wait_for: Option<String>,
     wait_gone: Option<String>,
@@ -4473,6 +4474,9 @@ struct DomWatchSpec {
 
 impl DomWatchSpec {
     fn describe(&self) -> String {
+        if let Some(ref s) = self.wait_for_exact {
+            return format!("exact status '{s}'");
+        }
         if let Some(ref s) = self.wait_for_button {
             return format!("enabled button '{s}'");
         }
@@ -4644,6 +4648,7 @@ fn parse_dom_watch_spec(args: &Value, last_snap: Option<&UiSnapshot>) -> Option<
             None
         })
     };
+    let wait_for_exact = get_str(&["wait_for_exact"]);
     let wait_for_button = get_str_or_pipe(&["wait_for_button"]);
     let wait_for = get_str_or_pipe(&["wait_for", "until_appears", "appear"]);
     let wait_gone = get_str_or_pipe(&["wait_gone", "until_gone", "disappear"]);
@@ -4652,7 +4657,7 @@ fn parse_dom_watch_spec(args: &Value, last_snap: Option<&UiSnapshot>) -> Option<
     let watch_text = get_str(&["watch_text", "last_message"]);
     let mut current_value = get_str(&["current_value", "current", "from_value"]);
 
-    if wait_for_button.is_none() && wait_for.is_none()
+    if wait_for_exact.is_none() && wait_for_button.is_none() && wait_for.is_none()
         && wait_gone.is_none()
         && watch_id.is_none()
         && watch_name.is_none()
@@ -4670,6 +4675,7 @@ fn parse_dom_watch_spec(args: &Value, last_snap: Option<&UiSnapshot>) -> Option<
     }
 
     Some(DomWatchSpec {
+        wait_for_exact,
         wait_for_button,
         wait_for,
         wait_gone,
@@ -4697,6 +4703,18 @@ fn eval_dom_watch_predicate(
     snap: &UiSnapshot,
     baseline: Option<&UiSnapshot>,
 ) -> Option<String> {
+    if let Some(expected) = &spec.wait_for_exact {
+        if baseline.is_some_and(|b| b.window.hwnd != snap.window.hwnd) {
+            return None;
+        }
+        let mut hits = snap.nodes.iter().filter(|node| {
+            matches!(node.role.as_str(), "text" | "status" | "label")
+                && (node.name.trim().eq_ignore_ascii_case(expected)
+                    || node.value.as_deref().is_some_and(|v| v.trim().eq_ignore_ascii_case(expected)))
+        });
+        let hit = hits.next()?;
+        return hits.next().is_none().then(|| format!("Exact status {expected} ({})", hit.id));
+    }
     if let Some(ref names) = spec.wait_for_button {
         return enabled_button(snap, names).map(|n| format!("Enabled {} ({})", n.name, n.id));
     }

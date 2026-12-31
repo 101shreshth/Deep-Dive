@@ -5210,11 +5210,7 @@ impl AgentHarness {
                         let is_passive_watch = continuous_mode
                             && matches!(planned.tool.as_str(), "wait" | "watch_dom")
                             && (planned.args.get("until_change").and_then(|v| v.as_bool()).unwrap_or(false)
-                                || planned.args.get("watch_text").is_some()
-                                || planned.args.get("wait_for").is_some()
-                                || planned.args.get("wait_gone").is_some()
-                                || planned.args.get("watch_id").is_some()
-                                || planned.args.get("watch_name").is_some());
+                                || crate::executor::has_semantic_dom_watch(&planned.args));
                         let sig = format!("{}:{}", planned.tool, planned.args);
                         if sig == last_tool_sig && !is_passive_watch && !key_frame_batch {
                             repeat_count += 1;
