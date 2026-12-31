@@ -8,6 +8,7 @@
 //! - Verifies full SHA-256 digest before atomic replace and skips already-verified files on disk.
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub mod piper;
+pub mod storage;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use buadive_core::{SpeechModel, VoiceConfig, paths::{ONNX_LIB, TRANSCRIBE_LIB}};
