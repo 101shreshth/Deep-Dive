@@ -131,19 +131,86 @@ fn watch_line(n: &UiNode) -> Option<(String, String)> {
     (without_ticks(name) != "~" || !val.is_empty()).then_some((key, shown))
 }
 
+/// Blanks bare whole numbers, such as the countdown badge in "13 Hushgate
+/// Arming". Prices, decimals, codes and names like "19R" keep their digits.
+fn without_counters(s: &str) -> String {
+    let edge = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '(' | ')'));
+    let c: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        let end = i + c[i..].iter().take_while(|d| d.is_ascii_digit()).count();
+        if end > i && edge(i.checked_sub(1).map(|p| c[p])) && edge(c.get(end).copied()) {
+            out.push('#');
+            i = end;
+        } else {
+            let end = end.max(i + 1);
+            out.extend(&c[i..end]);
+            i = end;
+        }
+    }
+    out
+}
+
 /// What appeared and disappeared between two snapshots of one screen, ignoring
 /// focus, element order and running clocks. `None` means it reads the same.
 pub fn screen_changes(prev: &UiSnapshot, curr: &UiSnapshot) -> Option<String> {
-    let mut left: std::collections::HashMap<String, Vec<String>> = Default::default();
-    for (key, shown) in prev.nodes.iter().filter_map(watch_line) {
+    changes_by(prev, curr, str::to_string)
+}
+
+/// The same, also ignoring bare numbers. Used once a number proves to be a
+/// running counter.
+pub fn screen_changes_ignoring_counters(prev: &UiSnapshot, curr: &UiSnapshot) -> Option<String> {
+    changes_by(prev, curr, without_counters)
+}
+
+/// The name a short value such as "Open" follows, which says what it belongs to.
+fn label_before(nodes: &[UiNode], i: usize) -> Option<&str> {
+    let node = &nodes[i];
+    (node.name.chars().count() <= 24)
+        .then(|| nodes[..i].iter().rev().take(3).map(|n| n.name.trim()).find(|n| n.len() > 1 && *n != node.name))
+        .flatten()
+}
+
+fn changes_by(prev: &UiSnapshot, curr: &UiSnapshot, key_of: fn(&str) -> String) -> Option<String> {
+    let lines_of = |snap: &UiSnapshot| -> Vec<(usize, String, String, String)> {
+        snap.nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let (key, shown) = watch_line(n)?;
+                let place = label_before(&snap.nodes, i).map(|l| key_of(&without_ticks(l))).unwrap_or_default();
+                Some((i, place, key_of(&key), shown))
+            })
+            .collect()
+    };
+    let before = lines_of(prev);
+    let mut placed: std::collections::HashMap<(&str, &str), usize> = Default::default();
+    let mut left: std::collections::HashMap<&str, Vec<&str>> = Default::default();
+    for (_, place, key, shown) in &before {
+        *placed.entry((place, key)).or_default() += 1;
         left.entry(key).or_default().push(shown);
     }
-    let added: Vec<String> = curr
-        .nodes
-        .iter()
-        .filter_map(watch_line)
-        .filter(|(key, _)| left.get_mut(key).and_then(Vec::pop).is_none())
-        .map(|(_, shown)| format!("+ {shown}"))
+    // Match lines that stayed in their place first, so a repeated value such as
+    // "Open" is reported against the item it newly appeared on, not another one.
+    let after = lines_of(curr);
+    let mut moved = Vec::new();
+    for line @ (_, place, key, _) in &after {
+        match placed.get_mut(&(place.as_str(), key.as_str())).filter(|n| **n > 0) {
+            Some(n) => {
+                *n -= 1;
+                left.get_mut(key.as_str()).and_then(Vec::pop);
+            }
+            None => moved.push(line),
+        }
+    }
+    let added: Vec<String> = moved
+        .into_iter()
+        .filter(|(_, _, key, _)| left.get_mut(key.as_str()).and_then(Vec::pop).is_none())
+        .map(|(i, _, _, shown)| match label_before(&curr.nodes, *i) {
+            Some(label) => format!("+ {shown} after \"{}\"", label.chars().take(48).collect::<String>()),
+            None => format!("+ {shown}"),
+        })
         .collect();
     let mut removed: Vec<String> = left.into_values().flatten().map(|shown| format!("- {shown}")).collect();
     removed.sort();
@@ -198,6 +265,23 @@ mod tests {
         assert!(report.contains("+ text \"Samir Farah declined\""), "{report}");
         assert!(report.contains("+ text \"Declined\""), "{report}");
         assert!(report.contains("- text \"Pending\""), "{report}");
+
+        // A second "Open" is reported on the window that just opened.
+        let windows = |nursery: &str| UiSnapshot {
+            nodes: ["Nursery Window Left", nursery, "Loft Window Right", "Open"].map(node).to_vec(),
+            ..Default::default()
+        };
+        let opened = screen_changes(&windows("Closed"), &windows("Open")).unwrap();
+        assert!(opened.contains("+ text \"Open\" after \"Nursery Window Left\""), "{opened}");
+        assert!(!opened.contains("after \"Loft Window Right\""), "{opened}");
+
+        let badge = |name: &str| UiSnapshot { nodes: vec![node(name)], ..Default::default() };
+        let (at_18, at_13) = (badge("18 Hushgate Arming"), badge("13 Hushgate Arming"));
+        assert!(screen_changes(&at_18, &at_13).is_some());
+        assert_eq!(screen_changes_ignoring_counters(&at_18, &at_13), None);
+        for (before, after) in [("$28.85", "$28.95"), ("Runway 19R", "Runway 1L"), ("Pending", "Declined")] {
+            assert!(screen_changes_ignoring_counters(&badge(before), &badge(after)).is_some(), "{after}");
+        }
     }
 
     #[test]

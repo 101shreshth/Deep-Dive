@@ -3150,15 +3150,32 @@ impl ToolExecutor {
         let deadline = Instant::now() + budget;
         let mut watch = ScreenWatch::default();
         let mut baseline = None;
+        // Bare numbers that move again while held are counters, not events.
+        let mut ignore_counters = false;
+        let mut number_change: Option<(String, Instant)> = None;
         // A change since the model's own view counts, over the part of the page it saw.
         if let Some(observed) = observed.filter(|_| observed_is_current) {
+            let cap = observed.nodes.len().max(90);
             watch.snapshots += 1;
-            if let Ok(now) = self.uia.snapshot_foreground(observed.nodes.len().max(90)).await {
+            if let Ok(now) = self.uia.snapshot_foreground(cap).await {
                 watch.changes = crate::settle::screen_changes(observed, &now);
-                if watch.changes.is_some() {
+                let numbers_only = watch.changes.is_some()
+                    && crate::settle::screen_changes_ignoring_counters(observed, &now).is_none();
+                if watch.changes.is_some() && !numbers_only {
                     watch.latest = Some(now);
                     return watch;
                 }
+                if numbers_only && next_poll(cancel_hub, uia_rev.as_deref_mut(), COUNTER_HOLD.min(budget)).await {
+                    watch.snapshots += 1;
+                    if let Ok(later) = self.uia.snapshot_foreground(cap).await {
+                        if crate::settle::screen_changes(&now, &later).is_none() {
+                            watch.latest = Some(later);
+                            return watch;
+                        }
+                        ignore_counters = true;
+                    }
+                }
+                watch.changes = None;
             }
         }
         // A difference must be seen twice, so a page caught mid-render does not count.
@@ -3172,14 +3189,34 @@ impl ToolExecutor {
             if let Ok(snap) = self.uia.snapshot_foreground(WATCH_NODES).await {
                 match baseline.as_ref() {
                     None => baseline = Some(snap.clone()),
-                    Some(before) => match crate::settle::screen_changes(before, &snap) {
-                        Some(changes) if seen => {
-                            watch.changes = Some(changes);
-                            watch.latest = Some(snap);
-                            break;
+                    Some(before) => {
+                        let full = crate::settle::screen_changes(before, &snap);
+                        let steady = crate::settle::screen_changes_ignoring_counters(before, &snap);
+                        let numbers_only = full.is_some() && steady.is_none();
+                        let changed = if ignore_counters { steady } else { full };
+                        match changed {
+                            Some(changes) if numbers_only => {
+                                seen = false;
+                                match &number_change {
+                                    Some((held, since)) if *held == changes => {
+                                        if since.elapsed() >= COUNTER_HOLD {
+                                            watch.changes = Some(changes);
+                                            watch.latest = Some(snap);
+                                            break;
+                                        }
+                                    }
+                                    Some(_) => ignore_counters = true,
+                                    None => number_change = Some((changes, Instant::now())),
+                                }
+                            }
+                            Some(changes) if seen => {
+                                watch.changes = Some(changes);
+                                watch.latest = Some(snap);
+                                break;
+                            }
+                            changed => seen = changed.is_some(),
                         }
-                        changed => seen = changed.is_some(),
-                    },
+                    }
                 }
                 watch.latest = Some(snap);
             }
@@ -4706,6 +4743,8 @@ fn text_matches_needle(haystack: &str, needle: &str) -> bool {
 const CHANGE_WATCH_MIN_MS: u64 = 3000;
 /// Watches read further down a page than a planning snapshot does.
 const WATCH_NODES: usize = 300;
+/// How long a change in bare numbers alone must hold, since counters tick each second.
+const COUNTER_HOLD: Duration = Duration::from_millis(1300);
 
 #[derive(Default)]
 struct ScreenWatch {
