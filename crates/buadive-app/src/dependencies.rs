@@ -244,7 +244,7 @@ fn unfinished(kind: &ProviderKind, logout: bool, exit: Option<i32>) -> String {
     let (name, action) = (kind.short_name(), if logout { "sign-out" } else { "sign-in" });
     match exit {
         Some(code) if code != 0 && *kind == ProviderKind::OpenCode && !logout => {
-            format!("OpenCode sign-in failed (exit code {code}). Run opencode auth login in an interactive terminal, choose an integration, then refresh models here.")
+            format!("OpenCode sign-in failed (exit code {code}). Run opencode auth login in a terminal and choose a provider. Local models need no sign-in. Check opencode models, then refresh models here.")
         }
         Some(code) if code != 0 && *kind == ProviderKind::Antigravity && !logout => {
             format!("Antigravity sign-in failed (exit code {code}). For the default account, run agy login --no-browser in a terminal, then refresh models.")
