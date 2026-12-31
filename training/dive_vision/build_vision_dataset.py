@@ -1434,6 +1434,7 @@ def main() -> None:
     ap.add_argument("--n-showui-desktop", type=int, default=6500)
     ap.add_argument("--n-showui-web-pages", type=int, default=2500)
     ap.add_argument("--n-os-atlas-screens", type=int, default=0)
+    ap.add_argument("--signal-groups", type=int, default=0, help="Optional v3 temporal groups (6 rows each)")
     ap.add_argument("--n-stream", type=int, default=3200)
     ap.add_argument("--n-gh-highlight", type=int, default=1200)
     ap.add_argument("--n-chess", type=int, default=900)
@@ -1464,6 +1465,11 @@ def main() -> None:
     oj_tr, oj_va, beye_tr, beye_va = build_onejev_and_blocker_eyes(
         rng, args.out_dir, bg_pool, args.n_onejev_voice, args.n_onejev_visual, args.n_eyes_states, args.max_edge
     )
+
+    if args.signal_groups > 0:
+        from temporal_pairs import build_pairs
+        str_tr.extend(build_pairs(args.out_dir, args.signal_groups, args.seed, False))
+        str_va.extend(build_pairs(args.out_dir, max(1, args.signal_groups // 10), args.seed, True))
 
     train_all = dom_tr + vis_tr + svis_tr + str_tr + oj_tr + eyes_r_tr + seye_tr + beye_tr
     val_all = dom_va + vis_va + svis_va + str_va + oj_va + eyes_r_va + seye_va + beye_va
