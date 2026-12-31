@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Eyes older than this are dropped instead of being injected into the planner prompt.
 pub const DEFAULT_EYES_MAX_AGE_MS: u64 = 1500;
+/// An older read is still used while the window looks exactly as it did.
+const EYES_UNCHANGED_MAX_AGE: Duration = Duration::from_secs(10);
 
 pub fn eyes_max_age() -> Duration {
     let ms = std::env::var("BUADIVE_LIVE_EYES_MAX_AGE_MS")
@@ -65,6 +67,8 @@ pub struct LiveVisualEyes {
     pub captured_at: Instant,
     /// Goal/focus epoch when the frame was captured.
     pub epoch: u64,
+    /// Downscaled copy of the source frame, to tell whether the screen moved since.
+    pub source: Option<buadive_cursor::cv_watch::LumaFrame>,
 }
 
 /// Why an observation was (not) handed to the planner.
@@ -183,6 +187,13 @@ impl Default for ObservationRing {
     }
 }
 
+fn screen_unchanged(eyes: &LiveVisualEyes) -> bool {
+    eyes.source.as_ref().is_some_and(|then| {
+        buadive_cursor::cv_watch::capture_cv_frame(Some(eyes.hwnd))
+            .is_ok_and(|now| now.bounds == then.bounds && !then.diff(&now).is_visual_change())
+    })
+}
+
 fn identity(snap: &UiSnapshot) -> (isize, &str) {
     (snap.window.hwnd, snap.window.title.as_str())
 }
@@ -282,7 +293,14 @@ impl ObservationRing {
     /// Prompt-injection entry point: applies the freshness threshold, counts the outcome and
     /// explains drops so the trace shows *why* nothing was injected.
     pub fn eyes_for_prompt(&self, hwnd: isize) -> EyesVerdict {
-        let verdict = match self.eyes_verdict(hwnd, eyes_max_age()) {
+        let mut verdict = self.eyes_verdict(hwnd, eyes_max_age());
+        // A slow GPU reads frames slower than the age limit; keep a read the screen still matches.
+        if matches!(verdict, EyesVerdict::Stale { .. }) {
+            if let Some(eyes) = self.fresh_visual_eyes(hwnd, EYES_UNCHANGED_MAX_AGE).filter(screen_unchanged) {
+                verdict = EyesVerdict::Fresh(eyes);
+            }
+        }
+        let verdict = match verdict {
             EyesVerdict::Fresh(e) if hwnd == 0 || e.hwnd == 0 => EyesVerdict::WindowChanged,
             other => other,
         };
@@ -490,6 +508,7 @@ impl ObservationRing {
                                             infer_ms: eye.elapsed_ms,
                                             captured_at,
                                             epoch,
+                                            source: Some(curr.clone()),
                                         });
                                     }
                                 }
@@ -538,6 +557,7 @@ impl ObservationRing {
                     infer_ms: eye.elapsed_ms,
                     captured_at,
                     epoch,
+                    source: None,
                 });
             }
         });
@@ -579,6 +599,7 @@ mod tests {
             infer_ms: 145,
             captured_at: Instant::now() - age,
             epoch: ring.epoch(),
+            source: None,
         }
     }
 
