@@ -442,6 +442,8 @@ fn run_with_config(
                     quiet_mic.as_mut().map(|mic| mic.listen()).transpose()?
                 };
                 #[cfg(target_os = "macos")]
+                tracing::trace!(target: "buadive_echo_probe", voice_processing = quiet.is_some(), mic = %dev_name, "capture opened");
+                #[cfg(target_os = "macos")]
                 let plain = if quiet.is_none() { Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?) } else { None };
                 #[cfg(not(target_os = "macos"))]
                 let plain = Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?);
@@ -758,6 +760,14 @@ fn run_continuous_listening(
     #[cfg(target_os = "linux")] user_activated: &mut bool,
     #[cfg(target_os = "macos")] output_changed: impl Fn() -> bool,
 ) -> Result<ListenExit> {
+    // On macOS the voice-processed mic can hear a new command during a reply.
+    // Standby still handles only its existing local controls.
+    let suppress_playback = |standby| {
+        (standby || !cfg!(target_os = "macos")) && speech_guard.suppress_commands()
+    };
+    let is_playback_echo = |heard: &str, is_stop| {
+        !cfg!(target_os = "macos") && speech_guard.is_likely_self_echo(heard, is_stop)
+    };
     let mut acc: Vec<f32> = Vec::with_capacity(4096);
     // Ephemeral timestamped ring buffer (~1.5s) replays only unconsumed frames across barge-in boundaries
     let mut ring = AudioRingBuffer::new(48);
@@ -881,7 +891,7 @@ fn run_continuous_listening(
 
             if !stream_active {
                 if voiced {
-                    playback = speech_guard.suppress_commands();
+                    playback = suppress_playback(standby);
                     stt.begin_stream()?;
                     stream_active = true;
                     utterance = crate::steerer::next_session();
@@ -930,11 +940,15 @@ fn run_continuous_listening(
 
             // Feed clean un-distorted 16kHz PCM directly to local STT (Moonshine's CMVN frontend
             // and Nemotron's log-mel frontend handle low-RMS mics cleanly without pumping AGC).
-            playback |= speech_guard.suppress_commands();
+            playback |= suppress_playback(standby);
             if let Ok(text) = stt.feed_voiced(&frame, voiced) {
                 // D4.1 §2: Preserve trailing decoder boundary information BEFORE trimming!
                 let had_trailing_ws = text.ends_with(char::is_whitespace);
                 let trimmed = text.trim();
+                #[cfg(target_os = "macos")]
+                if !trimmed.is_empty() && trimmed != last_partial {
+                    tracing::trace!(target: "buadive_echo_probe", utterance, playback, text = %trimmed, "ASR partial before filtering");
+                }
                 if standby || playback {
                     // No partial transcript, steering, confirmations or cancel in standby.
                     if !trimmed.is_empty() && trimmed != last_partial {
@@ -952,7 +966,7 @@ fn run_continuous_listening(
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
-                    let blocked = confirming || stop || speech_guard.is_likely_self_echo(&last_partial, false)
+                    let blocked = confirming || stop || is_playback_echo(&last_partial, false)
                         || speech_epoch != hub.cancel_epoch();
                     #[cfg(target_os = "linux")]
                     let steering = partials.on_partial(ui, steerer, &previous, trimmed, PartialFrame {
@@ -1124,7 +1138,9 @@ fn run_continuous_listening(
                 // A playback or standby utterance stays isolated even if playback ends
                 // or the shortcut changes mode while the final decode is in progress.
                 let mut chosen_raw = chosen_raw;
-                let monitored = playback || speech_guard.suppress_commands();
+                let monitored = playback || suppress_playback(standby);
+                #[cfg(target_os = "macos")]
+                tracing::trace!(target: "buadive_echo_probe", utterance, playback = monitored, text = %chosen_raw, "ASR final before filtering");
                 if standby || monitored {
                     let may_wake = standby && wake_enabled && !monitored
                         && !confirm_intercept.load(Ordering::SeqCst)
@@ -1179,7 +1195,7 @@ fn run_continuous_listening(
                 } else if !chosen_raw.is_empty() && !is_filler_noise(&chosen_raw) && in_audience(&chosen_raw) {
                     let is_stop = !cfg!(target_os = "linux") && is_cancel_command(&chosen_raw);
                     let spk = speaker_verifier.verify(&utterance_pcm, is_stop);
-                    let echo = speech_guard.is_likely_self_echo(&chosen_raw, is_stop);
+                    let echo = is_playback_echo(&chosen_raw, is_stop);
                     let corr = if contextual_correction {
                         corrector.correct_with(&chosen_raw, fuzzy_names)
                     } else {

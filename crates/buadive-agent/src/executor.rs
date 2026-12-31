@@ -91,6 +91,9 @@ impl ShotTransform {
     }
 }
 
+#[cfg(target_os = "macos")]
+type ActionSpeech = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ToolExecutor {
     pub uia: UiaEngine,
@@ -100,6 +103,8 @@ pub struct ToolExecutor {
     pub uia_signal: Option<UiaChangeSignal>,
     pub numbers: Arc<crate::numbers::NumberOverlayStore>,
     pub(crate) last_shot: Arc<parking_lot::Mutex<Option<ShotTransform>>>,
+    #[cfg(target_os = "macos")]
+    action_speech: Option<ActionSpeech>,
 }
 
 /// Linux only moves the overlay for an action with an actual screen target.
@@ -248,7 +253,15 @@ impl ToolExecutor {
             uia_signal: None,
             numbers: Arc::new(crate::numbers::NumberOverlayStore::new()),
             last_shot: Arc::new(parking_lot::Mutex::new(None)),
+            #[cfg(target_os = "macos")]
+            action_speech: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn with_action_speech(mut self, speak: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.action_speech = Some(Arc::new(speak));
+        self
     }
 
     pub fn with_uia_signal(mut self, signal: UiaChangeSignal) -> Self {
@@ -414,6 +427,13 @@ impl ToolExecutor {
         #[cfg(target_os = "linux")]
         check_cancel()?;
         let dispatched_at_offset_ms = started.elapsed().as_millis() as u64;
+        #[cfg(target_os = "macos")]
+        if let Some(speak) = &self.action_speech
+            && matches!(tool, "open_app" | "open_url" | "open_path" | "switch_tab" | "focus_window" | "window_control")
+        {
+            speak(&action_caption(tool, args));
+        }
+
         match tool {
             "open_url" => {
                 let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();

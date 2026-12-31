@@ -1003,13 +1003,21 @@ impl CompanionState {
         });
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(target_os = "macos", all(windows, target_arch = "x86_64")))]
     fn read_replies(&mut self, enabled: bool) {
         use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
         let mode = if enabled { Conversational } else { Silent };
         self.cfg_snapshot.voice.feedback_mode = mode;
         if let Some(deps) = &self.deps {
             deps.voice.speech_guard().set_mode(mode);
+            #[cfg(target_os = "macos")]
+            if enabled {
+                crate::tts::warm_action_voice(
+                    &deps.runtime,
+                    &deps.voice,
+                    self.cfg_snapshot.voice.always_listening,
+                );
+            }
         }
         self.commit_config(true);
     }
@@ -2529,6 +2537,16 @@ mod tests {
             use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
             assert!(rt.find("install-piper").is_some());
             rt.update(|s, _| s.speech_pack = SpeechPack::Ready);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Conversational);
+            rt.frame(0.3);
+            rt.click("sw-read-replies");
+            assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Silent);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use buadive_core::VoiceFeedbackMode::{Conversational, Silent};
             rt.frame(0.3);
             rt.click("sw-read-replies");
             assert_eq!(rt.state.cfg_snapshot.voice.feedback_mode, Conversational);
