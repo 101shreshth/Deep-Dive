@@ -1,6 +1,6 @@
 use crate::agenda::{self, Change, Paused, PausedTaskStatus};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
-use crate::executor::ToolExecutor;
+use crate::executor::{ToolExecutor, VIEW_NODES};
 use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
 use crate::lens_flow::resolve_lens_selection;
 use crate::prepare::SessionPreparer;
@@ -531,7 +531,7 @@ impl AgentHarness {
                 None => tokio::select! {
                     biased;
                     _ = self.hub.cancelled() => None,
-                    snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
+                    snap = self.executor.uia.snapshot_foreground(VIEW_NODES) => snap.ok(),
                 },
             },
         };
@@ -662,7 +662,7 @@ impl AgentHarness {
                     offset,
                     TraceEventKind::DomSnapshot,
                     format!("Initial UIA DOM ({} nodes)", snap.nodes.len()),
-                    snap.to_compact_prompt(90),
+                    snap.to_compact_prompt(VIEW_NODES),
                 )
                 .with_duration(snap.captured_ms),
             );
@@ -1158,7 +1158,7 @@ impl AgentHarness {
                     None => tokio::select! {
                         biased;
                         _ = self.hub.cancelled() => None,
-                        snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
+                        snap = self.executor.uia.snapshot_foreground(VIEW_NODES) => snap.ok(),
                     },
                 };
                 if self.hub.is_cancelled() { continue; }
@@ -1735,7 +1735,7 @@ impl AgentHarness {
                             }
                             if !cached && (last_snap.is_some() || !steer_rx.is_empty()) {
                                 if last_snap.is_some() {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok();
                                     exec_gate.note_dom_refreshed();
                                 }
                                 round = round.saturating_sub(1);
@@ -1809,7 +1809,7 @@ impl AgentHarness {
                             biased;
                             _ = self.hub.cancelled() => continue 'planning,
                             res = tokio::time::timeout(Duration::from_millis(800),
-                                self.executor.uia.snapshot_foreground(90)) => res.ok().and_then(Result::ok),
+                                self.executor.uia.snapshot_foreground(VIEW_NODES)) => res.ok().and_then(Result::ok),
                         };
                         if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         if !steer_rx.is_empty() && last_snap.is_some() {
@@ -2054,7 +2054,7 @@ impl AgentHarness {
                                 full_uia_count += 1;
                                 last_snap = tokio::select! {
                                     _ = self.hub.cancelled() => continue 'planning,
-                                    snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
+                                    snap = self.executor.uia.snapshot_foreground(VIEW_NODES) => snap.ok(),
                                 };
                                 exec_gate.note_dom_refreshed();
                                 if !last_snap.as_ref().is_some_and(|s| crate::local::navigation_reached(&input.text,s)) {
@@ -2135,7 +2135,7 @@ impl AgentHarness {
                                     last_action_report.push_str("\nThe initial site was opened during speech. Continue with the remaining request without reopening that page.");
                                 }
                                 if last_snap.is_none() {
-                                    last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                                    last_snap = self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok();
                                     if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                                 }
                                 continue;
@@ -2158,7 +2158,7 @@ impl AgentHarness {
                             self.live_status.write().action_flash = None;
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                 "Local action failed", e.to_string()).with_duration(local_started.elapsed().as_millis() as u64));
-                            last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                            last_snap = self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }
                     }
@@ -2166,7 +2166,7 @@ impl AgentHarness {
             }
 
             if last_snap.is_none() && pinned_hwnd.is_none() {
-                last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                last_snap = self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok();
             }
 
             #[cfg(target_os = "linux")]
@@ -2206,7 +2206,7 @@ impl AgentHarness {
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::ToolResult,
                             "Local game controls", &last_action_report));
                         pending_images.clear();
-                        last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
+                        last_snap = self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok();
                         if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                     }
                     Err(e) => {
@@ -2801,7 +2801,7 @@ impl AgentHarness {
                     turn_prompt.push('\n');
                 }
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
-                turn_prompt.push_str(&snap.to_compact_prompt(if progress.replan_used { 160 } else { 90 }));
+                turn_prompt.push_str(&snap.to_compact_prompt(if progress.replan_used { 240 } else { VIEW_NODES }));
             }
             if cfg.realtime_mode || cfg.reasoning_effort == buadive_core::ReasoningEffort::None {
                 turn_prompt.push_str("\n[REAL-TIME FAST PATH]: Keep reasoning near zero and emit {\"steps\":[...]} immediately. Do not add precautionary wait or snippet/screenshot calls after routine typing or keypresses; batch only deterministic actions. For continuously moving scenes, make the shortest grounded input sequence then request a fresh frame immediately. Avoid settling waits and blind moves across unpredictable changes. Preserve explicit timing constraints. Keep the current live session intact. Never reload, reset or restart a timed activity unless the user explicitly requests it. Use only the allowed controls.");
@@ -6010,7 +6010,7 @@ impl AgentHarness {
                                     view_baseline.clear();
                                     last_snap = match pinned_hwnd {
                                         Some(hwnd) => self.executor.uia.snapshot_window(hwnd, 90).await.ok(),
-                                        None => self.executor.uia.snapshot_foreground(90).await.ok(),
+                                        None => self.executor.uia.snapshot_foreground(VIEW_NODES).await.ok(),
                                     };
                                     full_uia_count += 1;
                                     if let Some(s) = &last_snap {
@@ -6315,7 +6315,7 @@ impl AgentHarness {
                     let next_snap = tokio::select! {
                         biased;
                         _ = self.hub.cancelled() => return false,
-                        snap = self.executor.uia.snapshot_foreground(90) => snap.ok(),
+                        snap = self.executor.uia.snapshot_foreground(VIEW_NODES) => snap.ok(),
                     };
                     if next_snap.is_some() {
                         action.new_snapshot = next_snap;

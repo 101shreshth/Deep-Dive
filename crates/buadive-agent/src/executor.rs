@@ -554,7 +554,7 @@ impl ToolExecutor {
                     && foreground_window_rect().is_some_and(|w| w.0 == prev.window.hwnd)
                 {
                     uia_full_snapshots += 1;
-                    confirmed_site = self.uia.snapshot_foreground(90).await.ok().filter(|s| {
+                    confirmed_site = self.uia.snapshot_foreground(VIEW_NODES).await.ok().filter(|s| {
                         s.window.hwnd == prev.window.hwnd && matches_active_site(s, &target_low, root)
                             && foreground_window_rect().is_some_and(|w| w.0 == s.window.hwnd)
                     });
@@ -1167,7 +1167,7 @@ impl ToolExecutor {
                                 // fast live exact-(role,name) re-resolution before failing!
                                 let mut rescued = None;
                                 if !independent && !node.name.trim().is_empty() {
-                                    if let Ok(fresh) = self.uia.snapshot_foreground(80).await {
+                                    if let Ok(fresh) = self.uia.snapshot_foreground(VIEW_NODES).await {
                                         let same_win = last_snap.map_or(true, |s| {
                                             s.window.hwnd == fresh.window.hwnd
                                                 || s.window.process_name.eq_ignore_ascii_case(&fresh.window.process_name)
@@ -2385,7 +2385,7 @@ impl ToolExecutor {
             "show_numbers" => {
                 let snap = match last_snap {
                     Some(s) => s.clone(),
-                    None => self.uia.snapshot_foreground(90).await?,
+                    None => self.uia.snapshot_foreground(VIEW_NODES).await?,
                 };
                 if cfg.is_app_excluded(&snap.window.process_name, &snap.window.title) {
                     return Err(anyhow!(
@@ -2587,7 +2587,7 @@ impl ToolExecutor {
                 let max_chars = args.get("max_chars").and_then(Value::as_u64).unwrap_or(4000).clamp(500, 12_000);
                 let snap = match last_snap {
                     Some(s) => s.clone(),
-                    None => self.uia.snapshot_foreground(90).await?,
+                    None => self.uia.snapshot_foreground(VIEW_NODES).await?,
                 };
                 if cfg.is_app_excluded(&snap.window.process_name, &snap.window.title) {
                     return Err(anyhow!("Blocked: '{}' is in privacy excluded_apps", snap.window.process_name));
@@ -2946,7 +2946,7 @@ impl ToolExecutor {
                 last_snap.cloned()
             } else {
                 uia_full_snapshots += 1;
-                self.uia.snapshot_foreground(90).await.ok()
+                self.uia.snapshot_foreground(VIEW_NODES).await.ok()
             };
             // Browser navigation and sorting can briefly expose the old results.
             // Recheck locally only when needed (CV already settled normal clicks & waits!).
@@ -3060,7 +3060,7 @@ impl ToolExecutor {
                 if !pending { break; }
                 tokio::time::sleep(Duration::from_millis(65)).await;
                 uia_full_snapshots += 1;
-                fresh = self.uia.snapshot_foreground(90).await.ok();
+                fresh = self.uia.snapshot_foreground(VIEW_NODES).await.ok();
             }
             fresh
         } else {
@@ -3170,7 +3170,9 @@ impl ToolExecutor {
         let mut number_change: Option<(String, Instant)> = None;
         // A change since the model's own view counts, over the part of the page it saw.
         if let Some(observed) = observed.filter(|_| observed_is_current) {
-            let cap = observed.nodes.len().max(90);
+            // The same cap as the view compared against: a smaller one drops text
+            // and reports it as gone.
+            let cap = if observed.nodes.len() > VIEW_NODES { WATCH_NODES } else { VIEW_NODES };
             watch.snapshots += 1;
             if let Ok(now) = self.uia.snapshot_foreground(cap).await {
                 watch.changes = crate::settle::screen_changes(observed, &now);
@@ -4758,6 +4760,10 @@ fn text_matches_needle(haystack: &str, needle: &str) -> bool {
 const CHANGE_WATCH_MIN_MS: u64 = 3000;
 /// Watches read further down a page than a planning snapshot does.
 const WATCH_NODES: usize = 300;
+
+/// Controls and text the planner sees. At 90, text past the 57th node was
+/// dropped, so new chat lines and pager buttons never reached it.
+pub(crate) const VIEW_NODES: usize = 160;
 /// How long a change in bare numbers alone must hold, since counters tick each second.
 const COUNTER_HOLD: Duration = Duration::from_millis(1300);
 
