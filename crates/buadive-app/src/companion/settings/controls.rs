@@ -129,8 +129,11 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
             )),
     );
     let tasks = section_card("Task execution", col().w_full().gap(10.)
-            .child(toggle_row("Live typing", "Start after three words while typing", s.live_word_steer,
-                "sw-3word", |s| s.live_word_steer = !s.live_word_steer, k))
+            .child(toggle_row("Live typing", "Start after three words while typing", s.cfg_snapshot.live_word_steer,
+                "sw-3word", |s| {
+                    s.cfg_snapshot.live_word_steer = !s.cfg_snapshot.live_word_steer;
+                    s.commit_config(true);
+                }, k))
             .child(toggle_row(
                 "Show agent cursor",
                 "Follow clicks and gestures on screen. The notch shows what BUA is doing.",

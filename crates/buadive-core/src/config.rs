@@ -734,6 +734,9 @@ pub struct AppConfig {
     /// Keep the notch off screen. Shortcuts, the tray icon and Esc keep working.
     #[serde(default)]
     pub hide_notch: bool,
+    /// Send partial drafts only with explicit opt-in.
+    #[serde(default)]
+    pub live_word_steer: bool,
     /// Resolve pointing questions against the window under the physical cursor.
     #[serde(default = "default_true")]
     pub pointer_context: bool,
@@ -804,6 +807,7 @@ impl Default for AppConfig {
             floating_notch: false,
             bottom_notch: false,
             hide_notch: false,
+            live_word_steer: false,
             pointer_context: true,
             answers_on_screen: false,
             close_to_tray: true,

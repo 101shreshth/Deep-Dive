@@ -264,7 +264,6 @@ pub struct CompanionState {
     speech_model: SpeechModel,
     speech_installed: bool,
 
-    live_word_steer: bool,
     text_steerer: IncrementalWordSteerer,
     text_session: u64,
     selected_run_id: Option<String>,
@@ -347,7 +346,6 @@ impl CompanionState {
             active_lens_label: None,
             speech_model: SpeechModel::from_path(&cfg.voice.stt_model_path),
             speech_installed: SpeechModel::from_path(&cfg.voice.stt_model_path).installed_path().is_some(),
-            live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(stride),
             details: false,
@@ -501,7 +499,6 @@ impl CompanionState {
             active_lens_label: None,
             speech_model: SpeechModel::Cohere2Nano,
             speech_installed: true,
-            live_word_steer: true,
             text_session: buadive_voice::next_session(),
             text_steerer: IncrementalWordSteerer::new(3),
             details: false,
@@ -727,7 +724,7 @@ impl CompanionState {
             self.text_session = buadive_voice::next_session();
             return;
         }
-        if !self.live_word_steer { return; }
+        if !self.cfg_snapshot.live_word_steer { return; }
         if let SteerDecision::EmitPartial { full, delta, word_count, .. } =
             self.text_steerer.on_partial(&self.goal_edit.text, true)
         {
