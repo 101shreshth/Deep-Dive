@@ -454,7 +454,7 @@ impl ToolExecutor {
                 let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
                 let reused_tab = if !incognito {
                     if let Some(site_key) = reusable_tab_query_for_url(url, args) {
-                        self.try_activate_existing_tab(&site_key, Some(url)).await
+                        self.try_activate_existing_tab(&site_key, Some(url), cancel_hub.as_ref()).await
                     } else {
                         None
                     }
@@ -462,6 +462,7 @@ impl ToolExecutor {
                     None
                 };
 
+                check_cancel()?;
                 if let Some((win, tab)) = reused_tab {
                     summary = format!("Switched to {}", short_label(&tab.title, 22));
                     output = format!(
@@ -559,7 +560,7 @@ impl ToolExecutor {
                     need_dom_refresh = true;
                 } else if labeled.is_none() && !is_generic_browser
                     && let Some((win, tab)) = self
-                        .try_activate_existing_tab(raw_target, fallback_url)
+                        .try_activate_existing_tab(raw_target, fallback_url, cancel_hub.as_ref())
                         .await
                 {
                     summary = format!("Switched to {}", short_label(&tab.title, 22));
@@ -583,6 +584,7 @@ impl ToolExecutor {
                             .find(|w| !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low))
                             .cloned()
                     };
+                    check_cancel()?;
                     if let Some(win) = matched_win {
                         manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
                         self.memory
@@ -2075,13 +2077,15 @@ impl ToolExecutor {
                         if let Some(w) = wins.into_iter().find(|w| {
                             !buadive_uia::is_self_window(w) && window_matches_query(w, &q_low)
                         }) {
+                            check_cancel()?;
                             let _ = manage_window_hwnd(w.hwnd, WindowAction::Focus);
                             switched = true;
                         }
                     }
                     if !switched && !is_self_target_query(&q_low) {
-                        let _ = self.try_activate_existing_tab(win_q, None).await;
+                        let _ = self.try_activate_existing_tab(win_q, None, cancel_hub.as_ref()).await;
                     }
+                    check_cancel()?;
                     tokio::time::sleep(Duration::from_millis(160)).await;
                     focused_snap = self.uia.snapshot_foreground(50).await.ok();
                 }
@@ -3102,7 +3106,10 @@ impl ToolExecutor {
         &self,
         query: &str,
         url_hint: Option<&str>,
+        hub: Option<&SteeringHub>,
     ) -> Option<(WindowInfo, BrowserTab)> {
+        let cancelled = || hub.is_some_and(|h| h.is_cancelled());
+        if cancelled() { return None; }
         let (direct_candidates, memory_candidates) =
             self.build_tab_search_candidates(query, url_hint);
         if direct_candidates.is_empty() && memory_candidates.is_empty() {
@@ -3116,6 +3123,7 @@ impl ToolExecutor {
         let mut all_tabs: Vec<(WindowInfo, BrowserTab)> = Vec::new();
         let mut fallback_title_win: Option<(usize, WindowInfo)> = None;
         for win in wins {
+            if cancelled() { return None; }
             // Also check the browser's live window title directly so even if an occluded/minimized
             // WinUI browser returns 0 tabs from `list_browser_tabs`, an active matching tab STILL matches!
             let wscore = buadive_uia::score_browser_tab_match(&win.title, &direct_candidates);
@@ -3204,12 +3212,14 @@ impl ToolExecutor {
         }
 
         let (_, win, tab) = best?;
+        if cancelled() { return None; }
         let was_minimized = win.is_minimized;
         let _ = manage_window_hwnd(win.hwnd, WindowAction::Focus);
         if was_minimized {
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
         if !tab.is_selected {
+            if cancelled() { return None; }
             let _ = self
                 .uia
                 .activate_browser_tab(win.hwnd, vec![tab.title.clone()])
