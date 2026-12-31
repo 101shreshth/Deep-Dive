@@ -1061,8 +1061,14 @@ impl ToolExecutor {
                 // Dive-Vision 2-Stage Foveated Local Hands: when `visual` is requested (or a `name`
                 // isn't in UIA) and local `Dive-Vision-0.8B` has vision ready, ground via 480p
                 // coarse + 1:1 native 448x448 crop zoom locally with zero cloud screenshot upload!
+                // A name missing from a full UIA tree is not on screen, so grounding it guesses
+                // a spot: seconds spent and the wrong control clicked. Pixels only when asked,
+                // or where the tree says little (canvas and sparse windows).
+                let pixels_needed = visual.is_some()
+                    || last_snap.is_none_or(|s| s.is_sparse || crate::harness::is_canvas_app_snap(s));
                 if matched_node.is_none()
                     && explicit_xy.is_none()
+                    && pixels_needed
                     && cfg.local_reflex_enabled
                     && buadive_providers::discover_dive_vision().has_vision()
                 {
@@ -1302,7 +1308,7 @@ impl ToolExecutor {
                     }
                 } else {
                     return Err(anyhow!(
-                        "click target not found (id={:?}, name={:?}); check latest UIA IDs or pass (x,y)",
+                        "click target not found (id={:?}, name={:?}); check latest UIA IDs, or use {{\"visual\":\"...\"}} for something only drawn on screen",
                         id,
                         name
                     ));
