@@ -192,6 +192,8 @@ pub struct AgentRunOutcome {
     pub summary: String,
     pub steps_taken: usize,
     pending_tasks: Vec<Paused>,
+    recall: crate::session_recall::Recall,
+    total_actions_count: usize,
     cancel_epoch: u64,
     pub task_record: Option<TaskRecord>,
     pub total_ms: u64,
@@ -747,7 +749,8 @@ impl AgentHarness {
         let mut recent_actions: Vec<String> = resume
             .map(|p| p.recent_actions.clone())
             .unwrap_or_default();
-        let mut total_actions_count: usize = recent_actions.len();
+        let mut total_actions_count = resume.filter(|p| p.run_id == run_id)
+            .map_or(recent_actions.len(), |p| p.total_actions_count);
 
         // T3-style Provider Context Handoff when user switches provider/model mid-session!
         let mut handoff_packet: Option<String> = None;
@@ -793,6 +796,9 @@ impl AgentHarness {
         // Keep a separate checkpoint for each unfinished task. Never queue stale model
         // steps or screen coordinates: resumption always starts from a fresh observation.
         let cancel_epoch = self.hub.cancel_epoch();
+        let mut recall = resume
+            .filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
+            .map(|p| p.recall.clone()).unwrap_or_default();
         let mut pending = resume.filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
             .map(|p| p.pending_tasks.clone()).unwrap_or_default();
         self.live_status.write().set_paused_tasks(&pending);
@@ -891,6 +897,7 @@ impl AgentHarness {
                             prior_history.push(SessionTurn { goal: input.text.clone(), summary: final_summary.clone() });
                             total_history_turns += 1;
                             self.executor.memory.append_session_turn(&input.text, &final_summary);
+                            recall.remember(&input.text, Some(&final_summary));
                             log("Interruption completed", &final_summary);
                             self.live_status.write().publish_reply(&final_summary);
                         } else {
@@ -968,8 +975,12 @@ impl AgentHarness {
                         } else if agenda::is_ephemeral_paused_goal(&input.text)
                             || task_created_at.elapsed() > Duration::from_secs(35)
                         {
+                            if input.is_final && !agenda::is_ephemeral_paused_goal(&input.text) {
+                                recall.remember(&input.text, None);
+                            }
                             log("Dropped ephemeral task before detour", &input.text);
                         } else {
+                            if input.is_final { recall.remember(&input.text, None); }
                             log("Paused task", &input.text);
                             pending.push(Paused {
                                 queued: false,
@@ -2597,6 +2608,7 @@ impl AgentHarness {
             if crate::linux_gameplay::blocks_requested(&input) && last_snap.as_ref().is_some_and(keyboard_game) {
                 turn_prompt.push_str("Emit steps first. Send each directional hotkey as a complete object immediately, with one key per step. No introductory text.\n");
             }
+            turn_prompt.push_str(&recall.render(&input.text, needs_session || round == 1));
             if let Some(packet) = handoff_packet.take() {
                 turn_prompt.push_str(&packet);
                 turn_prompt.push('\n');
@@ -3667,6 +3679,8 @@ impl AgentHarness {
                                         AttemptSpan::record_earliest(&mut s.first_effect_ms, e_ms);
                                     });
                                 }
+                                recent_actions.push(format!("{}: {}", exec.summary, exec.output.chars().take(120).collect::<String>()));
+                                if recent_actions.len() > 10 { recent_actions.remove(0); }
                                 streamed_batch_reports.push(format!("- {}: {}", exec.tool, exec.output));
                                 task_record.record_effect(step, &exec.tool, &exec.summary, VerificationState::Executed);
                                 if let Some(s) = exec.new_snapshot {
@@ -5930,7 +5944,16 @@ impl AgentHarness {
             }
         }
 
+        if self.hub.is_cancelled() {
+            recall = Default::default();
+        } else if !silent && input.is_final && !final_summary.is_empty()
+            && final_summary != "Discarded the current task."
+        {
+            recall.remember(&input.text, final_success.then_some(final_summary.as_str()));
+        }
         Ok(AgentRunOutcome {
+            recall,
+            total_actions_count,
             latest_input: input,
             run_id,
             used_provider,
