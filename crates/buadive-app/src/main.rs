@@ -981,14 +981,14 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
     if let Some(m) = model_override {
         cfg.voice.stt_model_path = m;
     }
-    println!("Loading transcribe.cpp: {}", cfg.voice.transcribe_dll_path);
+    println!("Speech library:         {}", cfg.voice.transcribe_dll_path);
     println!("Loading STT model:      {}", cfg.voice.stt_model_path);
     let started = std::time::Instant::now();
     let mut eng = TranscribeEngine::load_for_voice(&cfg.voice)?;
     println!(
-        "Loaded {} (transcribe.cpp {}) in {}ms! ABI verified OK.",
+        "Loaded {} ({}) in {}ms!",
         eng.model_label(),
-        eng.version(),
+        eng.engine(),
         started.elapsed().as_millis()
     );
 

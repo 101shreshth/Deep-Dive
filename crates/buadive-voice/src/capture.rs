@@ -325,7 +325,7 @@ fn run_with_config(
     if cfg.enabled {
         match TranscribeEngine::load_for_voice(cfg) {
             Ok(eng) => {
-                let label = format!("{} (transcribe.cpp {})", eng.model_label(), eng.version());
+                let label = format!("{} ({})", eng.model_label(), eng.engine());
                 tracing::info!("Local STT ready: {}", label);
                 active_backend_label = label.clone();
                 let mut st = ui.write();
@@ -391,7 +391,7 @@ fn run_with_config(
                 }
                 match TranscribeEngine::load_for_voice(cfg) {
                     Ok(eng) => {
-                        let label = format!("{} (transcribe.cpp {})", eng.model_label(), eng.version());
+                        let label = format!("{} ({})", eng.model_label(), eng.engine());
                         tracing::info!("Reloaded local STT on shortcut wake: {}", label);
                         active_backend_label = label.clone();
                         engine = Some(eng);

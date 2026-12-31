@@ -759,7 +759,7 @@ fn check_pack(path: &Path, model: SpeechModel) -> Result<()> {
     configure(&mut cfg, path, model);
     let engine = buadive_voice::TranscribeEngine::load(Path::new(&cfg.transcribe_dll_path),
         Path::new(&cfg.stt_model_path), 2, false)?;
-    println!("Loaded transcribe {}", engine.version());
+    println!("Loaded {}", engine.engine());
     drop(engine);
     let vad = buadive_voice::VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), 512, 32);
     assert_eq!(vad.label(), "Silero Neural VAD");
