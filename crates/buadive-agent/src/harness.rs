@@ -3716,6 +3716,7 @@ impl AgentHarness {
                                     !game_direction,
                                     Some(self.hub.clone()),
                                     game_direction,
+                                    true,
                                 )
                                 .await;
                             if let Ok(mut exec) = streamed {
@@ -4764,12 +4765,6 @@ impl AgentHarness {
                         self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                             "Review before watch", "Return the current frame before blocking on a later condition."));
                     }
-                    if cfg.realtime_mode && input.is_final && pinned_hwnd.is_none()
-                        && expedite_live_poll(&input.text, &mut batch_steps)
-                    {
-                        self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
-                            "Short visual poll", "Check a fresh frame before a time-sensitive event can pass."));
-                    }
                     let batch_len = batch_steps.len();
                     // Don't transform outlines independently of subsequent bucket fills.
                     if batch_steps.iter().skip_while(|s| s.tool != "draw_strokes").skip(1)
@@ -5560,6 +5555,7 @@ impl AgentHarness {
                                 observe_after,
                                 Some(self.hub.clone()),
                                 key_frame_batch && idx + 1 < batch_len,
+                                idx == 0 || step_needs_observe[idx - 1],
                             );
                             tokio::pin!(exec_fut);
                             loop {
@@ -7782,61 +7778,6 @@ fn never_mix_pre_event_pixels_with_post_event_state() {
     assert!(yield_before_blocking_watch(&mut batch));
     assert_eq!(batch.len(), 1);
     assert!(!yield_before_blocking_watch(&mut vec![gate, shot]));
-}
-
-/// Bound passive visual polling only. Never shorten a semantic condition, a
-/// requested duration, or a wait that gates an action in this batch.
-fn expedite_live_poll(goal: &str, steps: &mut Vec<PlannedStep>) -> bool {
-    let g = goal.to_ascii_lowercase();
-    if !["as soon as", "the moment", "before ", "countdown", "while ", "immediately"]
-        .iter().any(|p| g.contains(p))
-        || ["wait ", "seconds", "minutes", "after ", "at least "].iter().any(|p| g.contains(p))
-    {
-        return false;
-    }
-    // The planner may select a control and start watching in the same turn.
-    // Only mutate the trailing poll, preserving all setup actions and gates.
-    let Some(index) = steps.iter().position(|s| s.tool == "wait") else { return false };
-    let [first, tail @ ..] = &mut steps[index..] else { return false };
-    if first.tool != "wait" || first.args["until_change"] != true
-        || first.args["ms"].as_u64().unwrap_or(15000) <= 1000
-        || crate::executor::has_semantic_dom_watch(&first.args)
-        || first.args.get("delay_ms").is_some()
-        || !(tail.is_empty() || (tail.len() == 1 && matches!(tail[0].tool.as_str(), "inspect" | "screenshot")))
-    {
-        return false;
-    }
-    first.args["ms"] = serde_json::json!(750);
-    if tail.is_empty() || tail[0].tool == "inspect" {
-        steps.truncate(index + 1);
-        steps.push(PlannedStep { tool: "screenshot".into(), args: serde_json::json!({"resolution":"480p","scope":"window"}) });
-    }
-    true
-}
-
-#[test]
-fn urgent_visual_poll_never_shortens_an_action_gate() {
-    let wait = PlannedStep { tool: "wait".into(), args: serde_json::json!({"ms":12000,"until_change":true}) };
-    let goal = "Signal the operator as soon as the light changes";
-    let mut poll = vec![wait.clone()];
-    assert!(expedite_live_poll(goal, &mut poll));
-    assert_eq!(poll[0].args["ms"], 750);
-    assert_eq!(poll[1].tool, "screenshot");
-    let setup = PlannedStep { tool: "click".into(), args: serde_json::json!({"id":"e4"}) };
-    let mut prepared = vec![setup, wait.clone()];
-    assert!(expedite_live_poll(goal, &mut prepared));
-    assert_eq!(prepared[0].args["id"], "e4");
-    assert_eq!(prepared[1].args["ms"], 750);
-    assert_eq!(prepared[2].tool, "screenshot");
-    for tool in ["click", "done", "hotkey"] {
-        let mut chain = vec![wait.clone(), PlannedStep { tool: tool.into(), args: serde_json::json!({}) }];
-        assert!(!expedite_live_poll(goal, &mut chain));
-        assert_eq!(chain[0].args["ms"], 12000);
-    }
-    assert!(!expedite_live_poll("Wait 12 seconds before looking", &mut vec![wait.clone()]));
-    let mut gated = vec![wait];
-    gated[0].args["wait_for_exact"] = serde_json::json!("Ready");
-    assert!(!expedite_live_poll(goal, &mut gated));
 }
 
 fn pending_live_observation(goal: &str, summary: &str) -> bool {

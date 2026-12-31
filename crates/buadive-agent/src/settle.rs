@@ -113,6 +113,57 @@ pub fn without_ticks(s: &str) -> String {
     out
 }
 
+fn watch_line(n: &UiNode) -> Option<(String, String)> {
+    let val = if n.is_protected { "" } else { n.value.as_deref().unwrap_or("").trim() };
+    let name = n.name.trim();
+    if name.is_empty() && val.is_empty() && n.state.is_none() {
+        return None;
+    }
+    let mut shown = format!("{} \"{}\"", n.role, name.chars().take(120).collect::<String>());
+    if !val.is_empty() && val != name {
+        shown.push_str(&format!(" val=\"{}\"", val.chars().take(80).collect::<String>()));
+    }
+    if let Some(state) = &n.state {
+        shown.push_str(&format!(" ({state})"));
+    }
+    let key = without_ticks(&shown);
+    // A label that is nothing but a running clock says nothing by itself.
+    (without_ticks(name) != "~" || !val.is_empty()).then_some((key, shown))
+}
+
+/// What appeared and disappeared between two snapshots of one screen, ignoring
+/// focus, element order and running clocks. `None` means it reads the same.
+pub fn screen_changes(prev: &UiSnapshot, curr: &UiSnapshot) -> Option<String> {
+    let mut left: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for (key, shown) in prev.nodes.iter().filter_map(watch_line) {
+        left.entry(key).or_default().push(shown);
+    }
+    let added: Vec<String> = curr
+        .nodes
+        .iter()
+        .filter_map(watch_line)
+        .filter(|(key, _)| left.get_mut(key).and_then(Vec::pop).is_none())
+        .map(|(_, shown)| format!("+ {shown}"))
+        .collect();
+    let mut removed: Vec<String> = left.into_values().flatten().map(|shown| format!("- {shown}")).collect();
+    removed.sort();
+    let switched = prev.window.hwnd != curr.window.hwnd || prev.window.title != curr.window.title;
+    if added.is_empty() && removed.is_empty() && !switched {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if switched {
+        lines.push(format!("~ window is now \"{}\"", curr.window.title));
+    }
+    let extra = added.len().saturating_sub(12) + removed.len().saturating_sub(6);
+    lines.extend(added.into_iter().take(12));
+    lines.extend(removed.into_iter().take(6));
+    if extra > 0 {
+        lines.push(format!("(+{extra} more)"));
+    }
+    Some(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +177,27 @@ mod tests {
         for kept in ["tailwind 6 kt", "$28.90", "Unread 4", "Runway 19R", "100 shares", "Site 008", "A4 paper"] {
             assert_eq!(without_ticks(kept), kept);
         }
+    }
+
+    #[test]
+    fn screen_changes_ignore_clocks_order_and_focus() {
+        let node = |name: &str| UiNode { role: "text".into(), name: name.into(), ..Default::default() };
+        let before = UiSnapshot {
+            nodes: vec![node("10:00:01"), node("Closes in 0:54"), node("Pending")],
+            ..Default::default()
+        };
+        let mut after = before.clone();
+        after.nodes[0].name = "10:00:02".into();
+        after.nodes[1].name = "Closes in 0:53".into();
+        after.nodes[2].has_focus = true;
+        after.nodes.swap(1, 2);
+        assert_eq!(screen_changes(&before, &after), None);
+        after.nodes.push(node("Samir Farah declined"));
+        after.nodes[1].name = "Declined".into();
+        let report = screen_changes(&before, &after).unwrap();
+        assert!(report.contains("+ text \"Samir Farah declined\""), "{report}");
+        assert!(report.contains("+ text \"Declined\""), "{report}");
+        assert!(report.contains("- text \"Pending\""), "{report}");
     }
 
     #[test]

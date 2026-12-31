@@ -300,13 +300,17 @@ impl ToolExecutor {
         self.execute_batch_step(
             tool, args, last_snap, cfg, observe_after, cancel_hub,
             false,
+            true,
         ).await
     }
 
+    /// `snapshot_is_current` is false when an earlier step in the same batch
+    /// acted without taking a new snapshot.
     pub(crate) async fn execute_batch_step(
         &self, tool: &str, args: &Value, last_snap: Option<&UiSnapshot>, cfg: &AppConfig,
         observe_after: bool, cancel_hub: Option<SteeringHub>,
         frame_follows_keys: bool,
+        snapshot_is_current: bool,
     ) -> Result<ExecutedAction> {
         let independent = cfg.pointer_independent_mode;
         let check_cancel = || -> Result<()> {
@@ -339,6 +343,7 @@ impl ToolExecutor {
         let mut settle_ms: u64 = 24;
         let mut refresh_budget = 0;
         let mut wait_until_change = false;
+        let mut change_watch = false;
         let mut dom_watch_spec: Option<DomWatchSpec> = None;
         let mut aborted_by_user = false;
         let mut cv_checked = false;
@@ -2493,21 +2498,31 @@ impl ToolExecutor {
                 } else {
                     500
                 };
-                let max_ms = if has_watch || wait_until_change {
+                let asked_ms = args
+                    .get("ms")
+                    .and_then(|v| v.as_u64())
+                    .or_else(|| args.get("seconds").and_then(|v| v.as_u64()).map(|s| s * 1000))
+                    .unwrap_or(default_ms);
+                // A long wait with no condition means "until something happens". Watch the
+                // screen's text for that, instead of sleeping or asking the model to poll.
+                // Canvas apps and windows with next to no UIA tree keep the pixel watcher.
+                change_watch = !has_watch
+                    && observe_after
+                    && cv_region.is_none()
+                    && (wait_until_change || asked_ms >= CHANGE_WATCH_MIN_MS)
+                    && last_snap.is_some_and(|s| !s.is_sparse && !crate::harness::is_canvas_app_snap(s));
+                let max_ms = if has_watch || wait_until_change || change_watch {
                     30_000
                 } else {
                     4_000
                 };
-                let ms = args
-                    .get("ms")
-                    .and_then(|v| v.as_u64())
-                    .or_else(|| args.get("seconds").and_then(|v| v.as_u64()).map(|s| s * 1000))
-                    .unwrap_or(default_ms)
-                    .clamp(16, max_ms);
+                let ms = asked_ms.clamp(16, max_ms);
                 summary = if let Some(ref spec) = dom_watch_spec {
                     format!("Watching DOM: {}", short_label(&spec.describe(), 24))
                 } else if wait_until_change {
                     "Watching for next reply/update".into()
+                } else if change_watch {
+                    "Watching the screen for a change".into()
                 } else {
                     "Waiting for state settle".into()
                 };
@@ -2743,9 +2758,30 @@ impl ToolExecutor {
         }
 
         let obs_t0 = Instant::now();
-        let had_dom_watch_spec = dom_watch_spec.is_some();
+        // `until_change` gates the rest of a batch like a named condition does.
+        let had_dom_watch_spec = dom_watch_spec.is_some() || (change_watch && wait_until_change);
         let new_snapshot = if confirmed_site.is_some() {
             confirmed_site
+        } else if change_watch {
+            let watched = self
+                .watch_screen_change(
+                    last_snap,
+                    snapshot_is_current,
+                    Duration::from_millis(refresh_budget),
+                    cancel_hub.as_ref(),
+                    uia_rev_rx.as_mut(),
+                )
+                .await;
+            uia_full_snapshots += watched.snapshots;
+            let elapsed_ms = started.elapsed().as_millis();
+            output = match &watched.changes {
+                _ if watched.cancelled => format!("Watch cancelled after {elapsed_ms}ms."),
+                Some(changes) => format!("[SCREEN CHANGED after {elapsed_ms}ms]\n{changes}"),
+                None => format!("No change to the text or values on screen for {elapsed_ms}ms."),
+            };
+            aborted_by_user |= watched.cancelled;
+            dom_watch_hit = watched.changes.is_some();
+            watched.latest
         } else if let Some(spec) = dom_watch_spec.filter(|_| observe_after) {
             // Code-level parsed-DOM element-change trigger: polls UIA DOM in pure Rust with
             // zero LLM turns and triggers the EXACT millisecond the target element appears,
@@ -2761,7 +2797,7 @@ impl ToolExecutor {
                     break;
                 }
                 uia_full_snapshots += 1;
-                if let Ok(snap) = self.uia.snapshot_foreground(90).await {
+                if let Ok(snap) = self.uia.snapshot_foreground(WATCH_NODES).await {
                     if last_snap.is_some_and(|prior| prior.window.hwnd != snap.window.hwnd) {
                         recheck = Some("Window changed. Resolve the original target again.");
                         break;
@@ -2788,35 +2824,10 @@ impl ToolExecutor {
                 if now >= deadline {
                     break;
                 }
-                let sleep_dur = Duration::from_millis(60).min(deadline - now);
-                if let Some(ref hub) = cancel_hub {
-                    if let Some(ref mut rev_rx) = uia_rev_rx {
-                        tokio::select! {
-                            biased;
-                            _ = hub.cancelled() => {
-                                aborted_by_user = true;
-                                break;
-                            }
-                            _ = rev_rx.changed() => {}
-                            _ = tokio::time::sleep(sleep_dur) => {}
-                        }
-                    } else {
-                        tokio::select! {
-                            biased;
-                            _ = hub.cancelled() => {
-                                aborted_by_user = true;
-                                break;
-                            }
-                            _ = tokio::time::sleep(sleep_dur) => {}
-                        }
-                    }
-                } else if let Some(ref mut rev_rx) = uia_rev_rx {
-                    tokio::select! {
-                        _ = rev_rx.changed() => {}
-                        _ = tokio::time::sleep(sleep_dur) => {}
-                    }
-                } else {
-                    tokio::time::sleep(sleep_dur).await;
+                let pause = Duration::from_millis(60).min(deadline - now);
+                if !next_poll(cancel_hub.as_ref(), uia_rev_rx.as_mut(), pause).await {
+                    aborted_by_user = true;
+                    break;
                 }
             }
             let elapsed_ms = started.elapsed().as_millis();
@@ -3102,6 +3113,66 @@ impl ToolExecutor {
             attached_image,
             aborted_by_user,
         })
+    }
+
+    /// Waits until the screen reads differently from what the model saw, so
+    /// nothing that changed while it was thinking is missed and no model turn
+    /// is spent while the screen stays the same.
+    async fn watch_screen_change(
+        &self,
+        observed: Option<&UiSnapshot>,
+        observed_is_current: bool,
+        budget: Duration,
+        cancel_hub: Option<&SteeringHub>,
+        mut uia_rev: Option<&mut tokio::sync::watch::Receiver<u64>>,
+    ) -> ScreenWatch {
+        let deadline = Instant::now() + budget;
+        let mut watch = ScreenWatch::default();
+        let mut baseline = None;
+        // A change since the model's own view counts, over the part of the page it saw.
+        if let Some(observed) = observed.filter(|_| observed_is_current) {
+            watch.snapshots += 1;
+            if let Ok(now) = self.uia.snapshot_foreground(observed.nodes.len().max(90)).await {
+                watch.changes = crate::settle::screen_changes(observed, &now);
+                if watch.changes.is_some() {
+                    watch.latest = Some(now);
+                    return watch;
+                }
+            }
+        }
+        // A difference must be seen twice, so a page caught mid-render does not count.
+        let mut seen = false;
+        loop {
+            if cancel_hub.is_some_and(SteeringHub::is_cancelled) {
+                watch.cancelled = true;
+                break;
+            }
+            watch.snapshots += 1;
+            if let Ok(snap) = self.uia.snapshot_foreground(WATCH_NODES).await {
+                match baseline.as_ref() {
+                    None => baseline = Some(snap.clone()),
+                    Some(before) => match crate::settle::screen_changes(before, &snap) {
+                        Some(changes) if seen => {
+                            watch.changes = Some(changes);
+                            watch.latest = Some(snap);
+                            break;
+                        }
+                        changed => seen = changed.is_some(),
+                    },
+                }
+                watch.latest = Some(snap);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let pause = Duration::from_millis(if seen { 80 } else { 200 }).min(deadline - now);
+            if !next_poll(cancel_hub, uia_rev.as_deref_mut(), pause).await {
+                watch.cancelled = true;
+                break;
+            }
+        }
+        watch
     }
 
     pub fn focus_hwnd(&self, hwnd: isize) -> Result<()> {
@@ -4607,6 +4678,49 @@ fn text_matches_needle(haystack: &str, needle: &str) -> bool {
         return false;
     }
     h.contains(&n)
+}
+
+/// A plain wait this long is waiting for something to happen, not for an
+/// animation to settle.
+const CHANGE_WATCH_MIN_MS: u64 = 3000;
+/// Watches read further down a page than a planning snapshot does.
+const WATCH_NODES: usize = 300;
+
+#[derive(Default)]
+struct ScreenWatch {
+    changes: Option<String>,
+    latest: Option<UiSnapshot>,
+    cancelled: bool,
+    snapshots: usize,
+}
+
+/// Sleeps one poll interval, or less when UI Automation reports a change.
+/// Returns false when the user cancelled.
+async fn next_poll(
+    cancel_hub: Option<&SteeringHub>,
+    uia_rev: Option<&mut tokio::sync::watch::Receiver<u64>>,
+    pause: Duration,
+) -> bool {
+    let woken = async {
+        match uia_rev {
+            Some(rev) => tokio::select! {
+                _ = rev.changed() => {}
+                _ = tokio::time::sleep(pause) => {}
+            },
+            None => tokio::time::sleep(pause).await,
+        }
+    };
+    match cancel_hub {
+        Some(hub) => tokio::select! {
+            biased;
+            _ = hub.cancelled() => false,
+            _ = woken => true,
+        },
+        None => {
+            woken.await;
+            true
+        }
+    }
 }
 
 /// A document or address bar URL names the page, not something shown on it.
