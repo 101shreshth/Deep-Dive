@@ -23,10 +23,12 @@ struct ByokSession {
 
 /// Accept a gateway root or a pasted chat endpoint consistently across probes and turns.
 pub(crate) fn openai_base(raw: &str) -> &str {
+    if raw.trim().is_empty() {
+        return "https://api.openai.com/v1";
+    }
     let base = raw.trim().trim_end_matches('/');
     let base = base.strip_suffix("/chat/completions").unwrap_or(base);
     match base {
-        "" => "https://api.openai.com/v1",
         "https://1endpoint.dev" | "https://1endpoint.dev/v1" => "https://1endpoint.dev/api/v1",
         _ => base,
     }
@@ -34,6 +36,8 @@ pub(crate) fn openai_base(raw: &str) -> &str {
 
 #[test]
 fn normalize_custom_chat_endpoints() {
+    assert_eq!(openai_base("  "), "https://api.openai.com/v1");
+    assert_eq!(openai_base("/chat/completions"), "");
     for raw in ["https://1endpoint.dev/", "https://1endpoint.dev/v1", " https://1endpoint.dev/api/v1/chat/completions/ "] {
         assert_eq!(openai_base(raw), "https://1endpoint.dev/api/v1");
     }
