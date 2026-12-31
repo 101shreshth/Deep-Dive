@@ -5081,6 +5081,16 @@ fn eval_dom_watch_predicate(
                 ));
             }
         }
+        // A phrase can span nodes, such as a name followed by its status.
+        let phrases = || needle.split('|').map(str::trim).filter(|p| p.contains(' '));
+        if phrases().next().is_some() {
+            for run in snap.nodes.windows(2).filter(|run| !run.iter().any(|n| n.is_protected)) {
+                let joined = format!("{} {}", run[0].name.trim(), run[1].name.trim());
+                if let Some(part) = phrases().find(|p| text_matches_needle(&joined, p)) {
+                    return Some(format!("Text matching '{part}' appeared: \"{joined}\""));
+                }
+            }
+        }
         return None;
     }
 
@@ -5709,6 +5719,15 @@ mod tests {
         assert!(eval_dom_watch_predicate(&spec, &round, None).unwrap().contains("e3"));
         round.nodes[1].is_enabled = true;
         assert!(eval_dom_watch_predicate(&spec, &round, None).is_none());
+
+        // A phrase split across nodes, a name then its status, still matches.
+        let mut row = UiSnapshot::default();
+        row.nodes.push(mk_node("e1", "text", "Samir Farah", None));
+        row.nodes.push(mk_node("e2", "text", "Declined", None));
+        let declined = parse_dom_watch_spec(&serde_json::json!({"wait_for":"Samir Farah declined"}), None).unwrap();
+        assert!(eval_dom_watch_predicate(&declined, &row, None).is_some());
+        row.nodes[1].name = "Pending".into();
+        assert!(eval_dom_watch_predicate(&declined, &row, None).is_none());
 
         // 1. wait_for: triggers exact moment "DESCEND" button appears
         let mut s1 = UiSnapshot::default();
