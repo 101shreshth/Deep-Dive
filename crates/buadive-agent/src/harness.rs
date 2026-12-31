@@ -2630,6 +2630,10 @@ impl AgentHarness {
                     .observer
                     .fresh_visual_eyes(fg_hwnd, Duration::from_secs(5))
                 {
+                    self.traces.push_event(&run_id, TraceEvent::new(
+                        step, TraceEventKind::LocalDecision, "Live Eyes added to planner prompt",
+                        format!("frame age {}ms, local inference {}ms", eyes.captured_at.elapsed().as_millis(), eyes.infer_ms),
+                    ));
                     turn_prompt.push_str(&format!(
                         "[LIVE EYES (Dive-Vision · {}ms ago, {}ms infer)]: {}\n",
                         eyes.captured_at.elapsed().as_millis(),
