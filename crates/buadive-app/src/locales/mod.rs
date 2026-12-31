@@ -151,8 +151,9 @@ mod tests {
         let missing_from_zh: Vec<_> = bn.iter().filter(|key| !zh.contains(key)).collect();
         assert!(missing_from_bn.is_empty(), "bn is missing zh keys: {missing_from_bn:?}");
         assert!(missing_from_zh.is_empty(), "zh is missing bn keys: {missing_from_zh:?}");
-        let tr: Vec<&str> = tr::ENTRIES.iter().map(|(source, _)| *source).collect();
-        assert!(tr == zh, "tr and zh_cn keys differ");
+        // Turkish may trail: a new string shows in English until someone translates it.
+        let stale: Vec<_> = tr::ENTRIES.iter().map(|(source, _)| *source).filter(|key| !zh.contains(key)).collect();
+        assert!(stale.is_empty(), "tr has keys zh_cn does not: {stale:?}");
     }
 
     #[test]
