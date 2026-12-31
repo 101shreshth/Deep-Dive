@@ -7908,7 +7908,8 @@ fn needs_setting_readback(goal: &str, summary: &str) -> bool {
     let g = goal.to_lowercase();
     let s = summary.to_lowercase();
     ["both ", "each ", "every ", "all "].iter().any(|x| g.contains(x))
-        && s.contains("already")
+        && (s.contains("already") || s.contains("not verified") || s.contains("unverified")
+            || s.contains("still running") || s.contains("still counting"))
         && ["enabled", "disabled", "checked", "selected", "configured", "turned on", "turned off"]
             .iter().any(|x| s.contains(x))
         && !is_clarification_or_incomplete(summary)
@@ -7917,6 +7918,8 @@ fn needs_setting_readback(goal: &str, summary: &str) -> bool {
 #[test]
 fn multi_target_settings_require_independent_evidence() {
     assert!(needs_setting_readback("Enable alerts for each folder", "The second was already enabled."));
+    assert!(needs_setting_readback("Enable alerts for each folder", "Both enabled. Final activation was not verified."));
+    assert!(!needs_setting_readback("Enable alerts for each folder", "Verified both enabled after reopening."));
     assert!(!needs_setting_readback("Enable alerts", "Already enabled."));
     assert!(!needs_setting_readback("Order both products", "Both were already delivered."));
 }
