@@ -335,6 +335,7 @@ impl ToolExecutor {
         let mut image_meta: Option<ExecutedImageMeta> = None;
         #[cfg(target_os = "linux")]
         let mut opened_fallback = false;
+        let mut confirmed_site = None;
         let mut need_dom_refresh = false;
         let mut settle_ms: u64 = 24;
         let mut refresh_budget = 0;
@@ -540,7 +541,23 @@ impl ToolExecutor {
                 } else {
                     None
                 };
-                if labeled.is_none() && !is_generic_browser
+                // Profile pages often omit the site name from the tab title. Confirm the
+                // document again before preserving a deep page instead of opening the root.
+                if let (Some(prev), Some(root)) = (last_snap, fallback_url)
+                    && matches_active_site(prev, &target_low, root)
+                    && foreground_window_rect().is_some_and(|w| w.0 == prev.window.hwnd)
+                {
+                    uia_full_snapshots += 1;
+                    confirmed_site = self.uia.snapshot_foreground(90).await.ok().filter(|s| {
+                        s.window.hwnd == prev.window.hwnd && matches_active_site(s, &target_low, root)
+                            && foreground_window_rect().is_some_and(|w| w.0 == s.window.hwnd)
+                    });
+                }
+                if let Some(site) = &confirmed_site {
+                    summary = format!("Already on {}", short_label(raw_target, 22));
+                    output = format!("Already on requested site in {}. Use the current page.", site.window.title);
+                    need_dom_refresh = true;
+                } else if labeled.is_none() && !is_generic_browser
                     && let Some((win, tab)) = self
                         .try_activate_existing_tab(raw_target, fallback_url)
                         .await
@@ -2732,7 +2749,9 @@ impl ToolExecutor {
 
         let obs_t0 = Instant::now();
         let had_dom_watch_spec = dom_watch_spec.is_some();
-        let new_snapshot = if let Some(spec) = dom_watch_spec.filter(|_| observe_after) {
+        let new_snapshot = if confirmed_site.is_some() {
+            confirmed_site
+        } else if let Some(spec) = dom_watch_spec.filter(|_| observe_after) {
             // Code-level parsed-DOM element-change trigger: polls UIA DOM in pure Rust with
             // zero LLM turns and triggers the EXACT millisecond the target element appears,
             // disappears, or changes from its baseline value (instantly cancellable via Stop!).
@@ -3437,6 +3456,38 @@ fn reusable_tab_query_for_url(url: &str, args: &Value) -> Option<String> {
         return None;
     }
     site_key_from_url(trimmed)
+}
+
+fn matches_active_site(s: &UiSnapshot, query: &str, root: &str) -> bool {
+    buadive_uia::is_browser_process(&s.window.process_name)
+        && s.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref())
+            .is_some_and(|page| matches_site_root(page, query, root))
+}
+
+fn matches_site_root(page: &str, query: &str, root: &str) -> bool {
+    let Some(host) = root.strip_prefix("https://") else { return false };
+    let host = host.strip_suffix('/').unwrap_or(host);
+    if !host.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')) {
+        return false;
+    }
+    let Some(page) = page.strip_prefix("https://") else { return false };
+    let active = page.split(['/', '?', '#']).next().unwrap_or_default();
+    let brand = host.strip_prefix("www.").unwrap_or(host);
+    let Some((name, suffix)) = brand.split_once('.') else { return false };
+    let q = query.split_whitespace().collect::<String>();
+    !name.is_empty() && !suffix.is_empty() && active.eq_ignore_ascii_case(host)
+        && (q.eq_ignore_ascii_case(brand) || (!suffix.contains('.') && q.eq_ignore_ascii_case(name)))
+}
+
+#[test]
+fn preserve_active_profile_only_for_matching_site_root() {
+    let page = "https://huggingface.co/alisharjeell";
+    let root = "https://huggingface.co";
+    assert!(matches_site_root(page, "hugging face", root));
+    assert!(!matches_site_root(page, "collections", root));
+    assert!(!matches_site_root(page, "hugging face", "https://huggingface.co/new"));
+    assert!(!matches_site_root("https://huggingface.co.example/", "hugging face", root));
+    assert!(!matches_site_root("https://huggingface.co@other.example/", "hugging face", root));
 }
 
 fn site_key_from_url(url: &str) -> Option<String> {
