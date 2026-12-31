@@ -185,8 +185,12 @@ impl SttModelFamily {
             Self::GigaAm => 9_600,
             // Wait 500 ms before the first Cohere 2 partial so clicks/breaths never trigger junk.
             Self::CohereTranscribe2 | Self::ParakeetUltra => 8_000,
+            // Whisper pads even a one-second preview to 30 seconds. Sindhi can also
+            // invent long continuations on incomplete audio. Let the pause, window
+            // limit or finalization decode the clause once, before any preview.
+            Self::WhisperSindhi => self.max_window_len(),
             // Below about a second Qwen3 turns Indonesian speech into unrelated words.
-            Self::Qwen3Asr | Self::WhisperUrdu | Self::WhisperSindhi | Self::IndicFlexBengali | Self::WhisperTurkish | Self::WhisperBengali => 16_000,
+            Self::Qwen3Asr | Self::WhisperUrdu | Self::IndicFlexBengali | Self::WhisperTurkish | Self::WhisperBengali => 16_000,
             _ => 0,
         }
     }
@@ -1076,8 +1080,21 @@ mod tests {
         assert!(family.is_windowed());
         assert_eq!(family.language(false), Some(c"sd"));
         assert_eq!(family.language(true), Some(c"sd"));
-        assert_eq!(family.first_decode_len(), 16_000);
+        assert_eq!(family.first_decode_len(), family.max_window_len());
         assert_eq!(family.max_window_len(), 192_000);
+    }
+
+    #[test]
+    fn sindhi_waits_for_clause_boundaries_without_delaying_urdu() {
+        let family = SttModelFamily::WhisperSindhi;
+        let mut window = MoonshineWindowedStream::default();
+        window.append_frame(&vec![0.05; 16_384], true);
+        assert!(!window.partial_due(family));
+        assert!(window.partial_due(SttModelFamily::WhisperUrdu));
+        let remaining = family.max_window_len() - 1 - window.window_pcm.len();
+        window.append_frame(&vec![0.05; remaining], true);
+        assert!(!window.partial_due(family));
+        assert_eq!(window.speech_len(family), family.max_window_len() - 1);
     }
 
     #[test]
