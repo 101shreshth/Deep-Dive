@@ -37,8 +37,10 @@ fn url_edit_mut(s: &mut CompanionState) -> &mut TextEdit {
     &mut s.openai_url_edit
 }
 
-fn extras(s: &CompanionState, _: &Kit) -> El {
-    super::presets_row(&UI, s)
+fn extras(s: &CompanionState, k: &Kit) -> El {
+    col().w_full().gap(12.)
+        .child(super::presets_row(&UI, s))
+        .child(super::trace_engine::connect_row(s, k))
 }
 
 pub(super) const UI: ByokUi = ByokUi {
