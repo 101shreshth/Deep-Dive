@@ -349,6 +349,7 @@ impl ObservationRing {
         tokio::spawn(async move {
             let mut last_luma: Option<buadive_cursor::cv_watch::LumaFrame> = None;
             let mut last_infer_at: Option<Instant> = None;
+            let mut last_epoch = None;
             let mut prev_frame: Option<ShotFrame> = None;
             let mut pending_effect: Option<(stream_shadow::ShadowRecord, buadive_cursor::cv_watch::LumaFrame, Instant)> =
                 None;
@@ -385,10 +386,14 @@ impl ObservationRing {
                             }
                         }
                     }
-                    let changed = match &last_luma {
-                        None => true,
-                        Some(prev) => prev.diff(&curr).is_visual_change(),
-                    };
+                    let epoch = ring.epoch();
+                    let delta = last_luma.as_ref()
+                        .filter(|prev| prev.bounds == curr.bounds && last_epoch == Some(epoch))
+                        .map(|prev| prev.diff(&curr));
+                    let detail = delta.as_ref()
+                        .filter(|_| !stream_shadow::shadow_enabled())
+                        .and_then(|d| detail_region(d, curr.bounds));
+                    let changed = detail.is_some() || delta.is_none_or(|d| d.is_visual_change());
                     // Inference is serial on the single-slot server, so these gaps are floors.
                     let min_gap_elapsed =
                         last_infer_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(700));
@@ -409,22 +414,27 @@ impl ObservationRing {
                                 .as_ref()
                                 .map(|s| s.window.title.clone())
                                 .unwrap_or_default();
-                            let epoch = ring.epoch();
                             let goal: String = ring.goal_hint.read().chars().take(96).collect();
                             // Age is measured from the moment the frame is grabbed.
                             let captured_at = Instant::now();
-                            let res = live_eyes_resolution();
+                            let expected = (curr.hwnd, curr.bounds);
                             let shot = tokio::task::spawn_blocking(move || {
-                                buadive_cursor::capture_screenshot(
-                                    res,
-                                    buadive_cursor::ScreenshotScope::Window,
-                                    &[],
-                                )
-                            })
-                            .await
-                            .ok()
-                            .and_then(Result::ok);
+                                use buadive_cursor::{ScreenResolution, ScreenshotScope};
+                                let res = live_eyes_resolution();
+                                let (res, scope) = match detail {
+                                    Some((left, top, width, height)) => {
+                                        // More pixels per UI element, fewer tokens than a full-window read.
+                                        let limited = if res.max_dims().1 > 360 { ScreenResolution::P360 } else { res };
+                                        (limited, ScreenshotScope::Region { left, top, width, height })
+                                    }
+                                    None => (res, ScreenshotScope::Window),
+                                };
+                                let shot = buadive_cursor::capture_screenshot(res, scope, &[]).ok()?;
+                                let check = buadive_cursor::cv_watch::capture_cv_frame(None).ok()?;
+                                (expected == (check.hwnd, check.bounds)).then_some(shot)
+                            }).await.ok().flatten();
                             // Attempt counts even on failure so a dead server cannot cause a hot retry loop.
+                            last_epoch = Some(epoch);
                             last_luma = Some(curr.clone());
                             last_infer_at = Some(Instant::now());
 
@@ -465,10 +475,18 @@ impl ObservationRing {
                                     )
                                     .await
                                     {
+                                        let summary = match detail {
+                                            Some((x, y, w, h)) => format!(
+                                                "Changed region only ({x},{y} {w}x{h}): {}", eye.summary
+                                            ),
+                                            None => eye.summary,
+                                        };
+                                        tracing::info!(detail = detail.is_some(), width = shot.img_width,
+                                            height = shot.img_height, "Live Eyes input");
                                         ring.record_visual_eyes(LiveVisualEyes {
                                             hwnd: curr.hwnd,
                                             win_title,
-                                            summary: eye.summary,
+                                            summary,
                                             infer_ms: eye.elapsed_ms,
                                             captured_at,
                                             epoch,
