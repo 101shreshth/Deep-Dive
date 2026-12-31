@@ -2359,17 +2359,39 @@ impl AgentHarness {
             }
 
             if !continuous_mode && progress.stalled(&input.text) {
-                verification_state = VerificationState::Uncertain;
-                final_summary = "Stopped after three turns without progress. Check the active window or give a more specific instruction.".into();
-                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
-                    "No progress", &final_summary));
-                break;
-            }
-            if !continuous_mode && progress.idle == 3 {
-                recovery_note.push_str("\n[STALLED] Use the current screen below and change strategy. Do not replay completed actions or bypass permissions.");
-                if cfg!(windows) {
-                    recovery_note.push_str(" For an app launch, prefer open_app. If lookup failed, use the Win key and search Start for the requested app. Verify the result before opening.");
+                if !progress.grant_replan() {
+                    verification_state = VerificationState::Uncertain;
+                    final_summary = format!("Paused after a fresh screen check and a change of strategy made no progress. Unfinished request: {}", input.text);
+                    self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
+                        "No progress", &final_summary));
+                    break;
                 }
+                let fresh = async {
+                    match pinned_hwnd {
+                        Some(hwnd) => self.executor.uia.snapshot_window(hwnd, 160).await,
+                        None => self.executor.uia.snapshot_foreground(160).await,
+                    }
+                };
+                full_uia_count += 1;
+                last_snap = tokio::select! {
+                    biased;
+                    _ = self.hub.cancelled() => continue 'planning,
+                    snap = fresh => snap.ok(),
+                };
+                if let Some(s) = &last_snap {
+                    exec_gate.note_dom_refreshed();
+                    let url = s.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref());
+                    task_record.observe_live_context(s.window.hwnd, None, url, Some(&s.window.title), None);
+                }
+                pending_images.clear();
+                view_baseline.clear();
+                needs_session = true;
+                provider_turns_in_session = 0;
+                recovery_note.push_str("\n[REPLAN] Prior approach stalled. Use the refreshed controls, not old IDs. Try a different route to the same goal. Never repeat a submission. If blocked, explain the specific missing information.");
+                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                    "Replanning unfinished request", "Refreshed the active UI and retained task history."));
+            } else if !continuous_mode && progress.idle == 3 {
+                recovery_note.push_str("\n[STALLED] Change strategy using the current screen. Do not repeat actions or bypass permissions.");
             }
             // Skydive-style hybrid vision-DOM:
             // - After a visual creation/drawing batch (`needs_visual_verify`), auto-capture a crisp
@@ -2697,6 +2719,7 @@ impl AgentHarness {
                 turn_prompt.push_str(&steer_notes.join("\n"));
                 turn_prompt.push('\n');
             }
+            let interrupted_for_speech = recovery_note.starts_with("User updated goal mid-flight");
             let had_recovery_note = !recovery_note.is_empty();
             if had_recovery_note {
                 if recovery_note.starts_with('[') {
@@ -2718,7 +2741,7 @@ impl AgentHarness {
                     turn_prompt.push('\n');
                 }
                 turn_prompt.push_str("\nCURRENT SCREEN UIA DOM:\n");
-                turn_prompt.push_str(&snap.to_compact_prompt(90));
+                turn_prompt.push_str(&snap.to_compact_prompt(if progress.replan_used { 160 } else { 90 }));
             }
             if cfg.realtime_mode || cfg.reasoning_effort == buadive_core::ReasoningEffort::None {
                 turn_prompt.push_str("\n[REAL-TIME FAST PATH]: Keep reasoning near zero and emit {\"steps\":[...]} immediately. Do not add precautionary wait or snippet/screenshot calls after routine typing or keypresses; batch deterministic actions (e.g., 6-12 directional keys in grid games, or final type_text + done when speech is final).");
@@ -3084,7 +3107,7 @@ impl AgentHarness {
             //    fix turn sharp instead of dropping back to Off right after `inspect`!), AND
             // 2) Codex `gpt-6-luna` turns with images or genuinely complex/multi-step goals where
             //    0-reasoning-token mode frequently hallucinates or drops into empty/garbled output.
-            if had_recovery_note || repeat_count > 0 || parse_failures > 0 {
+            if (had_recovery_note && !interrupted_for_speech) || repeat_count > 0 || parse_failures > 0 {
                 recovery_effort_turns = recovery_effort_turns.max(2);
             }
             let codex_complex_turn = matches!(cfg.provider, buadive_core::ProviderKind::Codex)
@@ -3851,7 +3874,10 @@ impl AgentHarness {
             if transition.is_some() { continue; }
 
             if restarted_for_steer && !self.hub.is_cancelled() {
-                #[cfg(target_os = "linux")]
+                if streamed_batch_reports.is_empty() {
+                    progress.idle = progress.idle.saturating_sub(1);
+                    round = round.saturating_sub(1);
+                }
                 if !streamed_batch_reports.is_empty() {
                     last_action_report = streamed_batch_reports.join("\n");
                 }
@@ -7029,6 +7055,7 @@ struct Progress {
     recent: std::collections::VecDeque<u64>,
     framing_granted: bool,
     recovery_granted: bool,
+    replan_used: bool,
     #[cfg(target_os = "linux")]
     input_since_capture: bool,
     #[cfg(target_os = "linux")]
@@ -7036,6 +7063,15 @@ struct Progress {
 }
 
 impl Progress {
+    // Spend a single extra planning window per unchanged scene. A fresh read
+    // alone cannot earn more retries.
+    fn grant_replan(&mut self) -> bool {
+        if self.replan_used { return false; }
+        self.replan_used = true;
+        self.idle = 2;
+        true
+    }
+
     fn stalled(&mut self, goal: &str) -> bool {
         if self.goal != goal {
             *self = Self { goal: goal.into(), ..Self::default() };
@@ -7116,6 +7152,7 @@ impl Progress {
         if changed {
             self.framing_granted = false;
             self.recovery_granted = false;
+            self.replan_used = false;
         } else if self.idle == 3 && !self.framing_granted && !self.recovery_granted
             && matches!(action.tool.as_str(), "screenshot" | "snippet") && !self.recent.contains(&key)
         {
@@ -7145,6 +7182,19 @@ fn fresh_visual_evidence_gets_one_turn_to_answer_at_the_idle_limit() {
     for _ in 0..2 { assert!(!p.stalled("read totals")); }
     p.observe(&shot, false);
     assert!(p.stalled("read totals"));
+}
+
+#[test]
+fn replan_after_three_idle_turns_is_bounded_until_real_progress() {
+    let mut p = Progress::default();
+    for _ in 0..3 { assert!(!p.stalled("add models")); }
+    assert!(p.stalled("add models") && p.grant_replan());
+    assert!(!p.stalled("add models"));
+    assert!(p.stalled("add models") && !p.grant_replan());
+    let click = PlannedStep { tool: "click".into(), args: serde_json::json!({"id":"e12"}) };
+    p.observe(&click, true);
+    assert!(!p.stalled("add models"));
+    assert!(!p.replan_used);
 }
 
 #[test]
