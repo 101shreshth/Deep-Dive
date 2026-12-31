@@ -1118,7 +1118,14 @@ impl CompanionState {
         let typed = self.hotkey_edit.text.trim()
             .replace('⌘', "Cmd+").replace('⌥', "Alt+")
             .replace('⇧', "Shift+").replace('⌃', "Ctrl+");
-        let chord = typed.split('+').map(str::trim).collect::<Vec<_>>().join("+");
+        let chord = typed.split('+').map(str::trim).filter(|part| !part.is_empty())
+            .map(|part| match part.to_ascii_lowercase().as_str() {
+                "command" | "cmd" => "Cmd",
+                "option" | "opt" | "alt" => "Alt",
+                "control" | "ctrl" => "Ctrl",
+                "shift" => "Shift",
+                _ => part,
+            }).collect::<Vec<_>>().join("+");
         self.apply_recorded_hotkey(chord);
     }
 
@@ -2489,7 +2496,8 @@ mod tests {
     #[test]
     fn typed_shortcut_normalizes_mac_symbols_and_spaces() {
         let mut s = CompanionState::preview_demo();
-        for (typed, expected) in [("⌘⇧K", "Cmd+Shift+K"), (" Ctrl + Alt + Space ", "Ctrl+Alt+Space")] {
+        for (typed, expected) in [("Command + Option + K", "Cmd+Alt+K"),
+            ("\u{2318}+\u{21e7}+K", "Cmd+Shift+K"), ("⌘⇧K", "Cmd+Shift+K"), (" Ctrl + Alt + Space ", "Ctrl+Alt+Space")] {
             s.hotkey_edit = TextEdit::new(typed);
             s.apply_typed_hotkey();
             assert_eq!(s.cfg_snapshot.hotkeys.toggle_notch, expected);

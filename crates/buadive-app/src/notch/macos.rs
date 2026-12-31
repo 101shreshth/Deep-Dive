@@ -418,8 +418,11 @@ pub fn rebind(previous: &str, requested: &str) -> Result<()> {
         return Ok(());
     }
     let new = handle
-        .register_shortcut(chord, |_, _| send(Input::Toggle))
-        .map_err(|_| anyhow!("Shortcut unavailable. Try a different combination."))?;
+        .register_shortcut(chord.clone(), |_, _| send(Input::Toggle))
+        .map_err(|error| match handle.shortcut_owner(&chord) {
+            Some(owner) => anyhow!("Shortcut already used by {owner}. Try a different combination."),
+            None => anyhow!("Could not register {requested}: {error}"),
+        })?;
     if let Some(old) = id.replace(new) {
         let _ = handle.unregister_shortcut(old);
     }
