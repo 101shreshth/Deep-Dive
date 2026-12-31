@@ -1,4 +1,4 @@
-use crate::agenda::{self, Change, Paused};
+use crate::agenda::{self, Change, Paused, PausedTaskStatus};
 use crate::controller::{self, ControllerDecision, EvidenceNeed};
 use crate::executor::ToolExecutor;
 use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
@@ -50,6 +50,7 @@ pub struct LiveStatus {
     pub goal: String,
     pub status_text: String,
     pub last_run_id: Option<String>,
+    pub paused_tasks: Vec<PausedTaskStatus>,
     /// Row 2 in Dynamic Notch: live streaming / latest reasoning thought
     pub thinking_text: String,
     /// Row 3 in Dynamic Notch: latest active tool call / action summary
@@ -76,6 +77,29 @@ impl LiveStatus {
         // Keep a fast tool legible through the beginning of the next planning turn.
         let brief_hold = self.activity == Activity::Thinking && at.elapsed() < Duration::from_millis(440);
         (self.running && (self.activity == *activity || brief_hold)).then_some((*activity, text))
+    }
+
+    fn set_paused_tasks(&mut self, pending: &[Paused]) {
+        self.paused_tasks = pending.iter().rev()
+            .filter(|task| task.status.is_pending())
+            .map(|task| task.status.clone())
+            .collect();
+    }
+
+    fn cancel_paused_task(&mut self, id: uuid::Uuid) -> bool {
+        if !self.running {
+            return false;
+        }
+        let Some(index) = self.paused_tasks.iter().position(|task| task.id == id) else {
+            return false;
+        };
+        let showing_paused_count =
+            self.status_text == format!("{} · {} paused", self.goal, self.paused_tasks.len());
+        let cancelled = self.paused_tasks.remove(index).claim();
+        if showing_paused_count {
+            self.status_text = format!("{} · {} paused", self.goal, self.paused_tasks.len());
+        }
+        cancelled
     }
 
     fn publish_reply(&mut self, text: &str) {
@@ -305,6 +329,10 @@ impl AgentHarness {
         self.live_status.read().clone()
     }
 
+    pub fn cancel_paused_task(&self, id: uuid::Uuid) -> bool {
+        self.live_status.write().cancel_paused_task(id)
+    }
+
     pub fn set_status_text(&self, text: impl Into<String>) {
         self.live_status.write().status_text = text.into();
     }
@@ -362,6 +390,7 @@ impl AgentHarness {
                 self.hub.set_task_active(true);
             }
             status.running = true;
+            status.paused_tasks.clear();
             status.activity = Activity::Reading;
             status.output_text.clear();
             status.draft_text.clear();
@@ -388,6 +417,7 @@ impl AgentHarness {
                 self.hub.set_task_active(false);
                 let mut st = self.live_status.write();
                 st.running = false;
+                st.paused_tasks.clear();
                 st.draft_text.clear();
                 st.offline_retry = None;
                 st.activity = Activity::Idle;
@@ -763,6 +793,7 @@ impl AgentHarness {
         let cancel_epoch = self.hub.cancel_epoch();
         let mut pending = resume.filter(|p| p.run_id == run_id && p.cancel_epoch == cancel_epoch)
             .map(|p| p.pending_tasks.clone()).unwrap_or_default();
+        self.live_status.write().set_paused_tasks(&pending);
         let mut transition: Option<Change> = None;
         let mut round = 0usize;
         let mut retry_attempts = 0u8;
@@ -807,6 +838,7 @@ impl AgentHarness {
                 break;
             }
             if let Some(change) = transition.take() {
+                pending.retain(|old| old.status.is_pending());
                 bot_game = None;
                 #[cfg(target_os = "linux")]
                 { cookie_opened = false; }
@@ -839,8 +871,12 @@ impl AgentHarness {
                     Change::DropPrevious | Change::DropOriginal => {
                         if !pending.is_empty() {
                             let index = if matches!(change, Change::DropOriginal) { 0 } else { pending.len() - 1 };
-                            log("Discarded paused task", &pending.remove(index).input.text);
+                            let old = pending.remove(index);
+                            if old.status.claim() {
+                                log("Discarded paused task", &old.input.text);
+                            }
                         }
+                        self.live_status.write().set_paused_tasks(&pending);
                         recovery_note = "Continue the current task only. Check progress before acting.".into();
                         continue;
                     }
@@ -881,6 +917,9 @@ impl AgentHarness {
                                 log("Retired completed paused navigation", &old.input.text);
                                 continue;
                             }
+                            if !old.status.claim() {
+                                continue;
+                            }
                             next_restore = Some(old);
                             break;
                         }
@@ -917,6 +956,7 @@ impl AgentHarness {
                         } else {
                             log("Paused task", &input.text);
                             pending.push(Paused {
+                                status: PausedTaskStatus::new(input.text.clone()),
                                 input: input.clone(),
                                 prefix: std::mem::take(&mut committed_prefix),
                                 actions: std::mem::take(&mut recent_actions),
@@ -927,6 +967,7 @@ impl AgentHarness {
                             });
                             // Keep at most 2 paused tasks so nested detours resume cleanly while
                             // 35s TTL + ephemeral/closed-app filters prevent zombie task stacks.
+                            pending.retain(|old| old.status.is_pending());
                             while pending.len() > 2 {
                                 pending.remove(0);
                             }
@@ -1042,7 +1083,8 @@ impl AgentHarness {
                     st.tool_caption = None;
                     st.thinking_text.clear();
                     st.tool_text.clear();
-                    st.status_text = format!("{} · {} paused", input.text, pending.len());
+                    st.set_paused_tasks(&pending);
+                    st.status_text = format!("{} · {} paused", input.text, st.paused_tasks.len());
                 }
                 last_snap = match pinned_hwnd {
                     Some(hwnd) => tokio::select! {
@@ -5692,6 +5734,7 @@ impl AgentHarness {
         {
             let mut st = self.live_status.write();
             st.running = false;
+            st.paused_tasks.clear();
             st.offline_retry = None;
             st.activity = Activity::Idle;
             if !final_success { st.action_flash = None; }
@@ -7223,6 +7266,30 @@ fn is_clarification_or_incomplete(summary: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cancel_paused_task_targets_one_checkpoint_and_rejects_claimed_tasks() {
+        let older = super::PausedTaskStatus::new("Same goal");
+        let newer = super::PausedTaskStatus::new("Same goal");
+        let mut status = super::LiveStatus {
+            running: true,
+            goal: "Active task".into(),
+            status_text: "Active task · 2 paused".into(),
+            paused_tasks: vec![newer.clone(), older.clone()],
+            ..Default::default()
+        };
+
+        assert!(status.cancel_paused_task(older.id));
+        assert!(!older.claim(), "a cancelled checkpoint cannot resume");
+        assert_eq!(status.paused_tasks.len(), 1);
+        assert_eq!(status.paused_tasks[0].id, newer.id);
+        assert!(status.running);
+        assert_eq!(status.goal, "Active task");
+        assert_eq!(status.status_text, "Active task · 1 paused");
+
+        assert!(newer.claim(), "the other checkpoint can still resume");
+        assert!(!status.cancel_paused_task(newer.id), "a stale click cannot cancel it");
+    }
+
     #[test]
     fn readiness_and_status_are_distinct() {
         assert!(super::ready_reply(r#"{"done":"READY"}"#));

@@ -4,6 +4,7 @@ use buadive_uia::WindowInfo;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Paused {
+    pub status: PausedTaskStatus,
     pub input: SteerEvent,
     pub prefix: String,
     pub actions: Vec<String>,
@@ -14,6 +15,33 @@ pub(crate) struct Paused {
     pub round: usize,
     /// Original timestamp when this goal was first created (never reset on re-pause, preventing zombie loops!).
     pub created_at: std::time::Instant,
+}
+
+/// A paused task's display data and shared claim for cancellation or resumption.
+#[derive(Clone, Debug)]
+pub struct PausedTaskStatus {
+    pub id: uuid::Uuid,
+    pub goal: String,
+    pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PausedTaskStatus {
+    pub fn new(goal: impl Into<String>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4(),
+            goal: goal.into(),
+            pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    // A stale cancel click and automatic resumption compete for the same task.
+    pub(crate) fn claim(&self) -> bool {
+        self.pending.swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
 }
 
 /// True when `close_cmd` explicitly closes/quits an app or site that `old_goal` was working inside

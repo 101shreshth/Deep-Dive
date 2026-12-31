@@ -103,7 +103,6 @@ static ICON_WIN_MAX: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="4" y="4" width="8" height="8" rx="1.2" stroke="currentColor" stroke-width="1.2" fill="none"/>"#,
 };
-#[cfg(not(target_os = "macos"))]
 static ICON_WIN_CLOSE: Icon = Icon {
     name: "buadive-win-close",
     view: 16.0,
@@ -1893,6 +1892,26 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
     let mut state = CompanionState::preview_demo();
     state.tab = tab;
     match screen {
+        "paused-tasks" => {
+            let run = state.runs.last_mut().expect("preview run");
+            run.goal = "Open Calculator".into();
+            run.success = None;
+            run.total_ms = None;
+            run.events.clear();
+            run.events.push(buadive_core::TraceEvent::new(
+                0, TraceEventKind::RunStarted, "Run started", "Goal: Open Calculator",
+            ));
+            state.live_status.running = true;
+            state.live_status.goal = run.goal.clone();
+            state.live_status.last_run_id = Some(run.run_id.clone());
+            state.live_status.status_text.clear();
+            state.live_status.thinking_text.clear();
+            state.live_status.tool_text.clear();
+            state.live_status.paused_tasks = vec![
+                buadive_agent::PausedTaskStatus::new("Find a Rust tutorial on YouTube"),
+                buadive_agent::PausedTaskStatus::new("Draft notes in TextEdit"),
+            ];
+        }
         "welcome" => state.setup_page = Some(0),
         "setup" => {state.setup_page = Some(1); state.voice_ui.ready = false; state.voice_ui.listening = false;}
         "ready" => state.setup_page = Some(2),
@@ -2294,6 +2313,45 @@ mod tests {
         assert!(rt.find("voice-level").is_none());
         assert!(rt.find("titlebar-kill-switch").is_none());
         assert!(!capture_state(VoiceUiState::default(), true).listening);
+    }
+
+    #[test]
+    fn paused_tasks_render_with_cancel_buttons_on_the_live_run_only() {
+        for size in [(1140., 720.), (390., 700.)] {
+            let mut state = CompanionState::preview_demo();
+            let run = state.runs.last_mut().unwrap();
+            run.success = None;
+            state.live_status.running = true;
+            state.live_status.last_run_id = Some(run.run_id.clone());
+            state.live_status.paused_tasks = vec![
+                buadive_agent::PausedTaskStatus::new("A long paused task title ".repeat(12)),
+                buadive_agent::PausedTaskStatus::new("An older paused task"),
+            ];
+            let key = format!("cancel-paused-{}", state.live_status.paused_tasks[0].id);
+            let older_key = format!("cancel-paused-{}", state.live_status.paused_tasks[1].id);
+
+            let mut rt = preview_runtime(state, size, 1.);
+            rt.frame(0.);
+            let elements = rt.elements();
+            let bounds = |key: &str| {
+                elements.iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect
+            };
+            let [x, y, w, h] = bounds(&key);
+            assert!(x >= 0. && x + w <= size.0);
+            assert!(y + h <= bounds(&older_key)[1]);
+            assert!(bounds(&older_key)[1] < bounds("composer-frame")[1]);
+
+            rt.update(|s, _| s.live_status.last_run_id = Some("another-run".into()));
+            rt.frame(0.);
+            assert!(rt.find(&key).is_none());
+
+            rt.update(|s, _| {
+                s.live_status.last_run_id = s.runs.last().map(|r| r.run_id.clone());
+                s.live_status.running = false;
+            });
+            rt.frame(0.);
+            assert!(rt.find(&key).is_none());
+        }
     }
 
     #[test]
