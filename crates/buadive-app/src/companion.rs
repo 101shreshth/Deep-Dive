@@ -1539,11 +1539,45 @@ fn load_system_cjk_font() -> Option<Vec<u8>> {
     None
 }
 
+fn load_system_bengali_font() -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    let candidates: &[&str] = &[
+        "/System/Library/Fonts/Supplemental/Bangla Sangam MN.ttc",
+        "/System/Library/Fonts/Supplemental/Kohinoor Bangla.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    ];
+    #[cfg(windows)]
+    let candidates: &[&str] = &[
+        r"C:\Windows\Fonts\nirmala.ttc",
+        r"C:\Windows\Fonts\Nirmala.ttf",
+        r"C:\Windows\Fonts\NirmalaB.ttf",
+        r"C:\Windows\Fonts\nirmalab.ttf",
+    ];
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let candidates: &[&str] = &[
+        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansBengali-Medium.ttf",
+        "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+    ];
+    for path in candidates {
+        if let Ok(bytes) = std::fs::read(path) {
+            if !bytes.is_empty() {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
 fn companion_fonts() -> &'static [&'static [u8]] {
     static LOADED: std::sync::OnceLock<&'static [&'static [u8]]> = std::sync::OnceLock::new();
     LOADED.get_or_init(|| {
         let mut list: Vec<&'static [u8]> = vec![rune_theme_opencode::FONTS[0]];
         if let Some(bytes) = load_system_cjk_font() {
+            list.push(Box::leak(bytes.into_boxed_slice()));
+        }
+        if let Some(bytes) = load_system_bengali_font() {
             list.push(Box::leak(bytes.into_boxed_slice()));
         }
         Box::leak(list.into_boxed_slice())
@@ -1557,9 +1591,9 @@ fn inter_style(size: f32, weight: f32) -> TextStyle {
 }
 
 fn ui_style(lang: UiLanguage, size: f32, weight: f32) -> TextStyle {
-    match lang {
-        UiLanguage::English => inter_style(size, weight),
-        UiLanguage::ChineseSimplified => TextStyle::new(size, (weight - 100.).max(350.)),
+    match i18n::typography(lang) {
+        crate::locales::Typography::Latin => inter_style(size, weight),
+        crate::locales::Typography::Script => TextStyle::new(size, (weight - 100.).max(350.)),
     }
 }
 
@@ -2118,11 +2152,14 @@ fn preview_runtime(state: CompanionState, size: (f32, f32), scale: f32) -> rune:
 }
 
 /// Paint a sample companion window without starting the agent, voice or tray.
-pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> anyhow::Result<()> {
+pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: Option<UiLanguage>) -> anyhow::Result<()> {
     use rune::render::cpu_boot::{CpuPainter, Scene, Target};
 
     let mut state = CompanionState::preview_demo();
     state.tab = tab;
+    if let Some(lang) = lang {
+        state.cfg_snapshot.ui_language = lang;
+    }
     match screen {
         "paused-tasks" => {
             let run = state.runs.last_mut().expect("preview run");
@@ -3005,6 +3042,14 @@ mod tests {
             s.settings_page = 2;
         });
         rt.frame(0.1);
+        rt.try_click_by_role_in("seg-ui-language", "radio", "বাংলা")
+            .expect("Bengali option in Controls language toggle");
+        rt.frame(0.1);
+        assert_eq!(rt.state.cfg_snapshot.ui_language, UiLanguage::Bengali);
+        assert!(rt.find_by_role("button", "নতুন সেশন").is_ok());
+        assert!(rt.find_by_role("button", "টাইমলাইন").is_ok());
+        assert!(rt.find_by_role("button", "সেটিংস").is_ok());
+
         rt.try_click_by_role_in("seg-ui-language", "radio", "English")
             .expect("English option in Controls language toggle");
         rt.frame(0.1);
