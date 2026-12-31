@@ -2501,7 +2501,10 @@ impl AgentHarness {
                         && !cfg.is_app_excluded(&snap.window.process_name, &snap.window.title)
                         && !snap.nodes.iter().any(|n| n.is_protected)
                         && buadive_cursor::foreground_window_rect().is_some_and(|w| w.0 == snap.window.hwnd);
-                    if !is_self && (route_recheck || needs_canvas_vision(snap, &input.text, round)) {
+                    let media = media_region(snap).filter(|_| {
+                        buadive_cursor::foreground_window_rect().is_some_and(|w| w.0 == snap.window.hwnd)
+                    });
+                    if !is_self && (route_recheck || media.is_some() || needs_canvas_vision(snap, &input.text, round)) {
                         #[cfg(target_os = "linux")]
                         if let Some(c) = &self.executor.cursor { c.hide(); }
                         let is_paint_draw = snap.window.process_name.eq_ignore_ascii_case("mspaint.exe")
@@ -2539,8 +2542,25 @@ impl AgentHarness {
                         } else {
                             buadive_cursor::ScreenshotScope::Window
                         };
+                        // A game or video page is read from its picture, near its native size.
+                        let media = media.filter(|_| !is_paint_draw && !is_chess && !route_recheck);
+                        let (res, scope) = match media {
+                            Some(r) => (buadive_cursor::ScreenResolution::P480, buadive_cursor::ScreenshotScope::Region {
+                                left: r.left, top: r.top, width: r.width(), height: r.height(),
+                            }),
+                            None => (res, scope),
+                        };
                         let cap_t0 = Instant::now();
                         if let Ok(shot) = buadive_cursor::capture_screenshot(res, scope, &[]) {
+                            // Later click {ix,iy} refers to the newest frame the model has.
+                            *self.executor.last_shot.lock() = Some(crate::executor::ShotTransform {
+                                orig_left: shot.orig_left,
+                                orig_top: shot.orig_top,
+                                orig_width: shot.orig_width,
+                                orig_height: shot.orig_height,
+                                img_width: shot.img_width as i32,
+                                img_height: shot.img_height as i32,
+                            });
                             let enc_ms = cap_t0.elapsed().as_millis() as u64;
                             if is_paint_draw {
                                 paper = shot.blank_paper();
@@ -2562,6 +2582,9 @@ impl AgentHarness {
                                 shot.orig_height,
                                 shot.img_height.max(1),
                             );
+                            if media.is_some() {
+                                auto_shot_note.push_str("This frame is the page's game or video picture, taken just now; do not request another screenshot of it. In a game, act on it at once: hotkey taps and hold_key holds, several in one reply when you can see what comes next; when aiming, check a hold in the next frame before firing.\n");
+                            }
                             if route_recheck {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
                                     if review_watch { "Repeated watch visual check" } else { "Repeated route visual check" },
@@ -5364,6 +5387,8 @@ impl AgentHarness {
                         if planned.tool == "screenshot" && !key_frame_batch && persistent && !needs_session
                             && !in_static_canvas && pending_images.is_empty()
                             && crate::verify::can_crop_recheck(&planned.args, &input.text)
+                            // A game needs its whole picture, not just the part that moved.
+                            && last_snap.as_ref().is_none_or(|s| media_region(s).is_none())
                         {
                             #[cfg(target_os = "linux")]
                             if let Some(c) = &self.executor.cursor { c.hide(); }
@@ -7201,6 +7226,58 @@ pub(crate) fn is_canvas_app_snap(snap: &UiSnapshot) -> bool {
     ]
     .iter()
     .any(|k| title.contains(k) || proc.contains(k) || doc_url.contains(k))
+}
+
+/// The game, video or canvas that fills much of a page offering little else to act on.
+/// Reading its pixels alone keeps the detail that a full-window frame throws away.
+pub(crate) fn media_region(snap: &UiSnapshot) -> Option<buadive_uia::Rect> {
+    let page = snap.nodes.iter().find(|n| n.role == "doc").map_or(snap.window.rect, |n| n.rect);
+    let controls = snap.nodes.iter().filter(|n| {
+        let (x, y) = n.center();
+        n.is_interactive()
+            && !matches!(n.role.as_str(), "img" | "doc" | "win" | "pane")
+            && page.contains_point(x, y)
+    });
+    if controls.count() > 8 {
+        return None;
+    }
+    snap.nodes
+        .iter()
+        .filter(|n| n.role == "img")
+        .map(|n| buadive_uia::Rect {
+            left: n.rect.left.max(page.left),
+            top: n.rect.top.max(page.top),
+            right: n.rect.right.min(page.right),
+            bottom: n.rect.bottom.min(page.bottom),
+        })
+        .filter(|r| r.width() >= 320 && r.height() >= 240 && r.area() * 4 >= page.area())
+        .max_by_key(buadive_uia::Rect::area)
+}
+
+#[test]
+fn a_game_page_is_read_from_its_picture() {
+    use buadive_uia::{Rect, UiAction, UiNode, WindowInfo};
+    let node = |role: &str, left, top, right, bottom| UiNode {
+        role: role.into(),
+        rect: Rect { left, top, right, bottom },
+        actions: if role == "img" { vec![UiAction::Invoke] } else { Vec::new() },
+        ..Default::default()
+    };
+    let window = Rect { left: 0, top: 0, right: 3072, bottom: 1837 };
+    let mut snap = UiSnapshot {
+        window: WindowInfo { rect: window, ..Default::default() },
+        // Title-bar buttons sit outside the page.
+        nodes: vec![
+            node("btn", 2900, 0, 2980, 40),
+            node("doc", 0, 46, 3072, 1837),
+            node("img", 330, 90, 2740, 1900),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(media_region(&snap), Some(Rect { left: 330, top: 90, right: 2740, bottom: 1837 }));
+    // A page full of controls is read whole.
+    snap.nodes.extend((0..9).map(|i| node("btn", 10, 100 + i * 50, 60, 140 + i * 50)));
+    assert_eq!(media_region(&snap), None);
 }
 
 fn keyboard_game(snap: &UiSnapshot) -> bool {

@@ -1073,10 +1073,9 @@ impl ToolExecutor {
                     && buadive_providers::discover_dive_vision().has_vision()
                 {
                     if let Some(vis_desc) = visual.or(name) {
-                        let win_rect = last_snap
-                            .map(|s| (s.window.rect.left, s.window.rect.top, s.window.rect.right, s.window.rect.bottom))
-                            .filter(|r| r.2 > r.0 && r.3 > r.1);
-                        if let Some((pt, _ms, _zoomed)) = ground_visual_foveated(vis_desc, win_rect).await {
+                        if let Some((pt, _ms, _zoomed)) =
+                            ground_visual_foveated(vis_desc, visual_area(args, last_snap)).await
+                        {
                             explicit_xy = Some(pt);
                             if let Some(snap) = last_snap {
                                 matched_node = visual_control_at(&snap.nodes, pt)?;
@@ -2260,11 +2259,8 @@ impl ToolExecutor {
                             && buadive_providers::discover_dive_vision().has_vision()
                         {
                             if let Some(vis_desc) = visual_target.or(direct_name) {
-                                let win_rect = snap_for_parse
-                                    .map(|s| (s.window.rect.left, s.window.rect.top, s.window.rect.right, s.window.rect.bottom))
-                                    .filter(|r| r.2 > r.0 && r.3 > r.1);
                                 if let Some(((gx, gy), _ms, _zoomed)) =
-                                    ground_visual_foveated(vis_desc, win_rect).await
+                                    ground_visual_foveated(vis_desc, visual_area(args, snap_for_parse)).await
                                 {
                                     let top_color = args
                                         .get("color")
@@ -2608,10 +2604,19 @@ impl ToolExecutor {
             }
 
             "screenshot" => {
+                // A plain screenshot of a game or video page shows the picture itself.
+                let mut media = None;
+                if args.get("scope").is_none() {
+                    if let Some(snap) = last_snap {
+                        if self.uia.foreground_window_info().await.is_ok_and(|w| w.hwnd == snap.window.hwnd) {
+                            media = crate::harness::media_region(snap);
+                        }
+                    }
+                }
                 let res_str = args
                     .get("resolution")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("240p");
+                    .unwrap_or(if media.is_some() { "480p" } else { "240p" });
                 let scope_str = args
                     .get("scope")
                     .and_then(|v| v.as_str())
@@ -2642,8 +2647,12 @@ impl ToolExecutor {
                         ));
                     }
                 }
-                let scope = if let Some(reg) = parse_region_scope(args, last_snap) {
+                let explicit = parse_region_scope(args, last_snap);
+                let media = media.filter(|_| explicit.is_none());
+                let scope = if let Some(reg) = explicit {
                     reg
+                } else if let Some(r) = media {
+                    ScreenshotScope::Region { left: r.left, top: r.top, width: r.width(), height: r.height() }
                 } else if scope_str.eq_ignore_ascii_case("screen") {
                     ScreenshotScope::Screen
                 } else {
@@ -2739,6 +2748,9 @@ impl ToolExecutor {
                     if extra_note.is_empty() { String::new() } else { format!(" {extra_note}") },
                     som_note
                 );
+                if media.is_some() {
+                    output.push_str(" This is the page's picture area only; pass \"scope\":\"window\" for the whole window.");
+                }
                 let cap_ms = cap_t0.elapsed().as_millis() as u64;
                 let b64_len = shot.base64_data.len() as u64;
                 image_meta = Some(ExecutedImageMeta {
@@ -6034,31 +6046,45 @@ fn compute_foveated_crop(
     (left, top, left + cw, top + ch)
 }
 
+/// Where to search for a visual target: the element named by `"in"`, else the game, video
+/// or canvas the page is mostly made of. `None` searches the whole window.
+fn visual_area(args: &Value, snap: Option<&UiSnapshot>) -> Option<buadive_uia::Rect> {
+    let snap = snap?;
+    let within = args.get("in").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    within
+        .and_then(|key| snap.find_node(Some(key), Some(key)))
+        .map(|n| n.rect)
+        .filter(|r| r.width() >= 64 && r.height() >= 64)
+        .or_else(|| crate::harness::media_region(snap))
+}
+
 /// Two-stage foveated local visual grounding via `Dive-Vision-0.8B` (Skydive-style local hands):
-/// 1. Stage 1 (Coarse): captures a crisp `480p` foreground window frame and locates coarse `(cx, cy)`.
-/// 2. Stage 2 (1:1 Native Zoom): captures a crisp `448x448` lossless-scale region centered on `(cx, cy)`
-///    (when the window is larger than 560px) and refines `(fx, fy)` for sub-5px click/highlight accuracy!
+/// 1. Stage 1 (Coarse): captures a `480p` frame of `area` (default: the foreground window)
+///    and locates coarse `(cx, cy)`.
+/// 2. Stage 2 (1:1 Native Zoom): captures a `448x448` native-pixel region centered on `(cx, cy)`
+///    when the searched area is large, and refines `(fx, fy)`.
 async fn ground_visual_foveated(
     desc: &str,
-    hint_rect: Option<(i32, i32, i32, i32)>,
+    area: Option<buadive_uia::Rect>,
 ) -> Option<((i32, i32), u64, bool)> {
-    let shot = tokio::task::spawn_blocking(|| {
-        capture_screenshot(ScreenResolution::P480, ScreenshotScope::Window, &[])
+    let scope = area.map_or(ScreenshotScope::Window, |r| ScreenshotScope::Region {
+        left: r.left,
+        top: r.top,
+        width: r.width(),
+        height: r.height(),
+    });
+    let shot = tokio::task::spawn_blocking(move || {
+        capture_screenshot(ScreenResolution::P480, scope, &[])
     })
     .await
     .ok()?
     .ok()?;
-    let win_rect = (
+    let effective_rect = (
         shot.orig_left,
         shot.orig_top,
         shot.orig_left + shot.orig_width,
         shot.orig_top + shot.orig_height,
     );
-    let effective_rect = if shot.orig_width > 0 && shot.orig_height > 0 {
-        win_rect
-    } else {
-        hint_rect?
-    };
     let (coarse_pt, ms1) = tokio::time::timeout(
         Duration::from_millis(4000),
         buadive_providers::shared_onejev().locate_visual_point(
