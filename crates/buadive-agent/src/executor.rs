@@ -2750,6 +2750,7 @@ impl ToolExecutor {
             let deadline = Instant::now() + Duration::from_millis(refresh_budget.max(100));
             let mut latest: Option<UiSnapshot> = None;
             let mut triggered_msg: Option<String> = None;
+            let mut recheck = None;
             loop {
                 if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
                     aborted_by_user = true;
@@ -2757,11 +2758,22 @@ impl ToolExecutor {
                 }
                 uia_full_snapshots += 1;
                 if let Ok(snap) = self.uia.snapshot_foreground(90).await {
+                    if last_snap.is_some_and(|prior| prior.window.hwnd != snap.window.hwnd) {
+                        recheck = Some("Window changed. Resolve the original target again.");
+                        break;
+                    }
                     if let Some(hit) = eval_dom_watch_predicate(&spec, &snap, last_snap) {
                         triggered_msg = Some(hit);
                         dom_watch_hit = true;
                         latest = Some(snap);
                         break;
+                    }
+                    if let Some(expected) = &spec.wait_for_exact {
+                        if latest.as_ref().or(last_snap).is_some_and(|old| new_status_candidate(expected, old, &snap)) {
+                            recheck = Some("New text contains the expected status but no unique exact match. Verify the row and meaning before acting.");
+                            latest = Some(snap);
+                            break;
+                        }
                     }
                     latest = Some(snap);
                 }
@@ -2803,6 +2815,8 @@ impl ToolExecutor {
             let elapsed_ms = started.elapsed().as_millis();
             if aborted_by_user {
                 output = format!("DOM watch cancelled after {elapsed_ms}ms.");
+            } else if let Some(reason) = recheck {
+                output = format!("[WATCH RECHECK after {elapsed_ms}ms] {reason}");
             } else if let Some(hit) = triggered_msg {
                 output = format!("[DOM TRIGGERED in {elapsed_ms}ms]: {hit}");
             } else {
@@ -4683,6 +4697,17 @@ pub(crate) fn enabled_button<'a>(snap: &'a UiSnapshot, alternatives: &str) -> Op
     candidates.next().is_none().then_some(first)
 }
 
+/// Return an observation early, never a positive trigger. Dynamic labels can
+/// include subject, timestamp and status in a single accessibility node.
+fn new_status_candidate(expected: &str, before: &UiSnapshot, after: &UiSnapshot) -> bool {
+    let matches = |node: &UiNode| {
+        !node.is_protected && matches!(node.role.as_str(), "text" | "status" | "label" | "item")
+            && (text_matches_needle(&node.name, expected)
+                || node.value.as_deref().is_some_and(|s| text_matches_needle(s, expected)))
+    };
+    after.nodes.iter().any(matches) && !before.nodes.iter().any(matches)
+}
+
 /// Evaluates a semantic parsed-DOM watch condition against a live `UiSnapshot`.
 /// Returns `Some(reason)` the exact instant the condition triggers, or `None` to keep polling.
 fn eval_dom_watch_predicate(
@@ -5306,6 +5331,15 @@ mod tests {
             board.nodes.push(mk_node("e4", "text", "Relay online", None));
             assert!(eval_dom_watch_predicate(&gate, &board, Some(&initial)).is_none());
         }
+
+        let mut old = UiSnapshot::default();
+        old.nodes.push(mk_node("e1", "text", "Build 12: running", None));
+        let mut new = old.clone();
+        new.nodes[0].name = "Build 12: not ready".into();
+        assert!(new_status_candidate("ready", &old, &new));
+        assert!(!new_status_candidate("ready", &new, &new));
+        let gate = parse_dom_watch_spec(&serde_json::json!({"wait_for_exact":"ready"}), None).unwrap();
+        assert!(eval_dom_watch_predicate(&gate, &new, Some(&old)).is_none());
 
         let mut round = UiSnapshot::default();
         let alternatives = serde_json::json!({"wait_for_button":["DESCEND ▼","SURFACE ▲"]});
