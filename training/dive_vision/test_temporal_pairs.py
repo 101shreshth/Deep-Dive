@@ -4,10 +4,20 @@ from pathlib import Path
 
 from PIL import Image
 
-from temporal_pairs import build_pairs
+from temporal_pairs import build_pairs, score_signal
 
 
 class SignalPairs(unittest.TestCase):
+    def test_error_accounting(self):
+        click, hold = "«click!800,300»", "«noop!»"
+        for pred, gold, outcome in [
+            (click, hold, "false_release"), (hold, click, "missed"),
+            ("«click!805,299»", click, "hit"), ("«click!800,600»", click, "wrong_target"),
+            (hold, hold, "correct_hold"), ("bad", hold, "invalid"), ("«click!e5»", click, "invalid"),
+            ("«noop!>click!800,300»", hold, "invalid"),
+        ]:
+            self.assertEqual(score_signal(pred, gold)[outcome], 1)
+
     def test_direction_and_split(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

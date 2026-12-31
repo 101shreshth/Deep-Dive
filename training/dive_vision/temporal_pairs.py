@@ -1,10 +1,11 @@
 """Optional v3 curriculum. Synthetic paired scenes only, no arena assets."""
 import random
+from collections import Counter
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from vision_schema import STREAM_RIL_SYSTEM, parse_ril
+from vision_schema import STREAM_RIL_SYSTEM, parse_ril, parse_xy
 
 
 def build_pairs(root: Path, groups: int, seed: int, held_out: bool):
@@ -52,3 +53,33 @@ def build_pairs(root: Path, groups: int, seed: int, held_out: bool):
             yield dict(mode="stream_ril", category=f"signal_{kind}", system=STREAM_RIL_SYSTEM,
                        user=f'<image>\n<image>\nGOAL: "{goal}"', target=action,
                        images=[frames[0, prev], frames[1, curr]])
+
+
+def score_signal(prediction, target):
+    """Count errors separately so always abstaining cannot win."""
+    steps = parse_ril(prediction, allow_missing_open=False)
+    pending = target == "«noop!»"
+    stats = Counter({"negative" if pending else "positive": 1})
+    if not steps or len(steps) != 1:
+        stats["invalid"] += 1
+        return stats
+    step = steps[0]
+    if pending:
+        if step.verb == "noop":
+            stats["correct_hold"] += 1
+        elif step.verb in ("stop", "escalate", "done", "wait_speech"):
+            stats["other"] += 1
+        else:
+            stats["false_release"] += 1
+    elif step.verb != "click":
+        stats["missed"] += 1
+    else:
+        point = parse_xy(step.arg)
+        if point is None:
+            stats["invalid"] += 1
+            return stats
+        x, y = point
+        cx, cy = parse_xy(parse_ril(target)[0].arg)
+        # Conservative interior of the 68 x 36 px rounded button.
+        stats["hit" if abs(x-cx) <= 60 and abs(y-cy) <= 55 else "wrong_target"] += 1
+    return stats

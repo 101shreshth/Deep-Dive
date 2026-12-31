@@ -1466,15 +1466,16 @@ def main() -> None:
         rng, args.out_dir, bg_pool, args.n_onejev_voice, args.n_onejev_visual, args.n_eyes_states, args.max_edge
     )
 
-    if args.signal_groups > 0:
-        from temporal_pairs import build_pairs
-        str_tr.extend(build_pairs(args.out_dir, args.signal_groups, args.seed, False))
-        str_va.extend(build_pairs(args.out_dir, max(1, args.signal_groups // 10), args.seed, True))
-
     train_all = dom_tr + vis_tr + svis_tr + str_tr + oj_tr + eyes_r_tr + seye_tr + beye_tr
     val_all = dom_va + vis_va + svis_va + str_va + oj_va + eyes_r_va + seye_va + beye_va
     rng.shuffle(train_all)
     rng.shuffle(val_all)
+
+    if args.signal_groups > 0:
+        from temporal_pairs import build_pairs
+        train_all.extend(build_pairs(args.out_dir, args.signal_groups, args.seed, False))
+        val_all.extend(build_pairs(args.out_dir, max(1, args.signal_groups // 10), args.seed, True))
+        random.Random(args.seed).shuffle(train_all)
 
     def write_jsonl(path: Path, items: list[dict]) -> None:
         with path.open("w", encoding="utf-8") as f:
