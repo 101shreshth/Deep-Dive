@@ -32,7 +32,6 @@ pub struct VoiceUiState {
     pub backend_label: String,
     pub partial_transcript: String,
     pub last_heard: String,
-    #[cfg(target_os = "linux")]
     /// Only actual VAD frames refresh the indicator, never background RMS.
     pub last_voice_frame: Option<Instant>,
     pub rms_level: f32,
@@ -882,7 +881,6 @@ fn run_continuous_listening(
 
             if !standby {
                 let mut st = ui.write();
-                #[cfg(target_os = "linux")]
                 if voiced { st.last_voice_frame = Some(Instant::now()); }
                 st.rms_level = rms;
                 st.waveform.rotate_left(1);

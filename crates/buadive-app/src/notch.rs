@@ -1058,14 +1058,22 @@ fn flash_strength(since_start: f32, since_last: f32) -> f32 {
     t * t * (3. - 2. * t)
 }
 
+fn notch_hidden(st: &NotchWindowState) -> bool {
+    let cfg = st.shared.config.read();
+    cfg.hide_notch || (cfg.speech_only_notch && !(st.shared.voice.is_listening()
+        && (cfg.hotkeys.hold_to_talk || st.shared.voice.ui_state().last_voice_frame
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(900)))))
+}
+
 fn render_and_present(hwnd: Window) {
     let mut guard = state_slot().lock();
     let Some(st) = guard.as_mut() else { return };
     // Presenting would show the window again. The animation tick still runs while hidden,
     // because it is also what watches for Esc during a task.
-    let (hidden, floating, bottom) = {
+    let hidden = notch_hidden(st);
+    let (floating, bottom) = {
         let cfg = st.shared.config.read();
-        (cfg.hide_notch, cfg.floating_notch || cfg.bottom_notch, cfg.bottom_notch)
+        (cfg.floating_notch || cfg.bottom_notch, cfg.bottom_notch)
     };
     if hidden {
         st.press_origin = None;

@@ -76,6 +76,19 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "sw-hide-notch",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.hide_notch = !s.cfg_snapshot.hide_notch;
+                    s.cfg_snapshot.speech_only_notch = false;
+                    s.commit_config(true);
+                },
+                k,
+            ))
+            .child(toggle_row(
+                "Show notch only during speech",
+                "Show while speaking or using hold-to-talk. Esc still stops a task.",
+                s.cfg_snapshot.speech_only_notch,
+                "sw-speech-notch",
+                |s: &mut CompanionState| {
+                    s.cfg_snapshot.speech_only_notch = !s.cfg_snapshot.speech_only_notch;
+                    s.cfg_snapshot.hide_notch = false;
                     s.commit_config(true);
                 },
                 k,
