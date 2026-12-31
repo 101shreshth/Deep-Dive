@@ -2587,7 +2587,7 @@ impl AgentHarness {
                                 shot.img_height.max(1),
                             );
                             if media.is_some() {
-                                auto_shot_note.push_str("This frame is the page's game or video picture, taken just now; do not request another screenshot of it. In a game, act on it at once: hotkey taps and hold_key holds, several in one reply when you can see what comes next; when aiming, check a hold in the next frame before firing.\n");
+                                auto_shot_note.push_str("This frame is the page's game or video picture, taken just now; do not request another screenshot of it. A game keeps running while you think, so act on it now rather than waiting for a better moment: hotkey taps and hold_key holds, several in one reply when you can see what comes next; when aiming, check a hold in the next frame before firing.\n");
                             }
                             if route_recheck {
                                 self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
