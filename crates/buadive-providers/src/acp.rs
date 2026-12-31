@@ -641,6 +641,7 @@ impl WarmAcpClient {
                         raw_text: text,
                         thoughts,
                         elapsed_ms: started.elapsed().as_millis() as u64,
+                        context: None,
                     });
                 }
                 Err(err) if attempts < 3 && is_session_busy_or_cancelling(&err) => {

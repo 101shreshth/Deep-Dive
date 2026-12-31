@@ -331,6 +331,7 @@ pub async fn run_cli_turn_with_opts(
         raw_text,
         thoughts,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        context: None,
     })
 }
 
@@ -477,6 +478,7 @@ pub async fn run_byok_turn(
         raw_text,
         thoughts: String::new(),
         elapsed_ms: started.elapsed().as_millis() as u64,
+        context: None,
     })
 }
 
