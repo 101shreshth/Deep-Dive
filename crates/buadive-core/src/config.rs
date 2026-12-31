@@ -492,7 +492,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3-ASR (Indonesian + English)",
             Self::WhisperUrdu => "Whisper Small (Urdu)",
             Self::WhisperBengali => "Whisper Medium (Bengali)",
-            Self::WhisperTurkish => "Whisper Medium (T?rk?e)",
+            Self::WhisperTurkish => "Whisper Medium (Türkçe)",
             Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
         }
     }
@@ -505,7 +505,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3 (ID+EN)",
             Self::WhisperUrdu => "Urdu (PK)",
             Self::WhisperBengali => "Bengali (BD)",
-            Self::WhisperTurkish => "T?rk?e (TR)",
+            Self::WhisperTurkish => "Türkçe (TR)",
             Self::ParakeetUltra => "Parakeet (25 lang)",
         }
     }

@@ -288,7 +288,7 @@ fn detect_model_family_and_label(model_path: &Path) -> (SttModelFamily, String) 
     } else if lower == "whisper-small-q5_k_m" {
         (SttModelFamily::WhisperUrdu, "Whisper Small (Urdu, Pakistan)".to_string())
     } else if lower == "whisper-medium-q8_0" {
-        (SttModelFamily::WhisperTurkish, "Whisper Medium (T?rk?e)".to_string())
+        (SttModelFamily::WhisperTurkish, "Whisper Medium (Türkçe)".to_string())
     } else if lower.contains("bengali") {
         (SttModelFamily::WhisperBengali, "Whisper Medium (Bengali)".to_string())
     } else if lower.contains("qwen3-asr") {
@@ -986,7 +986,7 @@ mod tests {
             ("cohere-transcribe-2.0-nano-Q4_K_M.gguf", SttModelFamily::CohereTranscribe2, "Cohere Transcribe 2 Nano"),
             ("cohere-transcribe-2.0-Q4_K_M.gguf", SttModelFamily::CohereTranscribe2, "Cohere Transcribe 2"),
             ("gigaam-v4-e2e-rnnt-Q8_0.gguf", SttModelFamily::GigaAm, "GigaAM v4"),
-            ("whisper-medium-Q8_0.gguf", SttModelFamily::WhisperTurkish, "Whisper Medium (T?rk?e)"),
+            ("whisper-medium-Q8_0.gguf", SttModelFamily::WhisperTurkish, "Whisper Medium (Türkçe)"),
             ("bengali-whisper-medium-Q5_K_M.gguf", SttModelFamily::WhisperBengali, "Whisper Medium (Bengali)"),
             ("Qwen3-ASR-0.6B-Q4_K_M.gguf", SttModelFamily::Qwen3Asr, "Qwen3-ASR"),
             ("parakeet-ultra-Q4_K_M.gguf", SttModelFamily::ParakeetUltra, "Parakeet Ultra"),
