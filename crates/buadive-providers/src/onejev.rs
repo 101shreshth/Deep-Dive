@@ -402,6 +402,7 @@ impl Drop for ForegroundBusyGuard {
 #[derive(Clone)]
 pub struct OneJevClient {
     server: Arc<Mutex<Option<RunningOneJevServer>>>,
+    attached: Arc<Mutex<Option<(u16, bool, String)>>>,
     http: reqwest::Client,
     foreground_busy: Arc<AtomicUsize>,
     background_busy: Arc<AtomicUsize>,
@@ -427,6 +428,7 @@ impl OneJevClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             server: Arc::new(Mutex::new(None)),
+            attached: Arc::new(Mutex::new(None)),
             http,
             foreground_busy: Arc::new(AtomicUsize::new(0)),
             background_busy: Arc::new(AtomicUsize::new(0)),
@@ -457,7 +459,33 @@ impl OneJevClient {
         ForegroundBusyGuard(Arc::clone(&self.background_busy))
     }
 
+    /// `BUADIVE_VISION_PORT` names a loopback server that something else keeps
+    /// warm. It is used as is, with no model load and no process of our own.
+    async fn attached(&self, port: u16) -> Result<(u16, bool, String)> {
+        let mut cached = self.attached.lock().await;
+        if let Some(found) = cached.as_ref().filter(|found| found.0 == port) {
+            return Ok(found.clone());
+        }
+        let props: Value = self
+            .http
+            .get(format!("http://127.0.0.1:{port}/props"))
+            .send()
+            .await
+            .and_then(|r| r.error_for_status())
+            .with_context(|| format!("no llama-server on 127.0.0.1:{port} (BUADIVE_VISION_PORT)"))?
+            .json()
+            .await?;
+        let marker = props["media_marker"].as_str().unwrap_or("<__media__>").to_string();
+        let found = (port, props["modalities"]["vision"].as_bool().unwrap_or(true), marker);
+        *cached = Some(found.clone());
+        Ok(found)
+    }
+
     async fn ensure_running(&self) -> Result<(u16, bool, String)> {
+        if let Ok(raw) = std::env::var("BUADIVE_VISION_PORT") {
+            let port = raw.trim().parse().context("BUADIVE_VISION_PORT is not a port number")?;
+            return self.attached(port).await;
+        }
         let status = discover_onejev();
         let model_path = status
             .model_path
