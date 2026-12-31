@@ -1260,7 +1260,8 @@ impl AgentHarness {
                 if ev.source == SteerSource::DomChange {
                     dom_steers.push(ev);
                 } else {
-                    if agenda::is_stale_revision(&input, &ev) {
+                    if agenda::is_stale_revision(&input, &ev)
+                        || self.queue_follow_up(&run_id, step, &mut pending, &input, &ev) {
                         continue;
                     }
                     if let Some(change) = agenda::route(&input, &ev) {

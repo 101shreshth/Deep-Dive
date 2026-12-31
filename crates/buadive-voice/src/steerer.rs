@@ -1092,6 +1092,14 @@ mod tests {
     }
 
     #[test]
+    fn explicit_queue_waits_for_the_final_phrase() {
+        let mut s = IncrementalWordSteerer::new(3);
+        let phrase = "After that, open Maps ";
+        assert_eq!(s.on_partial_adaptive(phrase, true).0, SteerDecision::None);
+        assert!(matches!(s.on_final(phrase), SteerDecision::Finalize { .. }));
+    }
+
+    #[test]
     fn typing_mode_waits_for_word_boundary() {
         let mut s = IncrementalWordSteerer::new(3);
         // "open youtube an" has only 2 complete words until space is pressed
