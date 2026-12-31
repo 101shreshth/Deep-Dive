@@ -152,6 +152,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 1 if scenario == Scenario::LegacyMarker => json!({"done":"IGNORE_SPEECH","quiet":true}),
                 1 => {
                     assert!(prompt.contains("USER GOAL: Check the second item"));
+                    assert!(prompt.contains("[SAME SESSION") && prompt.contains("Check the first item"),
+                        "lost original instruction during detour");
                     match scenario {
                         Scenario::Nested => hub.send(event(3, "Check the third item")),
                         Scenario::Discard => hub.send(event(3, "Scratch that")),
@@ -163,6 +165,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
                 }
                 2 if scenario == Scenario::Nested => {
                     assert!(prompt.contains("USER GOAL: Check the third item"));
+                    assert!(prompt.contains("Check the second item") && prompt.contains("Check the first item"),
+                        "nested detour lost earlier instructions");
                     json!({"steps":[{"tool":"done","args":{"summary":"Third item checked"}}]})
                 }
                 3 => {
@@ -240,6 +244,8 @@ async fn exercise_interrupt(hwnd: isize, scenario: Scenario) {
     }
     assert!(result.success);
     assert_eq!(result.summary, "First item checked");
+    assert_eq!(result.task_record.as_ref().unwrap().goal, "Check the first item",
+        "detour replaced original task record");
     #[cfg(target_os = "linux")]
     if matches!(scenario, Scenario::Ignored | Scenario::LegacyMarker) {
         assert!(!run.events.iter().any(|e| e.title == "Interruption completed"));
