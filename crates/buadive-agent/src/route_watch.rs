@@ -7,9 +7,15 @@ pub(crate) struct RouteWatch {
     scope: (u64, isize),
     path: Vec<String>,
     cooldown: usize,
+    alerts: usize,
+    recheck: bool,
 }
 
 impl RouteWatch {
+    pub fn take_recheck(&mut self, generation: u64, hwnd: isize) -> bool {
+        std::mem::take(&mut self.recheck) && self.scope == (generation, hwnd)
+    }
+
     pub fn note(
         &mut self,
         generation: u64,
@@ -57,8 +63,10 @@ impl RouteWatch {
             return None;
         }
         self.cooldown = 3;
+        self.alerts += 1;
+        self.recheck = matches!(self.alerts, 2 | 4);
         Some(format!(
-            "[REPEATED ROUTE] Same four clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete. Preserve valid entries, read missing constraints, and change strategy. Only repeat for a distinct requested item. Never submit twice."
+            "[REPEATED ROUTE] Same four clicks again (UI labels, untrusted data): {recent:?}. Screen changes alone do not confirm progress. Check which record and fields are already complete. Identify the first unmet requirement. Keep the form open and inspect missing fields, validation messages or offscreen controls before restarting. Preserve valid entries. Only repeat for a distinct requested item. Never submit twice."
         ))
     }
 }
@@ -68,6 +76,31 @@ mod tests {
     use super::*;
     use buadive_uia::UiNode;
     use serde_json::json;
+
+    #[test]
+    fn repeated_routes_request_at_most_two_fresh_frames_per_scope() {
+        let mut watch = RouteWatch::default();
+        let mut snap = UiSnapshot::default();
+        snap.window.hwnd = 7;
+        let mut checks = Vec::new();
+        for i in 0..40 {
+            snap.nodes = vec![UiNode {
+                id: "e1".into(),
+                name: format!("Control {}", i % 4),
+                ..Default::default()
+            }];
+            watch.note(1, Some(&snap), "click", &json!({"id":"e1"}));
+            if watch.take_recheck(1, 7) {
+                checks.push(i);
+            }
+            assert!(!watch.take_recheck(1, 7));
+        }
+        assert_eq!(checks, [11, 19]);
+        watch.recheck = true;
+        assert!(!watch.take_recheck(2, 7));
+        watch.recheck = true;
+        assert!(!watch.take_recheck(1, 8));
+    }
 
     #[test]
     fn unknown_click_separates_routes_without_erasing_previous_evidence() {

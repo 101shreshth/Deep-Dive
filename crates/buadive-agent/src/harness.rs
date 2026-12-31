@@ -2491,7 +2491,12 @@ impl AgentHarness {
             if pending_images.is_empty() {
                 if let Some(ref snap) = last_snap {
                     let is_self = buadive_uia::is_self_process(&snap.window.process_name);
-                    if !is_self && needs_canvas_vision(snap, &input.text, round) {
+                    let route_recheck = routes.take_recheck(self.hub.intent_generation(), snap.window.hwnd)
+                        && cfg.realtime_mode && snap.window.is_foreground && snap.window.hwnd != 0
+                        && !cfg.is_app_excluded(&snap.window.process_name, &snap.window.title)
+                        && !snap.nodes.iter().any(|n| n.is_protected)
+                        && buadive_cursor::foreground_window_rect().is_some_and(|w| w.0 == snap.window.hwnd);
+                    if !is_self && (route_recheck || needs_canvas_vision(snap, &input.text, round)) {
                         #[cfg(target_os = "linux")]
                         if let Some(c) = &self.executor.cursor { c.hide(); }
                         let is_paint_draw = snap.window.process_name.eq_ignore_ascii_case("mspaint.exe")
@@ -2501,7 +2506,9 @@ impl AgentHarness {
                         let cookie_game = crate::executor::cookie_window(snap) && crate::executor::repeat_game_requested(&input.text);
                         #[cfg(not(target_os = "linux"))]
                         let cookie_game = false;
-                        let res = if cfg!(target_os = "linux") && (is_chess || keyboard_game(snap) || cookie_game) {
+                        let res = if route_recheck {
+                            buadive_cursor::ScreenResolution::P720
+                        } else if cfg!(target_os = "linux") && (is_chess || keyboard_game(snap) || cookie_game) {
                             if visual_board.is_some() && round > 1 {
                                 buadive_cursor::ScreenResolution::P480
                             } else {
@@ -2550,6 +2557,10 @@ impl AgentHarness {
                                 shot.orig_height,
                                 shot.img_height.max(1),
                             );
+                            if route_recheck {
+                                self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::LocalDecision,
+                                    "Repeated route visual check", "Review current fields before repeating navigation."));
+                            }
                             let encoded = shot.base64_data.len() as u64;
                             self.traces.record_image_telemetry(
                                 &run_id,
