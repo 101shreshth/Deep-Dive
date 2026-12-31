@@ -91,13 +91,11 @@ static ICON_STOP: Icon = Icon {
     view: 16.0,
     body: r#"<rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/>"#,
 };
-#[cfg(not(target_os = "macos"))]
 static ICON_WIN_MIN: Icon = Icon {
     name: "buadive-win-min",
     view: 16.0,
     body: r#"<path d="M3.5 8.5H12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>"#,
 };
-#[cfg(not(target_os = "macos"))]
 static ICON_WIN_MAX: Icon = Icon {
     name: "buadive-win-max",
     view: 16.0,
@@ -1707,9 +1705,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         )
     };
 
-    let titlebar = Titlebar::new(34.0).controls(cfg!(target_os = "macos"));
-    #[cfg(target_os = "macos")]
-    let titlebar = titlebar.traffic_lights(10.0, 10.0);
+    let titlebar = Titlebar::new(34.0).controls(false);
 
     let app = App::new(spec)
         .color_scheme(ColorScheme::Dark)
@@ -2407,10 +2403,9 @@ mod tests {
             }
             assert!(!draggable(120., 62.));
             for key in ["win-close", "win-min", "win-max"] {
-                assert!(rt.find(key).is_none());
+                assert!(rt.find(key).is_some());
             }
         }
-        #[cfg(not(target_os = "macos"))]
         assert!(bounds("win-close")[0] > 1080.);
         rt.click("new-session-btn");
         assert!(rt.find("home").is_some());
