@@ -591,6 +591,7 @@ impl AgentHarness {
         let mut annotation_succeeded = false;
         let mut unexecuted_done_rejects = 0usize;
         let mut premature_done_rejects = 0usize;
+        let mut requested_readback = false;
         let mut missing_visual_checks = 0usize;
         let mut saw_visual_on_last_turn: bool;
         let mut local_actions_count = 0usize;
@@ -1122,6 +1123,7 @@ impl AgentHarness {
                     non_nav_actions_executed = 0;
                     annotation_succeeded = false;
                     premature_done_rejects = 0;
+                    requested_readback = false;
                     needs_visual_verify = false;
                     verify_passes = 0;
                     committed_prefix.clear();
@@ -4237,6 +4239,13 @@ impl AgentHarness {
                         );
                         continue;
                     }
+                    if !requested_readback && needs_setting_readback(&input.text, &summary) {
+                        requested_readback = true;
+                        recovery_note = READBACK_NOTE.into();
+                        self.traces.push_event(&run_id, TraceEvent::new(step,
+                            TraceEventKind::LocalDecision, "Check existing settings", READBACK_NOTE));
+                        continue;
+                    }
                     if cfg.realtime_mode && premature_done_rejects == 0
                         && !self.hub.is_cancelled() && pending_live_observation(&input.text, &summary)
                     {
@@ -5216,6 +5225,13 @@ impl AgentHarness {
                                     "You reported an unfinished part ('{}'). Finish coloring/fixing that remaining part in ONE clean batch now before calling done!",
                                     final_summary
                                 );
+                                break;
+                            }
+                            if !requested_readback && needs_setting_readback(&input.text, &final_summary) {
+                                requested_readback = true;
+                                recovery_note = READBACK_NOTE.into();
+                                self.traces.push_event(&run_id, TraceEvent::new(step,
+                                    TraceEventKind::LocalDecision, "Check existing settings", READBACK_NOTE));
                                 break;
                             }
                             if premature_done_rejects < 2 && !is_clarification_or_incomplete(&final_summary)
@@ -7853,6 +7869,25 @@ fn blocks_automatic_reload(
 
 /// Rejects premature `done!` claims when the summary describes an intermediate, pending, or
 /// partial state rather than verified completion against the user's stated constraints.
+const READBACK_NOTE: &str = "[READBACK] Verify each requested item independently in its own settings. An enabled parent or different mode is not proof. Read the exact saved option for the item you assumed was set. Never toggle blindly. Repair only confirmed mismatches, and report any uncertainty.";
+
+fn needs_setting_readback(goal: &str, summary: &str) -> bool {
+    let g = goal.to_lowercase();
+    let s = summary.to_lowercase();
+    ["both ", "each ", "every ", "all "].iter().any(|x| g.contains(x))
+        && s.contains("already")
+        && ["enabled", "disabled", "checked", "selected", "configured", "turned on", "turned off"]
+            .iter().any(|x| s.contains(x))
+        && !is_clarification_or_incomplete(summary)
+}
+
+#[test]
+fn multi_target_settings_require_independent_evidence() {
+    assert!(needs_setting_readback("Enable alerts for each folder", "The second was already enabled."));
+    assert!(!needs_setting_readback("Enable alerts", "Already enabled."));
+    assert!(!needs_setting_readback("Order both products", "Both were already delivered."));
+}
+
 fn completion_supported(goal: &str, summary: &str) -> bool {
     !is_clarification_or_incomplete(summary)
         && !pending_live_observation(goal, summary)
@@ -7887,7 +7922,7 @@ fn unverified_end_state_reason(goal: &str, summary: &str) -> Option<&'static str
     let explicitly_uncommitted = ["not submitted", "not yet submitted", "not confirmed", "not sent",
         "not paid", "not booked", "not yet confirmed", "not yet sent", "not yet saved"]
         .iter().any(|p| s.contains(p));
-    if requires_commit && (explicitly_uncommitted || (sounds_only_edited && !sounds_confirmed)) {
+    if requires_commit && !agenda::hold_enter(goal) && (explicitly_uncommitted || (sounds_only_edited && !sounds_confirmed)) {
         return Some("The goal requires a committed/confirmed result, but your summary only describes an edited or prepared state.");
     }
 
@@ -7953,6 +7988,7 @@ fn unverified_end_state_distinguishes_edited_pending_and_partial() {
     assert!(!completion_supported("Pay the bill", "Failed: deadline passed"));
     assert!(!completion_supported("When ready, send the report", "Still waiting for readiness."));
     assert!(completion_supported("Prepare a draft", "Draft ready, not sent."));
+    assert!(completion_supported("Draft a message but don't send it", "Draft ready, not sent."));
     assert!(unverified_end_state_reason("Book a pickup slot and confirm", "I filled in the form and selected a time.").is_some());
     assert!(unverified_end_state_reason("Book a pickup slot and confirm", "Booking confirmed with receipt #123.").is_none());
     assert!(unverified_end_state_reason("Send the message", "Message is still pending confirmation.").is_some());
