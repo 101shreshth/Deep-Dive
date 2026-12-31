@@ -984,6 +984,17 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires a pinned Indic Flex model and the local transcribe runtime"]
+    fn indic_flex_native_decoder_smoke() {
+        let dll = std::env::var_os("BUADIVE_TEST_TRANSCRIBE").unwrap();
+        let model = std::env::var_os("BUADIVE_TEST_INDIC").unwrap();
+        let mut engine = TranscribeEngine::load(Path::new(&dll), Path::new(&model), 4, false).unwrap();
+        assert_eq!(engine.model_family, SttModelFamily::IndicFlexBengali);
+        assert!(engine.uses_windowed_run());
+        engine.run_oneshot(&vec![0.0; 16_000]).unwrap();
+    }
+
+    #[test]
     fn model_family_comes_from_the_file_name() {
         for (file, family, label) in [
             ("cohere-transcribe-2.0-nano-Q4_K_M.gguf", SttModelFamily::CohereTranscribe2, "Cohere Transcribe 2 Nano"),

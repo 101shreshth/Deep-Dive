@@ -209,6 +209,7 @@ See the [Linux setup and desktop compatibility guide](docs/linux.md) for runtime
 - **Live typing** is off by default. Press Enter or Run to submit. Enable Live typing in Controls to send partial drafts as you type.
 - While the agent is working, say "After that, open Maps" or "Queue this: open Maps" to queue a separate task. The queue runs in order after success. Stop cancels the run.
 - **Show notch only during speech** hides the idle pill. **Desktop reply bubbles** shows up to four recent replies. Esc dismisses them, and the timeline retains full replies.
+- **Built with Indic-Transcribe-Flex from Bodhan AI / AI4Bharat.** Select the optional [Bengali Q8 model](https://huggingface.co/paribompally/indic-transcribe-flex-gguf) for native-script Bengali. The [Indic Open Model License](https://huggingface.co/paribompally/indic-transcribe-flex-gguf/blob/main/Bodhan_AI_Open_Model_License.md) applies to those weights.
 - For Turkish speech, select **Whisper Medium (Türkçe)**. Full Cohere 2 Q6 and Q8 are larger optional downloads. Keep Nano for lower memory usage.
 - To try **Filter other voices**, stop the microphone and choose **Record my voice** in Controls. Speak alone, pause, then enable the filter. It stores a local voice profile, waits for complete phrases, and can misidentify people. It cannot separate overlapping speakers or authenticate users. **Forget voice** removes the profile.
 - To keep the notch off screen, turn on **Settings → Controls → Hide notch**. Shortcuts, the tray icon and **Esc** still work. Replies appear in the app's timeline.
