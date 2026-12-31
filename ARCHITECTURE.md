@@ -12,12 +12,12 @@ for the next actions, checks them, performs them and looks again.
 
 | Crate | What it holds |
 | --- | --- |
-| `buadive-core` | Config, `SteeringHub` (events between voice, UI and agent), traces, memory store, multilingual command phrases |
+| `buadive-core` | Config, `SteeringHub` (events between voice, UI and agent), traces, memory store, per-language command phrases (`languages/`) |
 | `buadive-uia` | Reading the screen: UI Automation snapshots (in a helper process on Windows), change watcher |
 | `buadive-cursor` | Acting on the screen: input, screenshots, app catalog, clipboard, overlays, visual change detection |
 | `buadive-providers` | Every model transport, and the local Dive-Vision client |
 | `buadive-agent` | The agent loop, tools, safety checks, session memory |
-| `buadive-voice` | Microphone, speech-to-text, audience filtering |
+| `buadive-voice` | Microphone, local speech-to-text (several engines, including TinyASR), audience filtering |
 | `buadive-app` | CLI, notch, companion window, installer, MCP server |
 
 ## A request, end to end
@@ -47,10 +47,14 @@ because a game does not wait for the model.
 
 `ProviderEngine` (`buadive-providers/src/engine.rs`) keeps one warm client per provider:
 
-- Codex: `codex app-server` threads (`codex_app.rs`)
-- Claude: `claude -p` with stream-json in and out (`claude_stream.rs`)
-- Antigravity, Cursor, Kiro, OpenCode: ACP (`acp.rs`)
-- API keys (OpenAI, Anthropic, Gemini, Freebuff): direct HTTP (`byok.rs`)
+- Codex: `codex app-server` threads (`byos/codex_app.rs`)
+- Claude: `claude -p` with stream-json in and out (`byos/claude_stream.rs`)
+- Antigravity, Cursor, Kiro, OpenCode: ACP (`byos/acp.rs`)
+- API keys (OpenAI, Anthropic, Gemini, Freebuff, OpenAI-compatible): direct HTTP
+  (`byok/client.rs`); keys are stored in the OS keyring
+
+The readiness check never takes over an open conversation: it asks on a side session,
+or not at all when one is already open.
 
 A provider conversation lives across turns and commands, so the prompt prefix stays
 cached and the model remembers what it saw. `TurnResponse.context` reports how full it
@@ -58,7 +62,7 @@ is (Codex and Claude). Escalation can give one stuck or complex turn to a strong
 
 ### Dive-Vision, the local model
 
-The 0.8B vision model runs in `llama-server` (`onejev.rs`, pack in
+The 0.8B vision model runs in `llama-server` (`local/onejev.rs`, pack in
 `%LOCALAPPDATA%\BUADive-Computer\vision-pack`). The planner stays in charge; Dive-Vision
 is its local eyes:
 
@@ -108,6 +112,10 @@ between coding agents. A change made mid-task applies from the next turn
 
 `session_recall.rs` additionally keeps each request and its outcome, so "do what I said
 before" resolves even after an interruption.
+
+The companion's Recent list is separate: `logs/recent-runs.json` (`trace.rs`) keeps run
+summaries and counts only, without screen text or tool input. `session.json` does keep
+clipped action results, because the model needs them to continue.
 
 ## Safety
 
