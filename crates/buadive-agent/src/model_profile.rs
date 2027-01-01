@@ -11,6 +11,7 @@ use buadive_core::{ProviderKind, ReasoningEffort};
 pub enum ModelFamily {
     Gpt6LunaLow,
     GeminiHeliumLow,
+    ClaudeSonnetLow,
     ClaudeHaiku,
     LocalVlm,
     Standard,
@@ -44,6 +45,17 @@ impl ModelPromptProfile {
                 label: "Gemini Helium Low",
                 prefer_set_of_mark: true,
                 addendum: "\n[PROFILE: GEMINI HELIUM LOW]\n- Output strictly ONE raw JSON object with valid double-quoted keys (no markdown fences, no commentary).\n- Always read `LAYER: Dialog/Sheet/Menu` nodes FIRST before touching underlying window controls.\n- Never repeat a failed click ID; use Set-of-Mark badge numbers (`click {\"number\":N}`) or `screenshot {\"resolution\":\"360p\",\"som\":true}` if a control is missing.",
+            };
+        }
+
+        // Sonnet 5.6 cannot turn thinking off and still thinks for seconds at low effort, which
+        // loses timed steps. The last line is Anthropic's documented way to ask for less of it.
+        if is_low && (m.contains("sonnet-5-6") || m == "sonnet") {
+            return Self {
+                family: ModelFamily::ClaudeSonnetLow,
+                label: "Claude Sonnet 5.6 / Low",
+                prefer_set_of_mark: true,
+                addendum: "\n[PROFILE: CLAUDE SONNET]\n- Keep plans crisp and batched; rely on live UIA IDs and Set-of-Mark badge numbers rather than coordinate math.\n- Stop and report truthfully if a control is missing or protected.\n- Use zero thinking. Go on instinct and reply immediately. Even one line of thinking is too slow. The one exception is arithmetic that takes several steps: always work that out in your thinking, using only numbers. Your reply should still be complete. If you're missing information, look it up before you reply.",
             };
         }
 
@@ -169,6 +181,8 @@ mod tests {
             (ProviderKind::Codex, "gpt-6-luna", ReasoningEffort::Low, ModelFamily::Gpt6LunaLow),
             (ProviderKind::Antigravity, "gemini-helium", ReasoningEffort::Low, ModelFamily::GeminiHeliumLow),
             (ProviderKind::Claude, "claude-haiku-5-5", ReasoningEffort::Low, ModelFamily::ClaudeHaiku),
+            (ProviderKind::Claude, "claude-sonnet-5-6", ReasoningEffort::None, ModelFamily::ClaudeSonnetLow),
+            (ProviderKind::Claude, "claude-sonnet-5-6", ReasoningEffort::High, ModelFamily::Standard),
             (ProviderKind::OpenAiByok, "qwen3-vl-8b", ReasoningEffort::Low, ModelFamily::LocalVlm),
             (ProviderKind::Codex, "gpt-6-pro", ReasoningEffort::High, ModelFamily::Standard),
         ] {
