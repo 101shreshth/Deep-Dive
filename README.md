@@ -69,7 +69,7 @@ Needs macOS 14 or later on Apple Silicon.
 2. In the same place, turn on BUA Dive under **Accessibility** and **Screen & System Audio Recording**, then reopen it. macOS asks for the microphone the first time you talk.
 3. Choose **Install voice** or type, then choose a provider and sign in. Install buttons use [Homebrew](https://brew.sh).
 
-An update that isn't signed with the same Developer ID counts as a new app, so macOS asks for both permissions again. The notch sits below the camera housing, the menu bar icon toggles the mic, and **Voice Isolation** (start listening, then **Settings → Voice**) filters out other people and noise.
+An update that isn't signed with the same Developer ID counts as a new app. BUA Dive clears the old access the first time it opens, so macOS asks for both permissions again. The notch sits below the camera housing, the menu bar icon toggles the mic, and **Voice Isolation** (start listening, then **Settings → Voice**) filters out other people and noise.
 
 ## Install on Linux
 
