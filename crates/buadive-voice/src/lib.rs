@@ -1,4 +1,6 @@
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
+// Windows uses only its corrections.
+#[cfg_attr(windows, allow(dead_code))]
 pub mod audience;
 pub mod capture;
 pub mod corrector;

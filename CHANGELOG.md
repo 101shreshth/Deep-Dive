@@ -7,6 +7,7 @@
 - The mic button keeps its place when Stop appears. A muted mic is amber and crossed out, and the pill says "Muted" while it works.
 - Unmuting keeps the words you say while the speech model loads.
 - Fixed "Hey Dive" and the held shortcut, which v6.1.0 ignored.
+- Spoken corrections such as "Actually, use Chrome" and "Wait, make it shorter" now change the running task. They used to end it as "Paused and held".
 
 ## [v6.1.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.1.0) · 1 January 2027
 

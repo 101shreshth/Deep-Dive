@@ -1,4 +1,4 @@
-//! Muting the microphone in the middle of a sentence must not disturb the running task.
+//! What is said, or muted in the middle of a sentence, while a task is running.
 //! A scripted model runs on loopback. Nothing is clicked, typed, opened or heard.
 #![cfg(any(windows, target_os = "linux"))]
 
@@ -272,4 +272,40 @@ async fn typing_and_stop_still_work_after_muting() {
     assert!(!ran.out.success);
     assert!(ran.out.summary.contains("Cancelled"), "{}", ran.out.summary);
     assert!(ran.took < Duration::from_secs(3), "{:?}", ran.took);
+}
+
+/// A finished sentence as the microphone sends it, with the signal it was given.
+fn heard(utterance: u64, words: &str) -> SteerEvent {
+    said(utterance, words).with_signal(buadive_voice::steerer::classify_speech_signal(words))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_correction_changes_the_task_instead_of_holding_it() {
+    for words in ["Actually, use bullet points", "Wait, make it shorter", "No, wait, use bullet points"] {
+        let ran = run(said(1, GOAL), |n, _| if n == 0 {
+            (3000, json!({"done": "Too late"}))
+        } else {
+            (50, json!({"done": "It has keys"}))
+        }, async move |hub: SteeringHub, mut asks| {
+            asks.recv().await;
+            hub.send(heard(2, words));
+        }).await;
+        assert!(ran.out.success && ran.out.summary == "It has keys", "{words}: {}", ran.out.summary);
+        assert!(ran.trace.goal.contains(GOAL) && ran.trace.goal.contains(words), "{words}: {}", ran.trace.goal);
+        assert!(ran.took < Duration::from_millis(2500), "{words}: {:?}", ran.took);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_spoken_replacement_drops_the_old_task() {
+    let ran = run(said(1, GOAL), |n, _| if n == 0 {
+        (3000, json!({"done": "Too late"}))
+    } else {
+        (50, json!({"done": "Found one"}))
+    }, async |hub: SteeringHub, mut asks| {
+        asks.recv().await;
+        hub.send(heard(2, "Actually, find a recipe for dal"));
+    }).await;
+    assert!(ran.out.success && ran.out.summary == "Found one", "{}", ran.out.summary);
+    assert!(!ran.requests.last().unwrap().contains(&format!("GOAL: {GOAL}\\n")));
 }

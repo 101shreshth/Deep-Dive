@@ -7133,7 +7133,7 @@ fn apply_cumulative_voice_update(
     let same_session = ev.session.is_some() && ev.session == input.session;
     let same_utterance = same_session && ev.utterance.is_some() && ev.utterance == input.utterance;
     let replace = is_explicit_correction(&ev.text);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     let replace = replace && (matches!(agenda::route(input, ev), Some(Change::Replace(_)))
         || !buadive_voice::audience::follow_up(&ev.text));
     if replace {
@@ -7171,11 +7171,11 @@ fn is_explicit_correction(text: &str) -> bool {
     let lower = text.trim().to_ascii_lowercase();
     [
         "actually ",
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         "actually, ",
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         "i meant ",
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         "i said ",
         "instead ",
         "never mind",
@@ -9001,7 +9001,7 @@ mod tests {
         assert!(consume_unchanged_end(&mut input, &end));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn immediate_correction_keeps_the_goal_and_updates_only_the_new_clause() {
         let mut input = SteerEvent::voice_final("Draw a house", 3).in_session(1).in_utterance(1);
