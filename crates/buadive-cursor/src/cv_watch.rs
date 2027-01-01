@@ -1,4 +1,4 @@
-use crate::screenshot::{capture_scaled_bgra, foreground_hwnd, primary_screen, window_rect};
+use crate::screenshot::{capture_scaled_bgra, primary_screen, viewed_hwnd, window_rect};
 use anyhow::{anyhow, Result};
 use std::time::{Duration, Instant};
 
@@ -323,14 +323,14 @@ pub fn capture_cv_region(
     region: Option<(i32, i32, i32, i32)>,
 ) -> Result<LumaFrame> {
     if let Some((left, top, width, height)) = region.filter(|(_, _, w, h)| *w >= 24 && *h >= 24) {
-        let fg_raw = foreground_hwnd().or(prefer_hwnd).unwrap_or(0);
+        let fg_raw = viewed_hwnd().or(prefer_hwnd).unwrap_or(0);
         let bgra = capture_scaled_bgra(None, left, top, width, height, CV_W as i32, CV_H as i32)?;
         let mut frame = LumaFrame::from_bgra(fg_raw, (left, top, width, height), &bgra)?;
         frame.region = Some((left, top, width, height));
         return Ok(frame);
     }
 
-    let chosen = foreground_hwnd().or(prefer_hwnd.filter(|&h| h != 0));
+    let chosen = viewed_hwnd().or(prefer_hwnd.filter(|&h| h != 0));
     let found = chosen.and_then(|h| Some((h, window_rect(h)?)));
     let target_hwnd = found.map(|(h, _)| h);
     let hwnd_raw = target_hwnd.unwrap_or(0);

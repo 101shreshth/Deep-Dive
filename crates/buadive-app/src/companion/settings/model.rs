@@ -104,6 +104,7 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
         .map(|p| p.models.clone())
         .filter(|m| !m.is_empty())
         .unwrap_or_else(|| fallback_models(&s.cfg_snapshot.provider));
+    let provider_models = guidance::shown_models(provider_models, &s.cfg_snapshot.model);
     let mut supported_efforts: Vec<ReasoningEffort> = if matches!(
         s.cfg_snapshot.provider,
         ProviderKind::AnthropicByok | ProviderKind::FreebuffByok
@@ -160,9 +161,11 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 })
         }
     };
-    if !supported_efforts.is_empty() && !supported_efforts.contains(&ReasoningEffort::None) {
-        supported_efforts.insert(0, ReasoningEffort::None);
+    let effort_in_use = s.cfg_snapshot.reasoning_effort;
+    if !supported_efforts.is_empty() && !supported_efforts.contains(&effort_in_use) {
+        supported_efforts.insert(0, effort_in_use);
     }
+    guidance::shown_efforts(&mut supported_efforts, effort_in_use);
     let effort_labels: Vec<&'static str> = supported_efforts.iter().map(|e| i18n::effort_label(lang, *e)).collect();
     let effort_idx = supported_efforts
         .iter()
@@ -181,6 +184,7 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
         })
         .build(k, overlays);
 
+    let times = guidance::times(&s.bench.timings);
     let models = Select::options("model-picker", provider_models.iter()
         .map(|m| {
             let cfg = &s.cfg_snapshot;
@@ -191,7 +195,7 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
             } else {
                 cfg.reasoning_effort
             };
-            let stat = guidance::compact(&cfg.provider, &m.id, reference);
+            let stat = guidance::compact(&times, &cfg.provider, &m.id, reference);
             SelectOption::new(m.id.clone(), format!("{} · {stat}", m.name))
         }))
         .label(tr(lang, "Model")).placeholder(tr(lang, "Custom model")).current(Some(&s.cfg_snapshot.model))

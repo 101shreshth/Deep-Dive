@@ -52,9 +52,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
     UIA_WindowControlTypeId,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, IsZoomed, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_GETTEXT,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+    SendMessageTimeoutW, GWL_EXSTYLE, SMTO_ABORTIFHUNG, WM_GETTEXT, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 /// Balances `CoInitializeEx`. Declared last in `Backend` so COM outlives every interface.
@@ -79,7 +82,67 @@ fn as_hwnd(hwnd: isize) -> HWND {
 }
 
 fn or_foreground(hwnd: isize) -> HWND {
-    if hwnd == 0 { unsafe { GetForegroundWindow() } } else { as_hwnd(hwnd) }
+    if hwnd == 0 { user_window() } else { as_hwnd(hwnd) }
+}
+
+fn is_in_front(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { GetForegroundWindow() }.0 as isize == hwnd
+}
+
+fn owner_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+/// The window the user is working in. Deep Dive's own pill can still hold the keyboard when a
+/// request arrives, and Windows names no window at all while the front one changes. The request
+/// is then about the first ordinary window below.
+pub fn user_window() -> HWND {
+    let front = unsafe { GetForegroundWindow() };
+    if !front.0.is_null() && owner_pid(front) != unsafe { GetCurrentProcessId() } {
+        return front;
+    }
+    first_ordinary_window().unwrap_or(front)
+}
+
+fn first_ordinary_window() -> Option<HWND> {
+    unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> BOOL {
+        if !unsafe { is_ordinary_window(hwnd) } {
+            return BOOL(1);
+        }
+        unsafe { *(found.0 as *mut HWND) = hwnd };
+        BOOL(0)
+    }
+    let mut found = HWND::default();
+    // Stopping early is reported as an error.
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut found as *mut HWND as isize)) };
+    (!found.0.is_null()).then_some(found)
+}
+
+/// Leaves out the desktop, overlays other programs keep on top, and the hidden windows that
+/// suspended Store apps report as visible.
+unsafe fn is_ordinary_window(hwnd: HWND) -> bool {
+    unsafe {
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool()
+            || GetWindowTextLengthW(hwnd) == 0 || owner_pid(hwnd) == GetCurrentProcessId()
+        {
+            return false;
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST).0 != 0 {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+        let mut class = [0u16; 16];
+        let length = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..length]);
+        let mut rect = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut rect);
+        cloaked == 0 && !matches!(class.as_str(), "Progman" | "WorkerW")
+            && rect.right - rect.left >= 60 && rect.bottom - rect.top >= 40
+    }
 }
 
 impl Backend {
@@ -175,18 +238,21 @@ impl Backend {
         }
     }
 
-    /// `None` captures the foreground window. `observe_only` leaves the ID bindings untouched.
+    /// `None` captures the window the user is in. `observe_only` leaves the ID bindings untouched.
     pub fn snapshot(&mut self, hwnd: Option<isize>, max_nodes: usize, observe_only: bool) -> Result<UiSnapshot> {
-        let hwnd = hwnd.map_or_else(|| unsafe { GetForegroundWindow() }, as_hwnd);
         let mut scratch = HashMap::new();
-        capture_window_snapshot(
+        let mut snap = capture_window_snapshot(
             &self.automation,
             &self.cache_req,
-            hwnd,
+            hwnd.map_or_else(user_window, as_hwnd),
             max_nodes,
             if observe_only { &mut scratch } else { &mut self.element_cache },
             &mut self.woken_hwnds,
-        )
+        )?;
+        if hwnd.is_none() {
+            snap.window.is_foreground = is_in_front(snap.window.hwnd);
+        }
+        Ok(snap)
     }
 
     pub fn query_focused(&mut self) -> Result<Option<UiNode>> {
@@ -252,8 +318,8 @@ impl Backend {
         exec_verify_target(&self.element_cache, id, expected_role, expected_name, expected_rect)
     }
     pub fn foreground_window_info(&self) -> Result<WindowInfo> {
-        let hwnd = unsafe { GetForegroundWindow() };
-        Ok(window_info_from_hwnd(hwnd, true))
+        let hwnd = user_window();
+        Ok(window_info_from_hwnd(hwnd, is_in_front(hwnd.0 as isize)))
     }
 }
 

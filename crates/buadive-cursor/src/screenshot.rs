@@ -15,6 +15,10 @@ mod platform;
 mod platform;
 
 pub(crate) use platform::{capture_scaled_bgra, foreground_hwnd, primary_screen, window_rect};
+#[cfg(not(windows))]
+pub(crate) use platform::foreground_hwnd as viewed_hwnd;
+#[cfg(windows)]
+pub(crate) use platform::viewed_hwnd;
 #[cfg(target_os = "macos")]
 pub use platform::{can_record_screen, request_screen_recording};
 #[cfg(target_os = "macos")]
@@ -175,7 +179,7 @@ fn resolve_scope_bounds(scope: ScreenshotScope) -> (Option<isize>, i32, i32, i32
             .map(|r| (r.left, r.top, r.width(), r.height())).unwrap_or_else(primary_screen);
         return (win.map(|w| w.hwnd), bounds.0, bounds.1, bounds.2, bounds.3);
     }
-    let fg = foreground_hwnd();
+    let fg = viewed_hwnd();
     let (target, (left, top, width, height)) = match scope {
         ScreenshotScope::Window => match fg.and_then(|h| Some((h, window_rect(h)?))) {
             Some((hwnd, rect)) => (Some(hwnd), rect),

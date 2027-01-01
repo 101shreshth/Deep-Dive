@@ -383,7 +383,7 @@ impl CompanionState {
             fresh_session,
             goal_edit: TextEdit::new(""),
             tasks: tasks::Library::default(),
-            bench: Default::default(),
+            bench: benchmark::Bench::load(),
             custom_test_edit: TextEdit::new("Open Calculator and compute 57 * 8"),
             model_edit: TextEdit::new(&cfg.model),
             names_edit: TextEdit::new(&cfg.spoken_names),
@@ -2440,6 +2440,15 @@ fn preview_runtime(state: CompanionState, size: (f32, f32), scale: f32) -> rune:
     rt
 }
 
+/// Sample pages with Claude Sonnet 5.6 at Medium selected.
+fn use_sonnet(state: &mut CompanionState) {
+    state.cfg_snapshot.provider = ProviderKind::Claude;
+    state.cfg_snapshot.model = "claude-sonnet-5-6".into();
+    state.cfg_snapshot.reasoning_effort = ReasoningEffort::Medium;
+    state.model_edit = TextEdit::new("claude-sonnet-5-6");
+    for p in &mut state.providers { p.models = fallback_models(&p.kind); }
+}
+
 /// Paint a sample companion window without starting the agent, voice or tray.
 pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: Option<UiLanguage>) -> anyhow::Result<()> {
     use rune::render::cpu_boot::{CpuPainter, Scene, Target};
@@ -2450,6 +2459,11 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
         state.cfg_snapshot.ui_language = lang;
     }
     match screen {
+        "benchmark-earlier" => {
+            use_sonnet(&mut state);
+            for p in &mut state.providers { p.models.truncate(if p.kind == ProviderKind::Claude { 2 } else { 4 }); }
+            state.sample_benchmark("benchmark-empty");
+        }
         "benchmark" | "benchmark-empty" | "benchmark-running" | "benchmark-limit" => state.sample_benchmark(screen),
         "tasks" | "task-editor" => {
             state.live_status.running = false;
@@ -2555,7 +2569,11 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
         }
         "details" => state.details = true,
         "provider-menu" => { state.tab = ActiveTab::Models; state.provider_picker.open(); }
-        "model-menu" => { state.tab = ActiveTab::Models; state.model_picker.open(); }
+        "model-menu" => {
+            state.tab = ActiveTab::Models;
+            use_sonnet(&mut state);
+            state.model_picker.open();
+        }
         "microphone-menu" => {
             state.tab = ActiveTab::Models;
             state.settings_page = 1;

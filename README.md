@@ -40,7 +40,7 @@ The library is loaded on demand from `%APPDATA%\BUADive-Personal\saved-tasks.jso
 
 ## Benchmark
 
-![The Benchmark page comparing models, with each result split into getting ready, waiting for the model, actions and checking the screen](assets/app-benchmark.png)
+![The Benchmark page, with a list of models to compare at Low, Medium and High, and measured times ranked fastest first](assets/app-benchmark.png)
 
 The **Benchmark** page times the whole loop, from the end of your request until the task is done, and shows where the time goes. Pick any of your signed-in models and efforts and press **Start**. Each run does the same small task in a test window while a live timer counts, and the table ranks the models fastest first. Runs use your plan like normal tasks do and never change your selected model.
 

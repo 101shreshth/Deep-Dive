@@ -28,6 +28,11 @@ pub(crate) fn foreground_hwnd() -> Option<isize> {
     (!fg.0.is_null()).then_some(fg.0 as isize)
 }
 
+/// The window to look at, which is not always the one holding the keyboard.
+pub(crate) fn viewed_hwnd() -> Option<isize> {
+    buadive_uia::user_window()
+}
+
 /// `(left, top, width, height)`, or `None` for a window too small to be useful.
 pub(crate) fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     let mut r = RECT::default();

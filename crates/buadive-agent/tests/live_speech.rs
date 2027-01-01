@@ -38,6 +38,7 @@ struct Ran {
     out: AgentRunOutcome,
     trace: RunTrace,
     requests: Vec<String>,
+    /// From the first request to the model. Reading the real screen before it takes as long as it takes.
     took: Duration,
 }
 
@@ -67,10 +68,12 @@ where
     let addr = listener.local_addr().unwrap();
     let requests = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
     let seen = Arc::clone(&requests);
+    let first_asked = Arc::new(OnceLock::<Instant>::new());
+    let on_ask = Arc::clone(&first_asked);
     let (asked, asks) = mpsc::unbounded_channel();
     let server = tokio::spawn(async move {
         while let Ok((sock, _)) = listener.accept().await {
-            let (seen, asked) = (Arc::clone(&seen), asked.clone());
+            let (seen, asked, on_ask) = (Arc::clone(&seen), asked.clone(), Arc::clone(&on_ask));
             tokio::spawn(async move {
                 let mut sock = BufReader::new(sock);
                 let mut length = 0;
@@ -84,6 +87,7 @@ where
                 let mut body = vec![0; length];
                 if sock.read_exact(&mut body).await.is_err() { return; }
                 let body = String::from_utf8_lossy(&body).into_owned();
+                on_ask.get_or_init(Instant::now);
                 let n = {
                     let mut seen = seen.lock();
                     seen.push(body.clone());
@@ -120,10 +124,9 @@ where
     );
     let mut rx = hub.subscribe();
     let speaker = tokio::spawn(script(hub.clone(), asks));
-    let started = Instant::now();
     let out = tokio::time::timeout(Duration::from_secs(20), harness.run_with_events(first, cfg, None, None, &mut rx))
         .await.expect("the task never finished").unwrap();
-    let took = started.elapsed();
+    let took = first_asked.get().expect("the model was never asked").elapsed();
     speaker.abort();
     server.abort();
     let trace = traces.get_run(&out.run_id).unwrap();

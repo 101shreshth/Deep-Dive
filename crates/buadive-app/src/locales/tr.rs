@@ -275,7 +275,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Manage access in the provider window.", "Erişimi sağlayıcı penceresinden yönetin."),
     ("Markdown", "Markdown"),
     ("Maximize", "Büyüt"),
-    ("Measured on the developer's PC with version 5.0.0, one full run each. Your own runs replace this list.", "Geliştiricinin bilgisayarında 5.0.0 sürümüyle ölçüldü, her biri bir tam çalıştırma. Kendi çalıştırmalarınız bu listenin yerini alır."),
+    ("Measured on the developer's PC, up to five runs each. Your own runs replace this list.", "Geliştiricinin bilgisayarında ölçüldü, her biri en fazla beş çalıştırma. Kendi çalıştırmalarınız bu listenin yerini alır."),
     ("Medium", "Orta"),
     ("Microphone", "Mikrofon"),
     ("Microphone shortcut", "Mikrofon kısayolu"),

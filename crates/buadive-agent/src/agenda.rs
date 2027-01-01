@@ -523,6 +523,42 @@ fn norm_words(s: &str) -> Vec<String> {
         .collect()
 }
 
+/// The same sentence with one word put right: "open my recipe list", then "open my receipt list".
+/// The first was misheard, so finishing it later would only undo the second.
+fn is_said_again(before: &str, now: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        norm_words(s).into_iter()
+            .filter(|w| !matches!(w.as_str(), "uh" | "um" | "okay" | "ok" | "please" | "no" | "hey" | "dive"))
+            .collect()
+    };
+    let (a, b) = (words(before), words(now));
+    if a.len() != b.len() {
+        return false;
+    }
+    let changed: Vec<_> = a.iter().zip(&b).filter(|(x, y)| x != y).collect();
+    let [(x, y)] = changed[..] else { return false };
+    a.len() >= 3 && sounds_alike(x, y)
+}
+
+/// Numbers never count: "volume 15" and "volume 50" are two requests.
+fn sounds_alike(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().min(b.len()) < 4 || a.iter().chain(&b).any(|c| c.is_numeric())
+        || a.iter().zip(&b).take_while(|(x, y)| x == y).count() < 3
+    {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let cost = (diagonal + usize::from(x != y)).min(row[j] + 1).min(row[j + 1] + 1);
+            diagonal = std::mem::replace(&mut row[j + 1], cost);
+        }
+    }
+    row[b.len()] <= 2
+}
+
 /// Rejects out-of-order or stale revisions within the same utterance so late network/decoder
 /// updates can never overwrite a newer hypothesis or revive invalidated work (D4.1 §3).
 pub(crate) fn is_stale_revision(active: &SteerEvent, incoming: &SteerEvent) -> bool {
@@ -1105,6 +1141,11 @@ pub(crate) fn route(active: &SteerEvent, ev: &SteerEvent) -> Option<Change> {
     {
         return None;
     }
+    if ev.is_final && active.utterance.is_some() && ev.utterance > active.utterance
+        && is_said_again(&active.text, &ev.text)
+    {
+        return Some(Change::Replace(ev.clone()));
+    }
     if text.ends_with(" instead")
         || text.starts_with("instead ")
         || [
@@ -1509,6 +1550,20 @@ mod tests {
                 matches!(route(&active, &voice(2, cmd)), Some(Change::Replace(_))),
                 "expected Replace for: {cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn a_misheard_sentence_said_again_replaces_the_first() {
+        let misheard = voice(1, "Uh, open my recipe list.");
+        assert!(matches!(route(&misheard, &voice(2, "Open my receipt list")), Some(Change::Replace(_))));
+        for (first, next) in [
+            ("set the volume to 15", "set the volume to 50"),
+            ("open my receipt list", "open my shopping list"),
+            ("open Word", "open Wordle"),
+            ("play the next song", "play the last song"),
+        ] {
+            assert!(!is_said_again(first, next), "{first} / {next}");
         }
     }
 

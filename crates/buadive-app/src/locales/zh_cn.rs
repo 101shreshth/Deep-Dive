@@ -275,7 +275,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Manage access in the provider window.", "请在提供商窗口中管理登录状态。"),
     ("Markdown", "Markdown 记录"),
     ("Maximize", "最大化"),
-    ("Measured on the developer's PC with version 5.0.0, one full run each. Your own runs replace this list.", "在开发者的电脑上用 5.0.0 版本测得，每项完整运行一次。你自己的运行结果会取代此列表。"),
+    ("Measured on the developer's PC, up to five runs each. Your own runs replace this list.", "在开发者的电脑上测得，每项最多运行五次。你自己的运行结果会取代此列表。"),
     ("Medium", "中"),
     ("Microphone", "麦克风"),
     ("Microphone shortcut", "麦克风快捷键"),

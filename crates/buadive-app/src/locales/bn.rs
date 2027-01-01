@@ -275,7 +275,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("Manage access in the provider window.", "প্রোভাইডার উইন্ডোতে অ্যাক্সেস পরিচালনা করুন।"),
     ("Markdown", "Markdown ফরম্যাট"),
     ("Maximize", "সর্বোচ্চ করুন"),
-    ("Measured on the developer's PC with version 5.0.0, one full run each. Your own runs replace this list.", "ডেভেলপারের পিসিতে সংস্করণ 5.0.0 দিয়ে মাপা, প্রতিটি একবার করে। আপনার নিজের রান এই তালিকার জায়গা নেবে।"),
+    ("Measured on the developer's PC, up to five runs each. Your own runs replace this list.", "ডেভেলপারের পিসিতে মাপা, প্রতিটি সর্বোচ্চ পাঁচবার। আপনার নিজের রান এই তালিকার জায়গা নেবে।"),
     ("Medium", "মাঝারি"),
     ("Microphone", "মাইক্রোফোন"),
     ("Microphone shortcut", "মাইক শর্টকাট"),

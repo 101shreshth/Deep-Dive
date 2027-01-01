@@ -21,6 +21,7 @@ tracing.workspace = true
 unicode-bidi = "0.3"
 
 [target.'cfg(windows)'.dependencies]
+buadive-uia.workspace = true
 windows.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
