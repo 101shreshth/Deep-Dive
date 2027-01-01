@@ -1,28 +1,33 @@
-<div align="center">
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.png">
+    <img src="assets/wordmark-light.png" width="340" alt="BUA Dive">
+  </picture>
+</h1>
 
-<img src="assets/cursor.png" width="60" alt="">
+<p align="center">
+  <a href="https://github.com/AliSharjeell/BUADive/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/AliSharjeell/BUADive/ci.yml?branch=main&event=push&label=CI&logo=github" alt="CI status"></a>
+  <a href="https://github.com/AliSharjeell/BUADive/releases/latest"><img src="https://img.shields.io/github/v/release/AliSharjeell/BUADive?color=orange" alt="Latest release"></a>
+  <a href="https://github.com/AliSharjeell/BUADive/releases"><img src="https://img.shields.io/github/downloads/AliSharjeell/BUADive/total" alt="Downloads"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/AliSharjeell/BUADive" alt="MIT license"></a>
+  <a href="#install-on-windows-x64"><img src="https://img.shields.io/badge/Windows-x64-0078D4" alt="Windows x64"></a>
+  <a href="#install-on-macos"><img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple" alt="macOS 14 or later"></a>
+  <a href="#install-on-linux"><img src="https://img.shields.io/badge/Linux-x64%20%7C%20arm64-555555?logo=linux&logoColor=white" alt="Linux x64 and arm64"></a>
+</p>
 
-# BUA Dive
+<p align="center"><b>An ultra-fast computer-use agent for Windows, macOS and Linux, built in Rust.</b></p>
 
-**An ultra-fast computer-use agent for Windows, macOS and Linux, built in Rust.**
+<p align="center">
+  <a href="https://youtu.be/T0ufoQ_AD7Q"><img src="assets/bua-dive-demo.gif" width="880" alt="BUA Dive performing desktop tasks in real time with Gemini Pro Helium Low"></a>
+  <br>
+  <sub>Recorded with Gemini Pro Helium Low. The montage includes cuts, but all footage plays at real-time speed. <a href="https://youtu.be/T0ufoQ_AD7Q"><b>Watch the full demo on YouTube</b></a></sub>
+</p>
 
-**Completely free to use with your existing subscriptions.** BUA Dive adds no subscription fee or per-task charge.
+**Completely free to use with your existing subscriptions.** BUA Dive adds no subscription fee or per-task charge. Speak while it works. Change your mind mid-task. See every move.
 
-Speak while it works. Change your mind mid-task. See every move.
+Say **“Open YouTube and find a Rust tutorial.”** By the time you reach “and”, BUA Dive can already be opening YouTube. Then say **“actually, make it about ownership”** and the same run changes course. Press **Alt+Shift+Space** to talk, or just type. **Esc** stops it.
 
-[Windows](#install-on-windows-x64) · [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Model Guide](MODELS.md) · [How it works](#how-it-works) · [Build from source](#developer-quick-start) · [Benchmarks](#benchmarks) · [Dive 5 Roadmap](DIVE5.md)
-
-<img src="assets/bua-dive-demo.gif" width="880" alt="BUA Dive performing desktop tasks in real time with Gemini Pro Helium Low">
-
-<sub>Recorded with Gemini Pro Helium Low. The montage includes cuts, but all footage plays at real-time speed.</sub>
-
-**[Watch the full demo on YouTube](https://youtu.be/T0ufoQ_AD7Q)**
-
-</div>
-
-Say **“Open YouTube and find a Rust tutorial.”** By the time you reach “and”, BUA Dive can already be opening YouTube. Then say **“actually, make it about ownership”** and the same run changes course.
-
-Press **Alt+Shift+Space** to talk, or just type. **Esc** stops it.
+> [Windows](#install-on-windows-x64) · [macOS](#install-on-macos) · [Linux](#install-on-linux) · [Model Guide](MODELS.md) · [How it works](#how-it-works) · [Build from source](#developer-quick-start) · [Benchmarks](#benchmarks) · [Dive 5 Roadmap](DIVE5.md)
 
 ## Why BUA Dive
 
