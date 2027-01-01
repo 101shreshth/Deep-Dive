@@ -61,6 +61,10 @@ because a game does not wait for the model.
 - API keys (OpenAI, Anthropic, Gemini, Freebuff, OpenAI-compatible): direct HTTP
   (`byok/client.rs`); keys are stored in the OS keyring
 
+Reasoning Off is sent as `none`. Models without that level (the GPT Astra models and
+GPT-6.1/6.2 Sol) are sent `low` (`openai_reasoning_effort`), and a Codex model that
+refuses `none` anyway is retried with `low` and remembered.
+
 The readiness check never takes over an open conversation: it asks on a side session,
 or not at all when one is already open.
 

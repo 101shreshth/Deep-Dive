@@ -996,10 +996,13 @@ fn byok_max_output_tokens(prompt: &str) -> u32 {
     }
 }
 
-fn openai_reasoning_effort(model: &str, effort: ReasoningEffort) -> &'static str {
+pub(crate) fn openai_reasoning_effort(model: &str, effort: ReasoningEffort) -> &'static str {
     if effort == ReasoningEffort::None {
+        // These have no "none" level and refuse the request instead of using their lowest.
         let m = model.trim().to_ascii_lowercase();
-        if m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4") {
+        if ["o1", "o3", "o4"].iter().any(|p| m.starts_with(p))
+            || ["astra", "gpt-6.1-sol", "gpt-6.2-sol"].iter().any(|p| m.contains(p))
+        {
             return "low";
         }
     }
@@ -1066,6 +1069,9 @@ mod tests {
         assert_eq!(openai_reasoning_effort("gpt-5.4-mini", ReasoningEffort::None), "none");
         assert_eq!(openai_reasoning_effort("gpt-6-luna", ReasoningEffort::None), "none");
         assert_eq!(openai_reasoning_effort("o3-mini", ReasoningEffort::None), "low");
+        assert_eq!(openai_reasoning_effort("gpt-6.2-sol", ReasoningEffort::None), "low");
+        assert_eq!(openai_reasoning_effort("gpt-6.3-astra", ReasoningEffort::None), "low");
+        assert_eq!(openai_reasoning_effort("gpt-6-sol", ReasoningEffort::None), "none");
         assert_eq!(gemini_thinking_budget("gemini-2.5-flash", ReasoningEffort::None), Some(0));
         assert_eq!(gemini_thinking_budget("gemini-2.5-pro", ReasoningEffort::None), Some(128));
     }

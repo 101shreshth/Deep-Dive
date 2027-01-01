@@ -8,11 +8,11 @@ The ten web tasks of [Realtime-Bench 1.5](https://realtimeagents.org/), GPT-6.1 
 
 | | Partway through v6 | v6 |
 | --- | ---: | ---: |
-| Tasks passed | 3 of 10 | **8 of 10** |
-| Mean time between actions | 2.95 s | **2.37 s** |
-| Median time between actions | 1.81 s | **1.49 s** |
+| Tasks passed | 3 of 10 | **9 of 10** |
+| Median time between actions | 1.81 s | **1.72 s** |
+| Mean time between actions | 2.95 s | 3.17 s |
 
-A ninth task passed in later reruns. These are local development runs on one Windows PC with a fixed seed and one attempt per task, not a leaderboard result.
+Time between actions includes waiting for the page, and a run that passes stays on its task longer, which raises the mean. The one miss is an air-traffic-control task. Claude Sonnet 5.6 through Claude Code passed 7 of 10. These are local development runs on one Windows PC with a fixed seed and one attempt per task, not a leaderboard result.
 
 ## Accuracy
 
@@ -110,6 +110,7 @@ A ninth task passed in later reruns. These are local development runs on one Win
 - **Refresh models** lists what an OpenAI-compatible endpoint really serves.
 - **Easier bring-your-own-key:** a Gemini preset for the OpenAI-compatible API, pasted quotes or `Bearer` are cleaned from keys, a base URL ending in `/chat/completions` or `/models` just works, and local servers such as Ollama and LM Studio need no key.
 - Small models' trailing commas and curly quotes in replies are repaired.
+- **Reasoning Off now works with GPT Sol and Astra** models that have no such level. They run at Low instead of reporting the model as unavailable.
 - Fixes for OpenCode and Antigravity sign-in and discovery, and for MCP registration in Codex.
 - With CLI isolation on, your personal extensions stay out of Antigravity prompts.
 
