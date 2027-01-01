@@ -54,7 +54,9 @@ impl Layout {
             );
             if self.height > 275. {
                 let shortcut = &s.cfg_snapshot.hotkeys.toggle_notch;
-                let tip = if s.live_status.running {
+                let tip = if s.live_status.running && s.voice_ui.muted {
+                    "Microphone muted · Type a correction or press Esc to stop".to_owned()
+                } else if s.live_status.running {
                     "Add a correction below or press Esc to stop".to_owned()
                 } else if s.voice_ui.listening {
                     "Speak naturally or type below".to_owned()

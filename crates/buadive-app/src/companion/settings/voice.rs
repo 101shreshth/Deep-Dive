@@ -17,7 +17,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
     let meter_width = if stack { 60. } else { 136. };
     let listening = s.voice_ui.listening;
     let mic_status = tr(lang, if listening { "Listening" }
-        else if !s.voice_ui.monitoring { "Muted" }
+        else if s.voice_ui.muted || !s.voice_ui.monitoring { "Muted" }
         else if s.cfg_snapshot.voice.wake_on_hey_dive { "Wake standby" }
         else { "Voice controls" });
     let level = if listening { (s.voice_ui.rms_level * 1800.).clamp(0., meter_width) } else { 0. };
@@ -29,12 +29,12 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 .on_press(|s: &mut CompanionState| s.refresh_microphones())
                 .build(k).key("btn-refresh-mics")))
         .child(row().w_full().gap(10.).items_center()
-            .child(IconButton::new(&ICON_MIC).side(32.)
+            .child(IconButton::new(if s.voice_ui.muted { &ICON_MIC_OFF } else { &ICON_MIC }).side(32.)
                 .label(if listening { "Mute microphone" } else { "Start listening" })
                 .on_press(|s: &mut CompanionState| s.toggle_voice())
                 .build(k).key("voice-settings-mic"))
             .child(pill_badge(mic_status,
-                if listening { success_color() } else { text_muted() }))
+                if listening { success_color() } else if s.voice_ui.muted { muted_color() } else { text_muted() }))
             .child(text(name.to_owned()).grow(1.).min_w(0.).shrink().truncate()
                 .font(ui_style(lang, 13., 440.)).color(text_muted()))
             .child(row().w(meter_width).h(5.).radius(3.).fill(bg_hover())
@@ -175,7 +175,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                             }
                         }
                         if let Some(ref deps) = s.deps {
-                            deps.voice.start_listening();
+                            deps.voice.unmute();
                         }
                     } else if let Some(ref deps) = s.deps {
                         deps.voice.stop_listening();
@@ -295,14 +295,14 @@ fn spoken_replies(s: &CompanionState, k: &Kit, stack: bool) -> El {
     if matches!(s.speech_pack, SpeechPack::Ready) {
         return toggle_row(
             tr(lang, "Read replies aloud"),
-            tr(lang, "Piper · Lessac, English. The mic listens for “shush” or “quiet” during playback when speech recognition is ready."),
+            tr(lang, "Piper · Lessac, English. While the mic is on, say “shush” or “quiet” to stop it."),
             on, "sw-read-replies", move |s| s.read_replies(!on), k,
         );
     }
     let mut line = if stack { col().w_full() } else { row().w_full().items_center().justify_between() };
     line = line.gap(14.).py(6.).child(col().min_w(0.).shrink().grow(1.).gap(4.)
         .child(text(tr(lang, "Read replies aloud")).font(ui_style(lang, 14., 510.)).color(text_primary()))
-        .child(text(tr(lang, "Piper · Lessac, English · 86 MB. Runs locally. The mic listens for “shush” or “quiet” during playback."))
+        .child(text(tr(lang, "Piper · Lessac, English · 86 MB. Runs locally. While the mic is on, say “shush” or “quiet” to stop it."))
             .w_full().wrap().font(ui_style(lang, 12.5, 420.).lh(18.)).color(text_dim())));
     match &s.speech_pack {
         SpeechPack::Installing(percent) => line.child(field_label(&i18n::installing_percent(lang, *percent))),

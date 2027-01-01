@@ -15,7 +15,7 @@ use buadive_core::{SteerEvent, SteerSignal, SteeringHub, VoiceConfig};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::RwLock;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub struct VoiceUiState {
     pub ready: bool,
     pub listening: bool,
     pub monitoring: bool,
+    /// Muted by the user. Nothing but the user opens the microphone again.
+    pub muted: bool,
     pub enrollment_started: Option<Instant>,
     pub enrollment_result: Option<String>,
     /// True when the local STT model was automatically unloaded after inactivity to free RAM.
@@ -125,14 +127,72 @@ pub struct VoiceEngine {
     tx: mpsc::Sender<VoiceCmd>,
     ui_state: Arc<RwLock<VoiceUiState>>,
     listening_flag: Arc<AtomicBool>,
+    mute: MuteState,
+    hub: SteeringHub,
     confirm_intercept: Arc<AtomicBool>,
     confirm_transcript: Arc<RwLock<String>>,
     corrector: ContextSpeechCorrector,
     speech_guard: SpeechFeedbackGuard,
 }
 
-#[test]
-fn mute_discards_speech_and_stops_the_worker_without_microphone_access() {
+/// What the capture thread and the mute button share.
+#[derive(Clone, Default)]
+struct MuteState {
+    /// A closed microphone is muted, unless the wake word is on and waiting in standby.
+    muted: Arc<AtomicBool>,
+    wake_word: Arc<AtomicBool>,
+    /// Muted again as soon as the held shortcut is released.
+    held: Arc<AtomicBool>,
+    /// The sentence being spoken, or 0. Whoever takes it decides its fate: the capture thread
+    /// finishes it, or mute withdraws it. It can never be both sent and withdrawn.
+    speaking: Arc<AtomicU64>,
+}
+
+impl MuteState {
+    fn new(cfg: &VoiceConfig) -> Self {
+        let state = Self::default();
+        state.wake_word.store(cfg.wake_on_hey_dive, Ordering::SeqCst);
+        state.muted.store(!cfg.always_listening && !cfg.wake_on_hey_dive, Ordering::SeqCst);
+        state
+    }
+
+    /// Turning the wake word on is a request for standby. Other settings leave mute alone.
+    fn set_wake_word(&self, on: bool, listening: bool) {
+        if self.wake_word.swap(on, Ordering::SeqCst) != on && !listening {
+            self.muted.store(!on, Ordering::SeqCst);
+        }
+    }
+
+    /// The microphone closes without the user muting it.
+    fn close(&self) {
+        if self.held.swap(false, Ordering::SeqCst) || !self.wake_word.load(Ordering::SeqCst) {
+            self.muted.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::SeqCst)
+    }
+
+    fn hears(&self, utterance: u64) -> bool {
+        self.speaking.load(Ordering::SeqCst) == utterance
+    }
+
+    fn finish(&self, utterance: u64) -> bool {
+        self.speaking.compare_exchange(utterance, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    /// Words already sent to a running task are unfinished now, so take them back.
+    fn withdraw(&self, hub: &SteeringHub) {
+        let speaking = self.speaking.swap(0, Ordering::SeqCst);
+        if speaking != 0 {
+            hub.withdraw_speech(speaking);
+        }
+    }
+}
+
+#[cfg(test)]
+fn engine_without_a_worker(hub: SteeringHub) -> (VoiceEngine, mpsc::Receiver<VoiceCmd>) {
     let (tx, rx) = mpsc::channel();
     let engine = VoiceEngine {
         tx,
@@ -141,19 +201,115 @@ fn mute_discards_speech_and_stops_the_worker_without_microphone_access() {
             rms_level: 0.5, waveform: [0.7; 16], ..Default::default()
         })),
         listening_flag: Arc::new(AtomicBool::new(true)),
+        mute: MuteState::default(),
+        hub,
         confirm_intercept: Arc::new(AtomicBool::new(false)),
         confirm_transcript: Arc::new(RwLock::new(String::new())),
         corrector: ContextSpeechCorrector::new(),
         speech_guard: SpeechFeedbackGuard::new(VoiceConfig::default().feedback_mode),
     };
+    (engine, rx)
+}
+
+#[test]
+fn mute_discards_speech_and_stops_the_worker_without_microphone_access() {
+    let (engine, rx) = engine_without_a_worker(SteeringHub::new());
     assert!(!engine.toggle_listening());
     assert!(matches!(rx.try_recv(), Ok(VoiceCmd::StopListening)));
     assert!(!engine.is_listening());
     let state = engine.ui_state();
-    assert!(!state.listening && state.partial_transcript.is_empty());
+    assert!(!state.listening && state.muted && state.partial_transcript.is_empty());
     assert_eq!(state.waveform, [0.; 16]);
     assert!(engine.toggle_listening());
     assert!(matches!(rx.try_recv(), Ok(VoiceCmd::StartListening)));
+    assert!(!engine.ui_state().muted);
+}
+
+#[test]
+fn mute_withdraws_the_unfinished_sentence_and_leaves_the_task_alone() {
+    let hub = SteeringHub::new();
+    let (engine, _rx) = engine_without_a_worker(hub.clone());
+    let mut events = hub.subscribe();
+    let (epoch, generation) = (hub.cancel_epoch(), hub.intent_generation());
+    let partial = SteerEvent::voice_partial("open the", "", 2).in_session(1).in_utterance(41);
+
+    engine.mute.speaking.store(41, Ordering::SeqCst);
+    hub.hold_for_speech(41);
+    engine.mute();
+    assert!(hub.is_withdrawn(&partial));
+    assert!(!engine.mute.finish(41), "a muted sentence must not be sent afterwards");
+    assert!(!hub.is_paused() && !hub.is_cancelled());
+    assert_eq!((epoch, generation), (hub.cancel_epoch(), hub.intent_generation()));
+    assert!(events.try_recv().is_err(), "muting is not an instruction to the agent");
+
+    // A sentence that ended before the click was heard in full, so it stands.
+    engine.unmute();
+    engine.mute.speaking.store(42, Ordering::SeqCst);
+    assert!(engine.mute.finish(42));
+    engine.mute();
+    assert!(!hub.is_withdrawn(&partial.in_utterance(42)));
+}
+
+#[test]
+fn only_the_user_can_unmute() {
+    let (engine, rx) = engine_without_a_worker(SteeringHub::new());
+    engine.mute();
+    // The confirmation card, Dive Lens and similar callers use `start_listening`.
+    assert!(!engine.start_listening());
+    assert!(!engine.is_listening() && engine.is_muted());
+    while rx.try_recv().is_ok() {}
+    engine.stop_listening();
+    assert!(engine.is_muted());
+    engine.unmute();
+    assert!(engine.is_listening() && !engine.is_muted());
+
+    // Without a wake word nothing else may open a microphone that Stop has closed.
+    engine.stop_listening();
+    assert!(engine.is_muted() && !engine.start_listening());
+
+    // Holding the shortcut is an unmute that ends with the key.
+    engine.hold_to_talk();
+    assert!(engine.is_listening() && !engine.is_muted());
+    engine.finish_listening();
+    assert!(engine.is_muted());
+}
+
+#[test]
+fn mute_and_wake_word_standby_are_different_states() {
+    let (engine, _rx) = engine_without_a_worker(SteeringHub::new());
+    let settings = |wake, silence| VoiceConfig { wake_on_hey_dive: wake, vad_silence_ms: silence, ..Default::default() };
+    engine.stop_listening();
+    engine.reload(settings(true, 700));
+    assert!(!engine.is_muted(), "turning the wake word on asks for standby");
+    assert!(engine.start_listening(), "a spoken confirmation may use the microphone in standby");
+    engine.stop_listening();
+    assert!(!engine.is_muted(), "Stop goes back to standby");
+    engine.hold_to_talk();
+    engine.finish_listening();
+    assert!(!engine.is_muted());
+
+    engine.unmute();
+    engine.mute();
+    assert!(engine.is_muted() && !engine.start_listening(), "mute also silences the wake word");
+    engine.stop_listening();
+    engine.reload(settings(true, 800));
+    assert!(engine.is_muted(), "neither Stop nor another setting may undo mute");
+    engine.hold_to_talk();
+    engine.finish_listening();
+    assert!(engine.is_muted(), "releasing the shortcut restores mute");
+
+    engine.unmute();
+    engine.stop_listening();
+    engine.reload(settings(false, 800));
+    assert!(engine.is_muted());
+}
+
+#[test]
+fn the_microphone_starts_muted_unless_it_is_told_to_listen() {
+    let muted = |always_listening, wake_on_hey_dive| MuteState::new(
+        &VoiceConfig { always_listening, wake_on_hey_dive, ..Default::default() }).is_muted();
+    assert!(muted(false, false));
+    assert!(!muted(true, false) && !muted(false, true));
 }
 
 impl VoiceEngine {
@@ -168,6 +324,9 @@ impl VoiceEngine {
         let confirm_transcript = Arc::new(RwLock::new(String::new()));
         let corrector = ContextSpeechCorrector::new();
         let speech_guard = SpeechFeedbackGuard::new(cfg.feedback_mode);
+        let mute = MuteState::new(&cfg);
+        let mute_bg = mute.clone();
+        let hub_bg = hub.clone();
 
         let ui_bg = Arc::clone(&ui_state);
         let flag_bg = Arc::clone(&listening_flag);
@@ -180,10 +339,11 @@ impl VoiceEngine {
             .spawn(move || {
                 run_voice_worker(
                     cfg,
-                    hub,
+                    hub_bg,
                     rx,
                     ui_bg,
                     flag_bg,
+                    mute_bg,
                     confirm_flag_bg,
                     confirm_text_bg,
                     corr_bg,
@@ -196,6 +356,8 @@ impl VoiceEngine {
             tx,
             ui_state,
             listening_flag,
+            mute,
+            hub,
             confirm_intercept,
             confirm_transcript,
             corrector,
@@ -223,6 +385,7 @@ impl VoiceEngine {
     }
 
     pub fn reload(&self, config: VoiceConfig) {
+        self.mute.set_wake_word(config.wake_on_hey_dive, self.is_listening());
         let _ = self.tx.send(VoiceCmd::Reload(config));
     }
 
@@ -240,23 +403,63 @@ impl VoiceEngine {
         state.enrollment_started = Some(Instant::now());
         state.enrollment_result = None;
         drop(state);
-        self.start_listening();
+        self.unmute();
     }
 
-    pub fn start_listening(&self) {
+    /// Open the microphone on the app's own initiative. Returns whether it is listening:
+    /// a microphone the user muted stays off.
+    pub fn start_listening(&self) -> bool {
+        if self.is_muted() {
+            return false;
+        }
+        self.open();
+        true
+    }
+
+    fn open(&self) {
         self.speech_guard.cancel_on_barge_in();
         self.listening_flag.store(true, Ordering::SeqCst);
         let _ = self.tx.send(VoiceCmd::StartListening);
     }
 
+    /// The user asked to be heard.
+    pub fn unmute(&self) {
+        self.mute.held.store(false, Ordering::SeqCst);
+        self.mute.muted.store(false, Ordering::SeqCst);
+        self.open();
+    }
+
+    /// The user is holding the shortcut. Releasing it restores mute.
+    pub fn hold_to_talk(&self) {
+        let muted = self.is_muted();
+        self.unmute();
+        self.mute.held.store(muted, Ordering::SeqCst);
+    }
+
     /// Unlike cancellation, key release must pass the tail through normal
     /// transcription, speaker verification, echo and cancellation checks.
     pub fn finish_listening(&self) {
+        self.mute.close();
         let _ = self.tx.send(VoiceCmd::FinishListening);
     }
 
+    /// Stop taking microphone input until the user unmutes: no wake word, no spoken confirmation
+    /// and no restart when settings change. The current task, its queue and its replies go on.
+    pub fn mute(&self) {
+        self.mute.muted.store(true, Ordering::SeqCst);
+        self.stop_listening();
+    }
+
+    /// Without the wake word there is no standby, so a closed microphone is a muted one.
+    pub fn is_muted(&self) -> bool {
+        self.mute.is_muted() || (!self.mute.wake_word.load(Ordering::SeqCst) && !self.is_listening())
+    }
+
+    /// Go back to wake-word standby if the user has it on, or mute. A muted microphone stays muted.
     pub fn stop_listening(&self) {
+        self.mute.close();
         self.listening_flag.store(false, Ordering::SeqCst);
+        self.mute.withdraw(&self.hub);
         let _ = self.tx.send(VoiceCmd::StopListening);
         let mut state = self.ui_state.write();
         state.listening = false;
@@ -272,10 +475,10 @@ impl VoiceEngine {
 
     pub fn toggle_listening(&self) -> bool {
         if self.is_listening() {
-            self.stop_listening();
+            self.mute();
             false
         } else {
-            self.start_listening();
+            self.unmute();
             true
         }
     }
@@ -285,7 +488,17 @@ impl VoiceEngine {
     }
 
     pub fn ui_state(&self) -> VoiceUiState {
-        self.ui_state.read().clone()
+        let mut state = self.ui_state.read().clone();
+        state.muted = self.is_muted();
+        if state.muted && !self.is_listening() {
+            // The capture thread may still be putting away its last frame.
+            state.listening = false;
+            state.monitoring = false;
+            state.partial_transcript.clear();
+            state.rms_level = 0.0;
+            state.waveform.fill(0.0);
+        }
+        state
     }
 
     pub fn shutdown(&self) {
@@ -302,6 +515,7 @@ fn run_voice_worker(
     cmd_rx: mpsc::Receiver<VoiceCmd>,
     ui: Arc<RwLock<VoiceUiState>>,
     listening_flag: Arc<AtomicBool>,
+    mute: MuteState,
     confirm_intercept: Arc<AtomicBool>,
     confirm_transcript: Arc<RwLock<String>>,
     corrector: ContextSpeechCorrector,
@@ -319,6 +533,7 @@ fn run_voice_worker(
             &cmd_rx,
             &ui,
             &listening_flag,
+            &mute,
             &confirm_intercept,
             &confirm_transcript,
             &corrector,
@@ -339,6 +554,7 @@ fn run_with_config(
     cmd_rx: &mpsc::Receiver<VoiceCmd>,
     ui: &Arc<RwLock<VoiceUiState>>,
     listening_flag: &Arc<AtomicBool>,
+    mute: &MuteState,
     confirm_intercept: &Arc<AtomicBool>,
     confirm_transcript: &Arc<RwLock<String>>,
     corrector: &ContextSpeechCorrector,
@@ -410,16 +626,22 @@ fn run_with_config(
     }
 
     // Auto-start true always-listening mode as soon as local STT is ready!
-    if engine.is_some() && cfg.always_listening {
+    // A settings change reloads this worker, which must not undo a mute.
+    if engine.is_some() && cfg.always_listening && !mute.is_muted() {
         listening_flag.store(true, Ordering::SeqCst);
     }
 
     loop {
         let monitoring = cfg.enabled && (engine.is_some() || unloaded_for_idle)
-            && (cfg.wake_on_hey_dive || speech_guard.is_speaking());
+            && cfg.wake_on_hey_dive && !mute.is_muted();
         if listening_flag.load(Ordering::SeqCst) || monitoring {
+            #[cfg(not(target_os = "macos"))]
+            let mut early_mic = None;
             // If the STT model was unloaded during idle standby, reload it seamlessly on demand!
             if engine.is_none() && unloaded_for_idle && cfg.enabled {
+                // Open the microphone first, so the words spoken while the model loads are kept.
+                #[cfg(not(target_os = "macos"))]
+                { early_mic = open_mic(selected_device.as_deref(), cfg.raw_microphone).ok(); }
                 {
                     let mut st = ui.write();
                     st.reloading = true;
@@ -484,7 +706,9 @@ fn run_with_config(
             let res = (|| {
                 #[cfg(target_os = "macos")]
                 crate::echo::ask_for_microphone();
+                #[cfg(target_os = "macos")]
                 let device = select_input_device(selected_device.as_deref())?;
+                #[cfg(target_os = "macos")]
                 let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
                 #[cfg(target_os = "macos")]
                 let quiet = {
@@ -496,7 +720,12 @@ fn run_with_config(
                 #[cfg(target_os = "macos")]
                 let plain = if quiet.is_none() { Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?) } else { None };
                 #[cfg(not(target_os = "macos"))]
-                let plain = Some(start_plain_mic(&device, &dev_name, cfg.raw_microphone)?);
+                let (dev_name, plain) = match early_mic.take() {
+                    Some(mic) => mic,
+                    None => open_mic(selected_device.as_deref(), cfg.raw_microphone)?,
+                };
+                #[cfg(not(target_os = "macos"))]
+                let plain = Some(plain);
                 let pcm_rx = plain.as_ref().map(|(_, rx)| rx);
                 #[cfg(target_os = "macos")]
                 let pcm_rx = quiet.as_ref().map(|mic| mic.audio()).or(pcm_rx);
@@ -514,6 +743,7 @@ fn run_with_config(
                     &hub,
                     &ui,
                     &listening_flag,
+                    mute,
                     &confirm_intercept,
                     &confirm_transcript,
                     &cmd_rx,
@@ -531,6 +761,8 @@ fn run_with_config(
                 )
             })();
 
+            // Changing the microphone or its settings also cuts a sentence short.
+            mute.withdraw(hub);
             ui.write().monitoring = false;
             stt.reset();
             idle_since = Instant::now();
@@ -555,6 +787,7 @@ fn run_with_config(
                     { *user_activated = false; }
                     let mut st = ui.write();
                     st.listening = false;
+                    st.partial_transcript.clear();
                     st.rms_level = 0.0;
                     st.waveform = [0.0; 16];
                 }
@@ -763,6 +996,15 @@ fn start_raw_mic(dev_name: &str) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> 
     Ok((OpenMic::Raw { _mic: mic }, pcm_rx))
 }
 
+/// Starts the chosen microphone and returns its name.
+#[cfg(not(target_os = "macos"))]
+fn open_mic(selected: Option<&str>, raw: bool) -> Result<(String, (OpenMic, mpsc::Receiver<Vec<f32>>))> {
+    let device = select_input_device(selected)?;
+    let name = device.name().unwrap_or_else(|_| "Default Mic".into());
+    let mic = start_plain_mic(&device, &name, raw)?;
+    Ok((name, mic))
+}
+
 /// Starts the microphone as it is, with whatever it hears.
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn start_plain_mic(device: &cpal::Device, dev_name: &str, raw: bool) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> {
@@ -801,6 +1043,7 @@ fn run_continuous_listening(
     hub: &SteeringHub,
     ui: &Arc<RwLock<VoiceUiState>>,
     listening_flag: &Arc<AtomicBool>,
+    mute: &MuteState,
     confirm_intercept: &Arc<AtomicBool>,
     confirm_transcript: &Arc<RwLock<String>>,
     cmd_rx: &mpsc::Receiver<VoiceCmd>,
@@ -955,6 +1198,7 @@ fn run_continuous_listening(
                     stt.begin_stream()?;
                     stream_active = true;
                     utterance = crate::steerer::next_session();
+                    mute.speaking.store(utterance, Ordering::SeqCst);
                     utterance_onset_ms = Some(now_ms);
                     last_voiced_ms = Some(now_ms);
                     utterance_pcm.clear();
@@ -1002,8 +1246,9 @@ fn run_continuous_listening(
             // and Nemotron's log-mel frontend handle low-RMS mics cleanly without pumping AGC).
             playback |= suppress_playback(standby);
             if let Ok(text) = stt.feed_voiced(&frame, voiced) {
-                // A click can arrive while the GPU is decoding a partial.
-                if !listening_flag.load(Ordering::SeqCst) { return Ok(ListenExit::Muted); }
+                // A mute can arrive while the GPU is decoding a partial. Standby and a released
+                // shortcut are not listening either, but their sentence still counts.
+                if !mute.hears(utterance) { return Ok(ListenExit::Muted); }
                 // D4.1 §2: Preserve trailing decoder boundary information BEFORE trimming!
                 let had_trailing_ws = text.ends_with(char::is_whitespace);
                 let trimmed = text.trim();
@@ -1088,7 +1333,7 @@ fn run_continuous_listening(
                                     break;
                                 }
                                 SteerDecision::Hold { raw } => {
-                                    hub.set_paused(true);
+                                    hub.hold_for_speech(utterance);
                                     let mut ev = SteerEvent::voice_partial(raw.clone(), raw, 1)
                                         .in_session(session)
                                         .in_utterance(utterance)
@@ -1193,7 +1438,7 @@ fn run_continuous_listening(
             let max_len = speech_frames >= 900;
             if (finish && acc.len() < 512) || vad_done || max_len {
                 let final_text = stt.finalize().unwrap_or_else(|_| last_partial.clone());
-                if !listening_flag.load(Ordering::SeqCst) { return Ok(ListenExit::Muted); }
+                if !mute.finish(utterance) { return Ok(ListenExit::Muted); }
                 let chosen_raw = if final_text.trim().is_empty() {
                     last_partial.trim().to_string()
                 } else {
@@ -1220,6 +1465,9 @@ fn run_continuous_listening(
                     return Ok(ListenExit::Muted);
                 }
                 let mut chosen_raw = chosen_raw;
+                if classify_speech_signal(&chosen_raw) != SteerSignal::Hold {
+                    hub.release_hold(utterance);
+                }
                 let monitored = playback || suppress_playback(standby);
                 #[cfg(target_os = "macos")]
                 tracing::trace!(target: "buadive_echo_probe", utterance, playback = monitored, text = %chosen_raw, "ASR final before filtering");

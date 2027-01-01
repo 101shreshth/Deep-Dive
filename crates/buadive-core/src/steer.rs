@@ -477,6 +477,15 @@ pub fn pointing_question(request: &str) -> bool {
     .any(|phrase| words.strip_prefix(phrase).is_some_and(|tail| tail.is_empty() || tail.starts_with(' ')))
 }
 
+/// Sentences the user took back by muting before finishing them.
+#[derive(Default)]
+struct Withdrawn {
+    utterances: parking_lot::Mutex<std::collections::VecDeque<u64>>,
+    /// The sentence that paused the task, or 0.
+    held_by: AtomicU64,
+    notify: Notify,
+}
+
 type PointReader = dyn Fn(&str) -> Option<(i32, i32, isize)> + Send + Sync;
 
 /// Coordinates real-time mid-flight steers and instant emergency abort across UI, Voice, UIA, and Agent.
@@ -491,6 +500,7 @@ pub struct SteeringHub {
     intent_generation: Arc<AtomicU64>,
     cancel_notify: Arc<Notify>,
     paused_flag: Arc<AtomicBool>,
+    withdrawn: Arc<Withdrawn>,
     #[cfg(target_os = "linux")]
     task_active: Arc<AtomicBool>,
     #[cfg(target_os = "linux")]
@@ -519,6 +529,7 @@ impl SteeringHub {
             intent_generation: Arc::new(AtomicU64::new(0)),
             cancel_notify: Arc::new(Notify::new()),
             paused_flag: Arc::new(AtomicBool::new(false)),
+            withdrawn: Arc::default(),
             #[cfg(target_os = "linux")]
             task_active: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "linux")]
@@ -664,9 +675,98 @@ impl SteeringHub {
         self.paused_flag.load(Ordering::SeqCst)
     }
 
+    /// Take back a sentence that was muted before it ended. Parts of it may already be queued or
+    /// merged into a task, so receivers check `is_withdrawn` instead of relying on event order.
+    /// This never cancels a task.
+    pub fn withdraw_speech(&self, utterance: u64) {
+        {
+            let mut gone = self.withdrawn.utterances.lock();
+            // Far more than can be waiting in the event queue at once.
+            if gone.len() == 64 { gone.pop_front(); }
+            gone.push_back(utterance);
+        }
+        self.release_hold(utterance);
+        self.withdrawn.notify.notify_waiters();
+    }
+
+    /// True for unfinished speech that was taken back. A finished sentence always stands.
+    pub fn is_withdrawn(&self, event: &SteerEvent) -> bool {
+        !event.is_final && event.source == SteerSource::VoicePartial
+            && event.utterance.is_some_and(|id| self.utterance_withdrawn(id))
+    }
+
+    fn utterance_withdrawn(&self, utterance: u64) -> bool {
+        self.withdrawn.utterances.lock().contains(&utterance)
+    }
+
+    /// Resolves once `event` has been taken back.
+    pub async fn withdrawn(&self, event: &SteerEvent) {
+        loop {
+            let notified = self.withdrawn.notify.notified();
+            if self.is_withdrawn(event) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Pause because of a sentence that is still being spoken ("wait…").
+    pub fn hold_for_speech(&self, utterance: u64) {
+        self.withdrawn.held_by.store(utterance, Ordering::SeqCst);
+        self.set_paused(true);
+        // Muting may have won the race with this sentence.
+        if self.utterance_withdrawn(utterance) {
+            self.release_hold(utterance);
+        }
+    }
+
+    /// Lift a pause that this sentence caused, because it turned out not to be a "wait".
+    pub fn release_hold(&self, utterance: u64) {
+        if self.withdrawn.held_by.compare_exchange(utterance, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            self.set_paused(false);
+        }
+    }
+
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cancel_flag)
     }
+}
+
+#[test]
+fn withdrawing_speech_drops_only_that_unfinished_sentence_and_never_cancels() {
+    let hub = SteeringHub::new();
+    let partial = |id| SteerEvent::voice_partial("open the", "open the", 2).in_session(1).in_utterance(id);
+    let (epoch, generation) = (hub.cancel_epoch(), hub.intent_generation());
+    hub.hold_for_speech(7);
+    assert!(hub.is_paused());
+    hub.withdraw_speech(7);
+    assert!(hub.is_withdrawn(&partial(7)) && !hub.is_withdrawn(&partial(8)));
+    assert!(!hub.is_withdrawn(&SteerEvent::voice_final("open the door", 3).in_session(1).in_utterance(7)));
+    assert!(!hub.is_withdrawn(&SteerEvent::text_partial("open the", "", 2)));
+    assert!(!hub.is_paused(), "a half-spoken wait must not leave the task paused");
+    assert!(!hub.is_cancelled());
+    assert_eq!((epoch, generation), (hub.cancel_epoch(), hub.intent_generation()));
+
+    // A hold that loses the race with mute, and a pause that speech did not cause.
+    hub.hold_for_speech(7);
+    assert!(!hub.is_paused());
+    hub.set_paused(true);
+    hub.withdraw_speech(9);
+    assert!(hub.is_paused());
+}
+
+#[tokio::test]
+async fn waiting_for_the_rest_of_a_sentence_ends_when_it_is_withdrawn() {
+    let hub = SteeringHub::new();
+    let event = SteerEvent::voice_partial("open the", "", 2).in_session(1).in_utterance(3);
+    let other = hub.clone();
+    let wait = tokio::spawn(async move { other.withdrawn(&event).await });
+    tokio::task::yield_now().await;
+    hub.withdraw_speech(2);
+    tokio::task::yield_now().await;
+    assert!(!wait.is_finished());
+    hub.withdraw_speech(3);
+    tokio::time::timeout(std::time::Duration::from_secs(1), wait).await.unwrap().unwrap();
 }
 
 #[test]

@@ -1,5 +1,13 @@
 # Deep Dive release history
 
+## Unreleased
+
+- Muting no longer interrupts the current task. Words from a sentence you hadn't finished are taken back, even if the assistant had already started acting on them, and the task, its queue and the conversation continue.
+- The microphone stays muted until you unmute it. Confirmation cards, Dive Lens, settings changes and read-aloud no longer open it.
+- The mic button keeps its place when Stop appears. A muted mic is amber and crossed out, and the pill says "Muted" while it works.
+- Unmuting keeps the words you say while the speech model loads.
+- Fixed "Hey Dive" and the held shortcut, which v6.1.0 ignored.
+
 ## [v6.1.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.1.0) · 1 January 2027
 
 - Merged [BUADive 6.0.1](https://github.com/AliSharjeell/BUADive/releases/tag/v6.0.1), including typed commands in the expanded compact notch, bottom placement and speech-only visibility.

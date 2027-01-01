@@ -101,6 +101,11 @@ static ICON_MIC: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M6 1h4v1h1v6h-1v1H6V8H5V2h1z M2 6h2v3h1v1h6V9h1V6h2v4h-1v1h-2v1H9v2h2v1H5v-1h2v-2H5v-1H3v-1H2z" fill="currentColor"/>"#,
 };
+static ICON_MIC_OFF: Icon = Icon {
+    name: "dive-mic-off",
+    view: 16.0,
+    body: r#"<path d="M7 1h3v1h1v5H9V5H7zM5 7h2v1h2v1H6V8H5zM2 6h2v3h1v1h5v1H9v2h2v1H5v-1h2v-2H5v-1H3v-1H2zM12 6h2v3h-2z" fill="currentColor"/><path d="M1 1h2v2h2v2h2v2h2v2h2v2h2v2h2v2h-2v-2h-2v-2H9V9H7V7H5V5H3V3H1z" fill="currentColor"/>"#,
+};
 static ICON_COPY: Icon = Icon {
     name: "buadive-copy",
     view: 16.0,
@@ -166,6 +171,8 @@ fn text_dim() -> Color { Color::srgb(0x8FB1C4) }
 fn accent() -> Color { Color::srgb(0x5DE7D9) }
 fn success_color() -> Color { Color::srgb(0x7EE4BE) }
 fn warning_color() -> Color { Color::srgb(0xFF917E) }
+/// Amber belongs to the muted microphone alone.
+fn muted_color() -> Color { Color::srgb(0xFFCD78) }
 fn timing_color() -> Color { text_dim() }
 
 fn run_color(success: Option<bool>) -> Color {
@@ -1363,7 +1370,7 @@ impl CompanionState {
     fn toggle_voice(&mut self) {
         if let Some(deps) = &self.deps {
             if deps.voice.is_listening() {
-                deps.voice.stop_listening();
+                deps.voice.mute();
                 self.voice_ui = deps.companion_voice();
                 crate::notch::wake();
                 return;
@@ -1412,7 +1419,7 @@ impl CompanionState {
             crate::notch::wake();
             self.toast = Some(tr(
                 lang,
-                if self.cfg_snapshot.voice.wake_on_hey_dive {
+                if !deps.voice.is_muted() {
                     "Stopped · Back in wake standby"
                 } else {
                     "Stopped · Microphone muted"
@@ -2270,7 +2277,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     let pulse_voice = pulse_deps.companion_voice();
                     // The status text and load count too: a reload can end in the same state it started in,
                     // and leaving either out left the UI on "Checking speech files…" (#97).
-                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.last_error.clone(),
+                    let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.muted, pulse_voice.last_error.clone(),
                         pulse_voice.backend_label.clone(), pulse_voice.revision);
                     let voice_changed = voice_state.as_ref() != Some(&next);
                     if voice_changed { crate::notch::wake(); }
@@ -2418,6 +2425,18 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
             state.runs.clear();
             state.live_status.running = false;
             state.voice_ui.listening = true;
+        }
+        "muted" | "muted-working" | "muted-voice" => {
+            state.voice_ui.listening = false;
+            state.voice_ui.monitoring = false;
+            state.voice_ui.muted = true;
+            state.voice_ui.partial_transcript.clear();
+            state.live_status.running = screen == "muted-working";
+            if screen == "muted" { state.runs.clear(); }
+            if screen == "muted-voice" {
+                state.tab = ActiveTab::Models;
+                state.settings_page = 1;
+            }
         }
         "details" => state.details = true,
         "provider-menu" => { state.tab = ActiveTab::Models; state.provider_picker.open(); }

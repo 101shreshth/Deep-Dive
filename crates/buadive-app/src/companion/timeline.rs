@@ -5,6 +5,9 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let mic_skin = if s.voice_ui.listening {
         ButtonSkin::for_variant(k, ButtonVariant::Neutral)
             .fill(success_color().alpha(0.12)).ink(success_color()).icon(success_color())
+    } else if s.voice_ui.muted {
+        ButtonSkin::for_variant(k, ButtonVariant::Neutral)
+            .fill(muted_color().alpha(0.12)).ink(muted_color()).icon(muted_color())
     } else {
         ButtonSkin::for_variant(k, ButtonVariant::GhostMuted).icon(text_muted()).ink(text_muted())
     };
@@ -31,8 +34,8 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         .radius(19.)
         .key("btn-run");
 
-    let voice = tr(lang, if s.voice_ui.listening { "Listening" } else { "Voice" });
-    let mic_btn = IconButton::new(&ICON_MIC)
+    let voice = tr(lang, if s.voice_ui.listening { "Listening" } else if s.voice_ui.muted { "Muted" } else { "Voice" });
+    let mic_btn = IconButton::new(if s.voice_ui.muted { &ICON_MIC_OFF } else { &ICON_MIC })
         .control_size(ControlSize::ExtraLarge)
         .side(38.)
         .skin(mic_skin)

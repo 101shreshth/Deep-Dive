@@ -223,6 +223,8 @@ pub(crate) enum Change {
     DropOriginal,
     Stop,
     Finished,
+    /// Bring back the task that an unfinished, now muted sentence had displaced.
+    Resume(Box<Paused>),
 }
 
 /// Extracts the post-reversal tail from a mid-sentence self-reversal like
@@ -478,7 +480,7 @@ pub(crate) fn classify_route(active: &SteerEvent, ev: &SteerEvent) -> SpeechRout
             SpeechRouteKind::Replacement
         }
         Some(Change::Interrupt(_)) => SpeechRouteKind::ExplicitDetour,
-        Some(Change::Finished) | None => {
+        Some(Change::Finished | Change::Resume(_)) | None => {
             if ev.extends(active) {
                 SpeechRouteKind::Extension
             } else {

@@ -79,7 +79,7 @@ fn commands_reach_the_microphone_the_saved_settings_and_the_window() {
     let config = Arc::new(RwLock::new(AppConfig::default()));
     let open = Arc::new(AtomicBool::new(false));
     spawn(&rt, &hub, voice.clone(), Arc::clone(&config), Arc::clone(&open));
-    voice.start_listening();
+    voice.unmute();
 
     let commands = buadive_core::app_command::parse("Stop listening, hide the notch and open BUA Dive").unwrap();
     assert!(hub.send_app_commands(&commands));
@@ -88,6 +88,6 @@ fn commands_reach_the_microphone_the_saved_settings_and_the_window() {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(open.load(Ordering::SeqCst));
-    assert!(!voice.is_listening());
+    assert!(!voice.is_listening() && voice.is_muted());
     assert!(config.read().hide_notch && AppConfig::load().hide_notch);
 }

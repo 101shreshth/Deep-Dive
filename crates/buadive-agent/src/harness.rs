@@ -528,6 +528,7 @@ impl AgentHarness {
         resume: Option<&AgentRunOutcome>, steer_rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>,
     ) -> Result<AgentRunOutcome> {
         let started = Instant::now();
+        let steer_rx = &mut SteerQueue { rx: steer_rx, hub: self.hub.clone() };
         input.text = input.text.trim().to_string();
         // Work on this run's copy only. Keep the saved model and manual effort unchanged.
         let mut cfg = cfg;
@@ -848,7 +849,8 @@ impl AgentHarness {
         let mut task_actions_taken = 0usize;
         let mut task_drew = false;
         let mut empty_canvas_rejects = 0usize;
-        let mut committed_prefix = String::new();
+        let mut committed_prefix = SpokenGoal::default();
+        let mut displaced: Option<Displaced> = None;
 
         if cfg.realtime_mode {
             cfg.cursor_glide_ms = 0;
@@ -1013,6 +1015,28 @@ impl AgentHarness {
                 if !keep { recall.discard(&old.input.text); }
                 keep
             });
+            if displaced.as_ref().is_some_and(|d| input.is_final || input.utterance != Some(d.utterance)) {
+                // The sentence that took over was heard to its end, so it stands.
+                displaced = None;
+            }
+            // Muting takes back an unfinished sentence and nothing else. The task carries on with
+            // the goal it had before that sentence.
+            if let Some(Change::Interrupt(next) | Change::Replace(next)) = &transition
+                && self.hub.is_withdrawn(next)
+            {
+                transition = None;
+                recovery_note = muted_note(&input.text);
+            }
+            while transition.is_none() && self.hub.is_withdrawn(&input) {
+                if let Some(old) = displaced.take() {
+                    pending = old.pending;
+                    pending.retain(|task| task.status.is_pending());
+                    transition = Some(Change::Resume(Box::new(old.task)));
+                } else if self.take_back_speech(&run_id, offset + steps_taken, &mut input, &mut committed_prefix, &mut Vec::new()) {
+                    task_record.goal = input.text.clone();
+                    recovery_note = muted_note(&input.text);
+                }
+            }
             if let Some(change) = transition.take() {
                 bot_game = None;
                 #[cfg(target_os = "linux")]
@@ -1025,6 +1049,34 @@ impl AgentHarness {
                 }
                 let mut restore = None;
                 if let Change::Interrupt(next) | Change::Replace(next) = &change {
+                    // An unfinished sentence can still be muted. Keep what it displaces until it ends.
+                    if let Some(utterance) = next.utterance.filter(|_| !next.is_final)
+                        && displaced.as_ref().is_none_or(|d| d.utterance != utterance)
+                    {
+                        // The sentence may have been merged into the goal before it changed course.
+                        let (goal, prefix) = match &committed_prefix.before {
+                            Some(before) if input.utterance == next.utterance => (**before).clone(),
+                            _ => (input.clone(), committed_prefix.text.clone()),
+                        };
+                        let mut record = task_record.clone();
+                        record.goal = goal.text.clone();
+                        displaced = Some(Displaced {
+                            utterance,
+                            pending: pending.clone(),
+                            task: Paused {
+                                queued: false,
+                                status: PausedTaskStatus::new(goal.text.clone()),
+                                input: goal,
+                                record: Some(record),
+                                prefix,
+                                actions: recent_actions.clone(),
+                                last_result: last_action_report.clone(),
+                                window: last_snap.as_ref().map(|s| s.window.clone()),
+                                verify: needs_visual_verify, passes: verify_passes, round, drew: task_drew,
+                                created_at: task_created_at,
+                            },
+                        });
+                    }
                     if next.is_final {
                         pending.retain(|old| {
                             !agenda::retires_game(&old.input.text, &next.text)
@@ -1042,6 +1094,10 @@ impl AgentHarness {
                         self.traces.update_metrics(&run_id, |m| m.cancel_ack_ms = Some(ack_ms));
                         final_summary = "Cancelled by user.".into();
                         break;
+                    }
+                    Change::Resume(old) => {
+                        log("Microphone muted", "Dropped the unfinished sentence and went back to the task");
+                        restore = Some(*old);
                     }
                     Change::DropPrevious | Change::DropOriginal => {
                         if !pending.is_empty() {
@@ -1158,7 +1214,7 @@ impl AgentHarness {
                                 status: PausedTaskStatus::new(input.text.clone()),
                                 input: input.clone(),
                                 record: Some(task_record.clone()),
-                                prefix: std::mem::take(&mut committed_prefix),
+                                prefix: std::mem::take(&mut committed_prefix).text,
                                 actions: std::mem::take(&mut recent_actions),
                                 last_result: std::mem::take(&mut last_action_report),
                                 window: last_snap.as_ref().map(|s| s.window.clone()),
@@ -1245,7 +1301,7 @@ impl AgentHarness {
                 if let Some(old) = restore {
                     input = old.input;
                     task_record = old.record.unwrap_or_else(|| TaskRecord::from_utterance(&input));
-                    committed_prefix = old.prefix;
+                    committed_prefix = SpokenGoal { text: old.prefix, before: None };
                     recent_actions = old.actions;
                     task_actions_taken = recent_actions.len();
                     task_drew = old.drew;
@@ -1729,6 +1785,27 @@ impl AgentHarness {
                             TraceEvent::new(step, TraceEventKind::LocalDecision, "Status report", &final_summary),
                         );
                         break;
+                    }
+                    // "Wait…" stops every action at once, but the rest of the sentence decides what
+                    // happens next. It may be a correction, or be taken back by muting.
+                    ControllerDecision::Hold { .. } if !input.is_final => {
+                        self.hub.set_paused(true);
+                        self.set_status_text("Holding · Listening for the rest");
+                        match await_pending_speech_or_cancel(steer_rx, &input, &self.hub, Duration::from_secs(4)).await {
+                            PendingSpeechWake::Cancelled => {}
+                            // Settled at the top of the loop.
+                            PendingSpeechWake::Withdrawn => self.hub.set_paused(false),
+                            PendingSpeechWake::LostStream => input.is_final = true,
+                            PendingSpeechWake::Event(ev) => {
+                                if ev.signal != buadive_core::SteerSignal::Hold { self.hub.set_paused(false); }
+                                transition = agenda::route(&input, &ev);
+                                if transition.is_none() {
+                                    self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
+                                }
+                            }
+                        }
+                        round = round.saturating_sub(1);
+                        continue 'planning;
                     }
                     ControllerDecision::Hold { reason } => {
                         task_record.hold_outgoing_draft();
@@ -2334,7 +2411,9 @@ impl AgentHarness {
                                         final_summary = std::mem::take(&mut last_action_report);
                                         break 'planning;
                                     }
-                                    PendingSpeechWake::LostStream => {}
+                                    PendingSpeechWake::Withdrawn
+                                        if displaced.is_some() || committed_prefix.before.is_some() => continue 'planning,
+                                    PendingSpeechWake::Withdrawn | PendingSpeechWake::LostStream => {}
                                 }
                             }
                             #[cfg(not(target_os = "linux"))]
@@ -2426,7 +2505,7 @@ impl AgentHarness {
                         final_summary = "Cancelled by user.".into();
                         break 'planning;
                     }
-                    Some(ev) = crate::linux_gameplay::next_instruction(steer_rx) => {
+                    Some(ev) = crate::linux_gameplay::next_instruction(steer_rx.rx) => {
                         transition = agenda::route(&input, &ev);
                         if transition.is_none() {
                             self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
@@ -2620,6 +2699,8 @@ impl AgentHarness {
                         }
                     }
                     PendingSpeechWake::LostStream => input.is_final = true,
+                    // Settled at the top of the loop.
+                    PendingSpeechWake::Withdrawn => {}
                 }
                 round = round.saturating_sub(1);
                 continue 'planning;
@@ -4160,6 +4241,24 @@ impl AgentHarness {
                         status.status_text = slow_msg.clone();
                         status.thinking_text = slow_msg;
                     }
+                    _ = self.hub.withdrawn(&input), if !input.is_final => {
+                        let borrowed = displaced.is_some() || committed_prefix.before.is_some();
+                        if plan_revised || (borrowed && self.hub.is_withdrawn(&planned_for)) {
+                            // This answer is for words the user took back.
+                            self.hub.bump_intent_generation();
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(800),
+                                providers.cancel_inflight(&cfg.provider),
+                            )
+                            .await;
+                            interrupted_by_steer = None;
+                            restarted_for_steer = true;
+                            break None;
+                        }
+                        // The answer on its way is still for the right goal, so let it finish.
+                        self.take_back_speech(&run_id, step, &mut input, &mut committed_prefix, &mut steer_notes);
+                        interrupted_by_steer = None;
+                    }
                     ev_res = steer_rx.recv() => {
                         if self.hub.is_cancelled() {
                             let _ = tokio::time::timeout(
@@ -4210,7 +4309,7 @@ impl AgentHarness {
                                         providers.cancel_inflight(&cfg.provider)).await;
                                     break None;
                                 }
-                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
+                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix.text, &ev);
                                 if revised_now || correction {
                                     self.hub.bump_intent_generation();
                                 }
@@ -4704,6 +4803,14 @@ impl AgentHarness {
                                     }
                                 }
                             }
+                            PendingSpeechWake::Withdrawn => {
+                                if (displaced.is_some() || committed_prefix.before.is_some())
+                                    && self.hub.is_withdrawn(&planned_for)
+                                {
+                                    continue;
+                                }
+                                self.take_back_speech(&run_id, step, &mut input, &mut committed_prefix, &mut steer_notes);
+                            }
                             PendingSpeechWake::LostStream => {
                                 self.traces.finish_attempt(
                                     &run_id,
@@ -5030,6 +5137,8 @@ impl AgentHarness {
                                     }
                                 }
                             }
+                            // Settled at the top of the loop.
+                            PendingSpeechWake::Withdrawn => continue,
                             PendingSpeechWake::LostStream => {
                                 input.is_final = true;
                                 self.traces.finish_attempt(
@@ -5396,7 +5505,7 @@ impl AgentHarness {
                                     transition = Some(change);
                                     continue 'planning;
                                 }
-                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
+                                let revised_now = revises_cumulative_plan(&planned_for, &committed_prefix.text, &ev);
                                 if revised_now {
                                     self.hub.bump_intent_generation();
                                 }
@@ -5405,7 +5514,22 @@ impl AgentHarness {
                                 interrupted_by_steer = Some(input.clone());
                             }
                         }
+                        if self.hub.is_withdrawn(&input) {
+                            let borrowed = displaced.is_some() || committed_prefix.before.is_some();
+                            if plan_revised || hard_redirect || (borrowed && self.hub.is_withdrawn(&planned_for)) {
+                                // These steps were planned for words the user took back.
+                                if pinned_hwnd.is_none() { last_snap = None; }
+                                break;
+                            }
+                            self.take_back_speech(&run_id, step, &mut input, &mut committed_prefix, &mut steer_notes);
+                            interrupted_by_steer = None;
+                        }
                         if hard_redirect {
+                            break;
+                        }
+                        if input.signal == buadive_core::SteerSignal::Hold && !input.is_final {
+                            // "Wait…" arrived while planning. The top of the loop hears the rest.
+                            if pinned_hwnd.is_none() { last_snap = None; }
                             break;
                         }
                         if plan_revised {
@@ -5906,7 +6030,7 @@ impl AgentHarness {
                                     final_summary = "Cancelled by user.".into();
                                     break 'planning;
                                 }
-                                Some(ev) = crate::linux_gameplay::next_instruction(steer_rx) => {
+                                Some(ev) = crate::linux_gameplay::next_instruction(steer_rx.rx) => {
                                     transition = agenda::route(&input, &ev);
                                     if transition.is_none() {
                                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
@@ -5987,7 +6111,7 @@ impl AgentHarness {
                                         }
                                         // Additive mid-sentence continuation while an action runs: record it
                                         // without dropping the in-flight tool, then stop after this step if needed.
-                                        plan_revised |= revises_cumulative_plan(&planned_for, &committed_prefix, &ev);
+                                        plan_revised |= revises_cumulative_plan(&planned_for, &committed_prefix.text, &ev);
                                         self.apply_steer_event(&run_id, step, &ev, &mut input, &mut committed_prefix, &mut steer_notes);
                                         interrupted_by_steer = Some(input.clone());
                                     }
@@ -6763,13 +6887,31 @@ impl AgentHarness {
         false
     }
 
+    /// Remove a muted, unfinished sentence from the goal. Returns whether the goal changed: a task
+    /// that the sentence itself started keeps what it already understood.
+    fn take_back_speech(
+        &self, run_id: &str, step: usize, input: &mut SteerEvent, spoken: &mut SpokenGoal, notes: &mut Vec<String>,
+    ) -> bool {
+        let changed = spoken.take_back(input);
+        // These quote the goal with the muted words in it.
+        notes.retain(|note| !note.starts_with("[LIVE USER STEER]"));
+        if changed {
+            self.traces.update_goal(run_id, &input.text);
+            self.live_status.write().goal = input.text.clone();
+        }
+        self.traces.push_event(run_id, TraceEvent::new(step, TraceEventKind::StatusUpdate, "Microphone muted",
+            if changed { "Dropped the unfinished sentence. The task goes on." }
+            else { "The task goes on with what was heard so far." }));
+        changed
+    }
+
     fn apply_steer_event(
         &self,
         run_id: &str,
         step: usize,
         ev: &SteerEvent,
         input: &mut SteerEvent,
-        committed_prefix: &mut String,
+        committed_prefix: &mut SpokenGoal,
         notes: &mut Vec<String>,
     ) {
         match ev.source {
@@ -6786,7 +6928,8 @@ impl AgentHarness {
                 if agenda::is_standalone_acknowledgment(&ev.text) {
                     return;
                 }
-                apply_cumulative_voice_update(input, committed_prefix, ev);
+                committed_prefix.remember(input, ev);
+                apply_cumulative_voice_update(input, &mut committed_prefix.text, ev);
                 self.traces.update_goal(run_id, &input.text);
                 self.live_status.write().goal = input.text.clone();
                 let label = if ev.is_final {
@@ -6827,14 +6970,83 @@ impl AgentHarness {
     }
 }
 
+/// The goal's earlier clauses, and the goal as it was before the sentence being spoken now.
+#[derive(Default)]
+struct SpokenGoal {
+    text: String,
+    before: Option<Box<(SteerEvent, String)>>,
+}
+
+impl SpokenGoal {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn remember(&mut self, input: &SteerEvent, ev: &SteerEvent) {
+        if ev.is_final {
+            self.before = None;
+        } else if ev.utterance != input.utterance || ev.session != input.session {
+            self.before = Some(Box::new((input.clone(), self.text.clone())));
+        }
+    }
+
+    /// Without an earlier goal this sentence started the task, so its words so far are the goal.
+    fn take_back(&mut self, input: &mut SteerEvent) -> bool {
+        let Some(before) = self.before.take() else {
+            input.is_final = true;
+            return false;
+        };
+        (*input, self.text) = *before;
+        true
+    }
+}
+
+/// The task an unfinished sentence took over from.
+struct Displaced {
+    utterance: u64,
+    task: Paused,
+    pending: Vec<Paused>,
+}
+
+fn muted_note(goal: &str) -> String {
+    format!("The user muted the microphone in the middle of a sentence. Ignore that fragment. The goal is unchanged: \"{goal}\". Continue from the current screen, without repeating finished steps.")
+}
+
+/// The run's events, without queued parts of a sentence that has since been muted.
+struct SteerQueue<'a> {
+    rx: &'a mut tokio::sync::broadcast::Receiver<SteerEvent>,
+    hub: SteeringHub,
+}
+
+impl SteerQueue<'_> {
+    async fn recv(&mut self) -> std::result::Result<SteerEvent, tokio::sync::broadcast::error::RecvError> {
+        loop {
+            let ev = self.rx.recv().await?;
+            if !self.hub.is_withdrawn(&ev) { return Ok(ev); }
+        }
+    }
+
+    fn try_recv(&mut self) -> std::result::Result<SteerEvent, tokio::sync::broadcast::error::TryRecvError> {
+        loop {
+            let ev = self.rx.try_recv()?;
+            if !self.hub.is_withdrawn(&ev) { return Ok(ev); }
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rx.is_empty()
+    }
+}
+
 enum PendingSpeechWake {
     Event(SteerEvent),
     Cancelled,
     LostStream,
+    Withdrawn,
 }
 
 async fn await_pending_speech_or_cancel(
-    rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>,
+    rx: &mut SteerQueue<'_>,
     input: &SteerEvent,
     hub: &SteeringHub,
     timeout: Duration,
@@ -6842,6 +7054,7 @@ async fn await_pending_speech_or_cancel(
     tokio::select! {
         biased;
         _ = hub.cancelled() => PendingSpeechWake::Cancelled,
+        _ = hub.withdrawn(input) => PendingSpeechWake::Withdrawn,
         ev = next_user_intent(rx, input) => match ev {
             Some(e) => PendingSpeechWake::Event(e),
             None => PendingSpeechWake::LostStream,
@@ -6874,7 +7087,7 @@ fn consume_unchanged_end(input: &mut SteerEvent, ev: &SteerEvent) -> bool {
 }
 
 async fn next_user_intent(
-    rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>,
+    rx: &mut SteerQueue<'_>,
     input: &SteerEvent,
 ) -> Option<SteerEvent> {
     loop {

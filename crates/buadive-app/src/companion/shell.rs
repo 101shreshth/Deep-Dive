@@ -208,15 +208,21 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
     } else {
         s.cfg_snapshot.hotkeys.toggle_notch.replace('+', " + ")
     };
-    let mic_action = if s.voice_ui.listening { "Mute" } else { "Voice" };
+    let (mic_action, mic_help, mic_icon, mic_color) = if s.voice_ui.listening {
+        ("Mute", "Mute microphone. The current task keeps going.", &ICON_MIC, accent())
+    } else if s.voice_ui.muted {
+        ("Unmute", "Microphone muted. Start listening", &ICON_MIC_OFF, muted_color())
+    } else {
+        ("Voice", "Start listening", &ICON_MIC, text_muted())
+    };
     let shortcut_button = row().key("footer-voice").w_full()
         .h(40.).pr(6.).gap(4.).items_center()
         .child(row().key("footer-mic").h(36.).grow(1.).gap(8.).px(9.).radius(6.)
             .items_center().hover(bg_hover()).role("button").label(mic_action)
-            .help(if s.voice_ui.listening { "Mute microphone" } else { "Start listening" })
+            .help(mic_help)
             .on_press(|s: &mut CompanionState| s.toggle_voice())
-            .child(icon(&ICON_MIC, 17.).color(if s.voice_ui.listening { accent() } else { text_muted() }))
-            .child(text(mic_action).font(inter_style(13., 500.)).color(text_muted())))
+            .child(icon(mic_icon, 17.).color(mic_color))
+            .child(text(mic_action).font(inter_style(13., 500.)).color(if s.voice_ui.muted { mic_color } else { text_muted() })))
         .child(row().key("footer-hotkey-recorder").px(7.).py(6.).radius(6.).shrink().min_w(0.)
             .role("button").label("Change microphone shortcut").hover(bg_hover())
             .help("Record a new shortcut. Press Esc to cancel.")
