@@ -5,13 +5,9 @@ fn main() {
     println!("cargo:rerun-if-changed=identity.rs");
     println!("cargo:rerun-if-changed=build.rs");
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let logo = identity::emblem(true);
-    let mark = identity::emblem(false);
-    identity::scaled(&logo, 256).save(out.join("deep-dive.png")).unwrap();
-    let mark = identity::scaled(&mark, 256);
+    let logo = identity::emblem();
+    let mark = identity::scaled(&logo, 256);
     std::fs::write(out.join("logo.rgba"), mark.as_raw()).unwrap();
-    mark.save(out.join("mark.png")).unwrap();
-    identity::horizon(&mark).save_png(out.join("horizon.png")).unwrap();
     #[cfg(windows)]
     windows_resources(&logo, &out);
 }

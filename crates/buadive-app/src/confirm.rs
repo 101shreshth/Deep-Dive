@@ -853,8 +853,7 @@ pub fn request_human_confirmation_live_with_lang(
         v.set_confirm_intercept(true);
         if v.is_listening() {
             true
-        } else if v.ui_state().ready {
-            v.start_listening();
+        } else if v.ui_state().ready && v.start_listening() {
             started_mic_temporarily = true;
             true
         } else {
@@ -1146,8 +1145,7 @@ pub fn request_human_confirmation_live_with_lang(
     if let Some(v) = &voice {
         v.set_confirm_intercept(true);
         if !v.is_listening() && v.ui_state().ready {
-            v.start_listening();
-            started_mic_temporarily = true;
+            started_mic_temporarily = v.start_listening();
         }
     }
     let _guard = ConfirmGuard {

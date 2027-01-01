@@ -234,7 +234,22 @@ pub fn localize_update_status(lang: UiLanguage, raw: &str) -> String {
     if let Some(ver) = raw.strip_prefix("Version ").and_then(|s| s.strip_suffix(" ready")) {
         return t(lang, "Version {ver} ready", &[("ver", ver)]);
     }
+    if let Some(ver) = raw.strip_prefix("Version ").and_then(|s| s.strip_suffix(" is available")) {
+        return t(lang, "Version {ver} is available", &[("ver", ver)]);
+    }
     lookup(lang, raw).map(str::to_owned).unwrap_or_else(|| raw.to_string())
+}
+
+pub fn released_on(lang: UiLanguage, date: &str) -> String {
+    t(lang, "Released {date}", &[("date", date)])
+}
+
+pub fn whats_new_in(lang: UiLanguage, version: &str) -> String {
+    t(lang, "What's new in {version}", &[("version", version)])
+}
+
+pub fn get_version(lang: UiLanguage, version: &str) -> String {
+    t(lang, "Get version {version}", &[("version", version)])
 }
 
 pub fn version_badge(lang: UiLanguage, version: &str) -> String {

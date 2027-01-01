@@ -277,7 +277,7 @@ fn handle(input: Input) {
                 }
                 if !st.shared.voice.is_listening() {
                     HELD.store(true, Ordering::Relaxed);
-                    st.shared.voice.start_listening();
+                    st.shared.voice.hold_to_talk();
                     st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
                 }
             } else if HELD.swap(false, Ordering::Relaxed) && st.shared.voice.is_listening() {

@@ -150,6 +150,20 @@ fn instruction(mut line: &str) -> bool {
         && !["this is ", "that is ", "det er ", "den er "].iter().any(|p| rest.starts_with(p))
 }
 
+/// Whether the words after a name are small talk or about the two people, not a request.
+pub(crate) fn talking_to_a_person(raw: &str) -> bool {
+    let line = words(raw);
+    if instruction(&line) { return false; }
+    let mut each = line.split(' ');
+    let first = each.next().unwrap_or("");
+    each.next().is_none()
+        || matches!(first, "i" | "i'm" | "i've" | "i'll" | "we" | "we're" | "we've" | "he" | "she" | "they"
+            | "it's" | "that's" | "this" | "thanks" | "thank" | "sorry" | "good" | "nice" | "great" | "happy"
+            | "welcome" | "long" | "yeah" | "yes" | "no" | "let's")
+        || line.split(' ').any(|w| matches!(w, "you" | "your" | "you're" | "you've" | "you'll" | "up"
+            | "aap" | "aapka" | "tum" | "tumhara" | "kaise" | "bhai"))
+}
+
 fn imperative(line: &str) -> bool {
     [
         "open ", "launch ", "switch ", "go to ", "search ", "find ", "show ", "close ", "click ",

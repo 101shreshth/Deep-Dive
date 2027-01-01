@@ -130,6 +130,26 @@ struct NotchRows<'a> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mic {
+    Listening,
+    /// Open only for the wake word and "quiet".
+    Standby,
+    Muted,
+}
+
+impl NotchRows<'_> {
+    fn mic(&self) -> Mic {
+        if self.listening {
+            Mic::Listening
+        } else if self.monitoring {
+            Mic::Standby
+        } else {
+            Mic::Muted
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum NotchHit {
     Idle,
     None,
@@ -289,15 +309,11 @@ fn dive_mark_pixmap() -> &'static Pixmap {
     static LOGO: OnceLock<Pixmap> = OnceLock::new();
     LOGO.get_or_init(|| {
         let raw = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
-        let mut pix = Pixmap::new(256, 256).expect("256x256 logo pixmap");
-        let dst = pix.data_mut();
-        // Convert straight RGBA (from build.rs) -> premultiplied RGBA (required by tiny_skia!)
-        for (s, d) in raw.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-            let a = s[3] as u16;
-            d[0] = ((s[0] as u16 * a + 127) / 255) as u8;
-            d[1] = ((s[1] as u16 * a + 127) / 255) as u8;
-            d[2] = ((s[2] as u16 * a + 127) / 255) as u8;
-            d[3] = s[3];
+        // One pixel for each dot of the drawing, so it stays clear at the pill's size.
+        let mut pix = Pixmap::new(32, 32).expect("logo pixmap");
+        for (i, dot) in pix.pixels_mut().iter_mut().enumerate() {
+            let at = (i / 32 * 256 + i % 32) * 8 * 4;
+            *dot = tiny_skia::ColorU8::from_rgba(raw[at], raw[at + 1], raw[at + 2], raw[at + 3]).premultiply();
         }
         pix
     })
@@ -358,7 +374,8 @@ fn start_animation(hwnd: Window, st: &mut NotchWindowState) {
 fn toggle_mic(hwnd: Window) {
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
-        st.mic_until = on.then(|| Instant::now() + Duration::from_millis(1400));
+        // Confirm the change either way, also when the notch is about to fold up.
+        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
         if on {
             // DIVE2 §1: Trigger concurrent UIA, readiness, and network preparation on mic activation!
             st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
@@ -554,34 +571,64 @@ fn compute_row_geometry(expanded_row: Option<usize>, extra_h: f32) -> RowGeometr
     g
 }
 
-// Use the same logical centre for painting and input. The compact mic shifts
-// right when Stop disappears. Keep the two targets disjoint at every DPI.
-fn mic_centre(compact: bool, width: f32, cy: f32, stop: bool) -> (f32, f32) {
+// Use the same logical centre for painting and input. It never moves: Stop takes over the far
+// right while a task runs, so a microphone that slid there would turn a mute into a cancel.
+fn mic_centre(compact: bool, width: f32, cy: f32) -> (f32, f32) {
     if compact {
-        (width - if stop { 46. } else { 22. }, cy)
+        (width - 46., cy)
     } else {
         (103., ROW1_Y0 + ROW1_H * 0.5)
     }
 }
 
-fn hits_mic(compact: bool, width: f32, cy: f32, stop: bool, x: f32, y: f32) -> bool {
-    let (mx, my) = mic_centre(compact, width, cy, stop);
+fn hits_mic(compact: bool, width: f32, cy: f32, x: f32, y: f32) -> bool {
+    let (mx, my) = mic_centre(compact, width, cy);
     (x - mx).abs() <= 12. && (y - my).abs() <= 14.
 }
 
 #[test]
 fn mic_target_follows_the_icon_and_never_steals_stop_or_body_clicks() {
     for scale in [1., 1.25, 1.5, 2.] {
-        for (compact, stop, x, y) in [(true,true,COMPACT_W as f32 - 46.,18.),(true,false,COMPACT_W as f32 - 22.,18.),(false,true,103.,20.),(false,false,103.,20.)] {
+        for (compact, x, y) in [(true,COMPACT_W as f32 - 46.,18.),(false,103.,20.)] {
             let rounded = |p: f32| (p * scale).round() / scale;
-            assert!(hits_mic(compact, COMPACT_W as f32, 18., stop, rounded(x), rounded(y)));
-            assert!(hits_mic(compact, COMPACT_W as f32, 18., stop, rounded(x+8.), rounded(y+6.)));
-            assert!(!hits_mic(compact, COMPACT_W as f32, 18., stop, 147., 17.));
+            assert!(hits_mic(compact, COMPACT_W as f32, 18., rounded(x), rounded(y)));
+            assert!(hits_mic(compact, COMPACT_W as f32, 18., rounded(x+8.), rounded(y+6.)));
+            assert!(!hits_mic(compact, COMPACT_W as f32, 18., 147., 17.));
         }
     }
-    assert!(!hits_mic(true, COMPACT_W as f32, 18., true, COMPACT_W as f32 - 20., 18.));
-    assert!(!hits_mic(false, COMPACT_W as f32, 18., true, 470., 20.));
-    assert!(!hits_mic(true, COMPACT_W as f32, 18., true, COMPACT_W as f32 - 46., 46.));
+    assert!(!hits_mic(true, COMPACT_W as f32, 18., COMPACT_W as f32 - 20., 18.));
+    assert!(!hits_mic(false, COMPACT_W as f32, 18., 470., 20.));
+    assert!(!hits_mic(true, COMPACT_W as f32, 18., COMPACT_W as f32 - 46., 46.));
+}
+
+#[test]
+fn the_mic_stays_put_when_stop_appears() {
+    let (mic, off) = ((88, 242, 217), (255, 205, 120));
+    let base = NotchRows { compact: true, listening: false, output: "", speech: "", ..sample_rows() };
+    let mut motion = NotchMotion::new(false);
+    motion.advance(true, true, 0., 0., true);
+    // Where the microphone is painted, as the middle of the pixels in its colour.
+    let centre = |rows: &NotchRows<'_>, colour: (u8, u8, u8)| {
+        let frame = paint_notch(motion, 2., &[0.; 16], rows, None, None, false, false, false, None, None).unwrap();
+        let xs: Vec<u32> = (frame.width() / 2..frame.width()).filter(|&x| (0..frame.height()).any(|y| {
+            let p = frame.pixel(x, y).unwrap();
+            (p.red(), p.green(), p.blue()) == colour
+        })).collect();
+        (*xs.first().expect("no microphone") + *xs.last().unwrap()) as f32 / 4.
+    };
+    let expected = mic_centre(true, motion.width(), 0.).0;
+    for (rows, colour) in [
+        (NotchRows { ..base }, off),
+        (NotchRows { running: true, activity: Activity::Acting, ..base }, off),
+        (NotchRows { listening: true, ..base }, mic),
+        (NotchRows { listening: true, running: true, activity: Activity::Thinking, ..base }, mic),
+        (NotchRows { monitoring: true, ..base }, mic),
+    ] {
+        let at = centre(&rows, colour);
+        assert!((at - expected).abs() <= 1., "painted at {at}, clicked at {expected}");
+    }
+    let (stop, ..) = stop_icon_bounds(motion, true);
+    assert!(stop > expected - 12. && !hits_mic(true, motion.width(), 18., motion.width() - 20., 18.));
 }
 
 fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> NotchHit {
@@ -600,7 +647,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
     let lx = client_x as f32 / st.scale.max(0.5);
     let ly = client_y as f32 / st.scale.max(0.5);
     let reading_aloud = st.shared.voice.speech_guard().is_speaking();
-    if hits_mic(compact, st.motion.width(), st.motion.header_y(), live.running || listening || reading_aloud, lx, ly) {
+    if hits_mic(compact, st.motion.width(), st.motion.header_y(), lx, ly) {
         return NotchHit::Mic;
     }
     if live.running || listening || reading_aloud {
@@ -1213,6 +1260,8 @@ enum CompactPhase {
     NetworkAlert,
     Speaking,
     Listening,
+    Standby,
+    Muted,
     Thinking,
     Verifying,
     Acting,
@@ -1322,11 +1371,11 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, Cow<'a, 
             rows.output.trim().replace('\n', " "),
         );
     }
-    (
-        CompactPhase::Listening,
-        Cow::Borrowed(tr(lang, if rows.monitoring { "Standby" } else { "Muted" })),
-        String::new(),
-    )
+    let (phase, label) = match rows.mic() {
+        Mic::Muted => (CompactPhase::Muted, "Muted"),
+        _ => (CompactPhase::Standby, "Standby"),
+    };
+    (phase, Cow::Borrowed(tr(lang, label)), String::new())
 }
 
 /// Smooth ping-pong cycle in `[0.0, 1.0]` driven by `keyframe::ease`.
@@ -1356,11 +1405,23 @@ fn arc_path(cx: f32, cy: f32, r: f32, start_rad: f32, sweep_rad: f32, segments: 
     pb.finish()
 }
 
-fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, on: bool) {
+/// Amber belongs to mute alone. Teal is live and coral is Stop.
+const MUTED: (u8, u8, u8) = (255, 205, 120);
+
+fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, mic: Mic) {
     let mut paint = Paint::default();
-    paint.set_color(if on { Color::from_rgba8(88, 242, 217, alpha) }
-                    else { Color::from_rgba8(130, 165, 185, alpha) });
     let tr = Transform::from_scale(scale, scale);
+    let badge = match mic {
+        Mic::Listening => Some((15, 74, 80)),
+        Mic::Muted => Some((82, 58, 22)),
+        Mic::Standby => None,
+    };
+    if let (Some((r, g, b)), Some(circle)) = (badge, PathBuilder::from_circle(x, y, 10.)) {
+        paint.set_color(Color::from_rgba8(r, g, b, alpha));
+        frame.fill_path(&circle, &paint, FillRule::Winding, tr, None);
+    }
+    let (r, g, b) = if mic == Mic::Muted { MUTED } else { (88, 242, 217) };
+    paint.set_color(Color::from_rgba8(r, g, b, alpha));
     if let Some(body) = rounded_rect(x - 2.3, y - 7., 4.6, 8.5, 2.3) {
         frame.fill_path(&body, &paint, FillRule::Winding, tr, None);
     }
@@ -1369,7 +1430,7 @@ fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, on: bool)
     path.cubic_to(x - 4.7, y + 6., x + 4.7, y + 6., x + 4.7, y - 1.);
     path.move_to(x, y + 4.3);
     path.line_to(x, y + 7.);
-    if !on {
+    if mic == Mic::Muted {
         path.move_to(x - 6., y - 6.);
         path.line_to(x + 6., y + 6.);
     }
@@ -1474,6 +1535,20 @@ fn paint_compact_notch(
                 frame.fill_path(&core, &paint, FillRule::Winding, transform, None);
             }
         }
+        CompactPhase::Standby => {
+            // A still dot: waiting for its name, not following what is said.
+            paint.set_color(Color::from_rgba8(100, 236, 226, (150.0 * alpha_f) as u8));
+            if let Some(core) = PathBuilder::from_circle(gcx, cy, 2.6) {
+                frame.fill_path(&core, &paint, FillRule::Winding, transform, None);
+            }
+        }
+        CompactPhase::Muted => {
+            // A flat line: nothing is being heard.
+            paint.set_color(Color::from_rgba8(MUTED.0, MUTED.1, MUTED.2, alpha));
+            if let Some(line) = rounded_rect(gcx - 7., cy - 1., 14., 2., 1.) {
+                frame.fill_path(&line, &paint, FillRule::Winding, transform, None);
+            }
+        }
         CompactPhase::Thinking => {
             // Skydive ice-blue staggered 3-dot breathing wave
             for i in 0..3 {
@@ -1564,7 +1639,7 @@ fn paint_compact_notch(
 
     // Skydive ComposerStopFill (#ECECEE) circular Stop button with ComposerStopGlyph (#202022)!
     let stop_active = rows.running || rows.listening || rows.speaking || rows.reading_aloud;
-    let text_right = if stop_active {
+    if stop_active {
         let stop_cx = lw - 20.0;
         let stop_cy = cy;
         if let Some(circle) = PathBuilder::from_circle(stop_cx, stop_cy, 10.0) {
@@ -1589,15 +1664,22 @@ fn paint_compact_notch(
         if let Some(sq) = rounded_rect(stop_cx - 3.0, stop_cy - 3.0, 6.0, 6.0, 1.333) {
             frame.fill_path(&sq, &paint, FillRule::Winding, transform, None);
         }
-        lw - 38.0
-    } else {
-        lw - 14.0
-    };
+    }
 
     // Primary bold monochrome label + subtle inline context (or Skydive inline composer when typing!)
-    draw_mic(&mut frame, text_right - 8., cy, scale, alpha, rows.listening || rows.monitoring);
-    let text_right = text_right - 22.;
-    let text_x = if rows.typing_active || !rows.draft.is_empty() { 40.0 } else { 74.0 };
+    let mic_x = mic_centre(true, lw, cy).0;
+    draw_mic(&mut frame, mic_x, cy, scale, alpha, rows.mic());
+    let mut text_right = mic_x - 14.;
+    let composing = rows.typing_active || !rows.draft.is_empty();
+    // A busy label says nothing about the microphone, so name the mute next to it.
+    if let Some(f) = bold.or(regular).filter(|_| rows.mic() == Mic::Muted && phase != CompactPhase::Muted && !composing) {
+        let word = tr(rows.lang, "Muted");
+        text_right -= buadive_cursor::typography::measure_text(word, 11.2 * scale, Some(f)) / scale;
+        draw_text(&mut frame, f, word, 11.2 * scale, (text_right * scale) as i32, ((cy + 4.) * scale) as i32,
+            scale_rgb(MUTED, alpha_f));
+        text_right -= 8.;
+    }
+    let text_x = if composing { 40.0 } else { 74.0 };
     let max_text_w = (text_right - text_x).max(40.0) * scale;
     let face_bold = bold.or(regular);
     let face_reg = regular.or(bold);
@@ -1637,7 +1719,7 @@ fn paint_compact_notch(
             primary_px,
             (text_x * scale) as i32,
             baseline,
-            scale_rgb((248, 248, 252), alpha_f),
+            scale_rgb(if phase == CompactPhase::Muted { MUTED } else { (248, 248, 252) }, alpha_f),
         );
 
         let primary_w = buadive_cursor::typography::measure_text(&shown_primary, primary_px, Some(fb));
@@ -1846,7 +1928,7 @@ fn paint_shell(motion: NotchMotion, scale: f32) -> Option<Pixmap> {
     let logo = dive_mark_pixmap();
     let ratio = size / logo.height() as f32;
     frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
-        quality: FilterQuality::Nearest, ..Default::default()
+        quality: FilterQuality::Bilinear, ..Default::default()
     }, Transform::from_row(ratio, 0., 0., ratio, cx - size * 0.5, cy - size * 0.5), None);
     Some(frame)
 }
@@ -2023,13 +2105,20 @@ fn paint_notch(
 
     // Row 1: User spoken transcript / active goal (tail-truncated so newest spoken words stay in view)
     if let Some(f) = regular {
-        draw_mic(&mut frame, 103., g.row_y[0].0 + 14., scale, alpha, rows.listening || rows.monitoring);
-        let text_x = 116.0;
+        draw_mic(&mut frame, 103., g.row_y[0].0 + 14., scale, alpha, rows.mic());
+        let mut text_x = 119.0;
+        let baseline = (g.row_y[0].0 + 18.5) * scale;
+        if rows.mic() == Mic::Muted {
+            let word = tr(lang, "Muted");
+            let size = 12. * scale;
+            draw_text(&mut frame, f, word, size, (text_x * scale) as i32, baseline as i32, scale_rgb(MUTED, alpha_f));
+            text_x += buadive_cursor::typography::measure_text(word, size, Some(f)) / scale + 10.;
+        }
         let right = if phase.is_empty() { lw - 46. } else { badge_x - 10. };
         let max_w = (right - text_x - 14.).max(30.) * scale;
         let size = 13.0 * scale;
         let shown = if !rows.listening && !rows.running {
-            tr(lang, if rows.monitoring { "Standby" } else { "Muted" }).to_string()
+            if rows.monitoring { tr(lang, "Standby").to_string() } else { String::new() }
         } else if rows.speech.is_empty() {
             tr(lang, "Listening…").to_string()
         } else {
@@ -2042,7 +2131,6 @@ fn paint_notch(
         } else {
             scale_rgb((246, 246, 249), alpha_f)
         };
-        let baseline = (g.row_y[0].0 + 18.5) * scale;
         draw_text(&mut frame, f, &shown, size, (text_x * scale) as i32, baseline as i32, col);
     }
 
@@ -2275,9 +2363,9 @@ fn action_flash_holds_through_a_burst_and_fades_out() {
     assert_eq!(flash_strength(4., 2.), 0.);
 }
 
-#[test]
-fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
-    let base = NotchRows {
+#[cfg(test)]
+fn sample_rows() -> NotchRows<'static> {
+    NotchRows {
         lang: UiLanguage::English,
         flash: None,
         activity: Activity::Idle,
@@ -2302,12 +2390,21 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
         listening: true,
         typing_active: false,
         draft: "",
-    };
+    }
+}
+
+#[test]
+fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
+    let base = sample_rows();
     let (p, lbl, _) = resolve_compact_phase(&base);
     assert!(p == CompactPhase::Listening && lbl == "Listening");
 
-    assert_eq!(resolve_compact_phase(&NotchRows { listening: false, ..base }).1, "Muted");
-    assert_eq!(resolve_compact_phase(&NotchRows { listening: false, monitoring: true, ..base }).1, "Standby");
+    let muted = NotchRows { listening: false, ..base };
+    let (p, lbl, _) = resolve_compact_phase(&muted);
+    assert!(p == CompactPhase::Muted && lbl == "Muted");
+    let standby = NotchRows { monitoring: true, ..muted };
+    let (p, lbl, _) = resolve_compact_phase(&standby);
+    assert!(p == CompactPhase::Standby && lbl == "Standby");
     assert_eq!(resolve_compact_phase(&NotchRows { reading_aloud: true, ..base }).1, "Reading aloud");
     let retry = NotchRows {
         running: true,
@@ -2661,7 +2758,7 @@ pub fn preview(path: &str) -> Result<()> {
         (Activity::Verifying, "verifying"), (Activity::Watching, "watching")] {
         let sample = NotchRows {
             flash: (activity == Activity::Acting).then_some(("Drawing the house", 1.)),
-            activity, running: true, output: "", clock: "", thinking: "",
+            activity, running: true, output: "", clock: "", thinking: "", listening: activity != Activity::Verifying,
             tools: if activity == Activity::Watching { "Watching for changes…" } else { "Drawing the house…" },
             ..rows
         };
@@ -2725,6 +2822,21 @@ pub fn preview(path: &str) -> Result<()> {
                 listening: true,
                 running: false,
                 speech: "Listening…",
+                output: "",
+                ..rows
+            },
+            0.0,
+        ),
+        ("compact-muted", NotchRows { compact: true, listening: false, output: "", ..rows }, 0.0),
+        ("compact-standby", NotchRows { compact: true, listening: false, monitoring: true, output: "", ..rows }, 0.0),
+        (
+            "compact-muted-working",
+            NotchRows {
+                compact: true,
+                activity: Activity::Acting,
+                running: true,
+                listening: false,
+                tools: "Clicking Search…",
                 output: "",
                 ..rows
             },

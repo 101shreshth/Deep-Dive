@@ -69,7 +69,7 @@ async fn macos_echo_probe() -> Result<()> {
         }).await.context("Timed out loading the local speech model")??;
 
         eprintln!("Opening the microphone.");
-        voice.start_listening();
+        voice.unmute();
         timeout(Duration::from_secs(15), async {
             while !voice.ui_state().listening {
                 if let Some(error) = voice.ui_state().last_error {

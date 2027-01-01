@@ -223,6 +223,8 @@ pub(crate) enum Change {
     DropOriginal,
     Stop,
     Finished,
+    /// Bring back the task that an unfinished, now muted sentence had displaced.
+    Resume(Box<Paused>),
 }
 
 /// Extracts the post-reversal tail from a mid-sentence self-reversal like
@@ -478,7 +480,7 @@ pub(crate) fn classify_route(active: &SteerEvent, ev: &SteerEvent) -> SpeechRout
             SpeechRouteKind::Replacement
         }
         Some(Change::Interrupt(_)) => SpeechRouteKind::ExplicitDetour,
-        Some(Change::Finished) | None => {
+        Some(Change::Finished | Change::Resume(_)) | None => {
             if ev.extends(active) {
                 SpeechRouteKind::Extension
             } else {
@@ -620,7 +622,7 @@ pub(crate) fn revises_plan(planned_for: &SteerEvent, ev: &SteerEvent) -> bool {
     let raw = clean(&ev.text);
     let english = buadive_core::to_english(&raw);
     let mut text = english.as_deref().unwrap_or(&raw);
-    while let Some(rest) = ["okay", "ok", "please", "uh", "um", "so", "well"].iter()
+    while let Some(rest) = ["okay", "ok", "please", "uh", "um", "so", "well", "wait"].iter()
         .find_map(|lead| text.strip_prefix(lead).filter(|rest| rest.starts_with([' ', ','])))
     {
         text = rest.trim_start_matches([' ', ',']);

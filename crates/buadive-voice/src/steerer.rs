@@ -567,7 +567,7 @@ pub fn classify_speech_signal(raw: &str) -> SteerSignal {
         return SteerSignal::Stop;
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     if matches!(text, "wait" | "hold on" | "wait a second" | "hold up" | "actually")
         || ["wait,", "wait ", "hold on", "actually,", "actually ", "no, wait", "no wait"]
             .iter().any(|p| text.starts_with(p))
@@ -575,7 +575,7 @@ pub fn classify_speech_signal(raw: &str) -> SteerSignal {
         return SteerSignal::Hold;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         // A correction with a payload must reach the agenda. A Hold ends the
         // current turn, so using it for "actually, use Chrome" loses the request.
@@ -1131,10 +1131,52 @@ pub fn classify_dormant_wake(transcript: &str, wake_word: &str) -> DormantWakeDe
 
 /// Standby requires an explicit greeting. Never wake on a bare product name.
 pub(crate) fn hey_dive(transcript: &str) -> Option<String> {
-    match parse_dormant_wake(transcript, "dive", true) {
+    let wake = |name: &str, greeted| match parse_dormant_wake(transcript, name, greeted) {
         DormantWakeDecision::None => None,
         DormantWakeDecision::AmbiguousBare => Some(String::new()),
         DormantWakeDecision::Direct { command } => Some(command),
+    };
+    wake("dive", true)
+        .or_else(|| MISHEARD_DIVE.iter().find_map(|name| wake(name, true)))
+        .or_else(|| ["haydive", "heydive"].iter().find_map(|name| wake(name, false)))
+        .or_else(|| {
+            let hey = transcript.trim_start().get(..3).is_some_and(|s| s.eq_ignore_ascii_case("hey"));
+            MISHEARD_DIVE_AS_A_NAME.iter().filter(|_| hey).find_map(|name| wake(name, true))
+                .filter(|request| request.is_empty() || !crate::audience::talking_to_a_person(request))
+        })
+}
+
+/// What the speech models write for "Hey Dive" in other accents. Nobody is called these.
+/// `wake_phrase_survey` lists them. "Dev" is left out because it is a common name.
+const MISHEARD_DIVE: &[&str] = &["dife", "dibe", "dib", "tive", "tyve", "thive", "daiwa", "daiwo"];
+
+/// These can also be people, so they need "hey" and must not be followed by small talk.
+pub(crate) const MISHEARD_DIVE_AS_A_NAME: &[&str] = &["dave", "dove", "dov"];
+
+#[test]
+fn a_misheard_hey_dive_still_wakes() {
+    for name in MISHEARD_DIVE.iter().chain(MISHEARD_DIVE_AS_A_NAME) {
+        for (heard, want) in [
+            (format!("Hey, {name}."), ""),
+            (format!("Hey {name}, open YouTube."), "open YouTube."),
+            (format!("Hey {name}, what does this mean?"), "what does this mean?"),
+            (format!("Hey {name}, can you close this tab?"), "can you close this tab?"),
+            (format!("Hey {name}, what am I looking at?"), "what am I looking at?"),
+            (format!("Hey {name}, YouTube kholo"), "YouTube kholo"),
+            (format!("Hey {name}, pause"), "pause"),
+        ] {
+            assert_eq!(hey_dive(&heard).as_deref(), Some(want), "{heard}");
+        }
+    }
+    assert_eq!(hey_dive("Haydive."), Some(String::new()));
+    for aside in [
+        "Dave", "Dave, open YouTube", "Hi Dave.", "Hello, Dave!", "Hey David.", "Hey Dave's here",
+        "Hey Dave, how are you?", "Hey Dave, did you finish the report?", "Hey Dave, what's up?",
+        "Hey Dave, I sent the file", "Hey Dave, thanks for that", "Hey Dave, this is Tom", "Hey Dave Smith",
+        "Hey Dave, good morning", "Hey Dave is here", "Hey Dave, kya aap free ho?",
+        "I said hey Dave", "Hey Dev.", "Hey Dev, open YouTube", "Hey, love.", "Hey guys!", "Hey, do I?",
+    ] {
+        assert_eq!(hey_dive(aside), None, "{aside}");
     }
 }
 
@@ -1615,9 +1657,9 @@ mod tests {
         assert_eq!(classify_speech_signal("Stop"), SteerSignal::Stop);
         assert_eq!(classify_speech_signal("Wait, pause it"), SteerSignal::Hold);
         assert_eq!(classify_speech_signal("Actually"), SteerSignal::Hold);
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         assert_eq!(classify_speech_signal("Actually use Chrome"), SteerSignal::Hold);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         for correction in ["Actually use Chrome", "Actually, make it blue", "Wait, open Firefox"] {
             assert_eq!(classify_speech_signal(correction), SteerSignal::Speech, "{correction}");
         }

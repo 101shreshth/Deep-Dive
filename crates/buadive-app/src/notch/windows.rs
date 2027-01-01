@@ -498,7 +498,7 @@ unsafe extern "system" fn notch_wnd_proc(
                         HELD_CHORD.store(lparam.0 as u32, Ordering::Relaxed);
                         if let Some(st) = state_slot().lock().as_mut() {
                             if !st.shared.voice.is_listening() {
-                                st.shared.voice.start_listening();
+                                st.shared.voice.hold_to_talk();
                                 st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
                             }
                             start_animation(hwnd, st);

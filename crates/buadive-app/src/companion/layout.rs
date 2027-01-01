@@ -24,7 +24,7 @@ impl Layout {
         }
     }
 
-    pub fn home(self, s: &CompanionState, k: &Kit, motion: bool, composer: El) -> El {
+    pub fn home(self, s: &CompanionState, k: &Kit, motion: bool, waterline: f32, composer: El) -> El {
         let lang = s.lang();
         let mut pane = col()
             .key("home")
@@ -35,26 +35,21 @@ impl Layout {
             .w_full()
             .center()
             .gap(12.)
+            .pt((waterline - 34. - if self.compact { BAR } else { 0. }).max(0.))
             .clip_rounded(0.);
         let small = self.width < 430.;
         // Leave the lower edge clear for provider notices, including during resize.
         if self.height < 232. {
             pane = pane.pb(36.);
         } else {
-            if self.height >= 465. && !s.live_status.running {
-                let width = self.width.min(700.).min(self.height * 0.94);
-                pane = pane.child(crate::art::light(width, 1.).key("home-mark"));
-            }
-            pane = pane.child(
-                text(if s.live_status.running { "Working…" } else if s.voice_ui.listening { "Listening…" } else { "Ready to dive?" })
-                    .key("home-heading")
-                    .font(inter_style(if small { 26. } else { 35. }, 620.))
-                    .color(text_primary())
-                    .truncate(),
-            );
+            if self.compact { pane = pane.pb(72.); }
+            let title = if s.live_status.running { "Working…" } else if s.voice_ui.listening { "Listening…" } else { "Ready to dive?" };
+            pane = pane.child(pixel_heading(lang, title, if small { 1.5 } else { 2. }, self.width - 24.).key("home-heading"));
             if self.height > 275. {
                 let shortcut = &s.cfg_snapshot.hotkeys.toggle_notch;
-                let tip = if s.live_status.running {
+                let tip = if s.live_status.running && s.voice_ui.muted {
+                    "Microphone muted · Type a correction or press Esc to stop".to_owned()
+                } else if s.live_status.running {
                     "Add a correction below or press Esc to stop".to_owned()
                 } else if s.voice_ui.listening {
                     "Speak naturally or type below".to_owned()
@@ -84,7 +79,6 @@ impl Layout {
                         };
                         meter = meter.child(
                             el().size(4., 4.)
-                                .radius(0.)
                                 .fill(Color::srgb(
                                     [0x309EF8, 0x46D6DE, 0xA2FCEE, 0x46D6DE, 0x309EF8][i],
                                 ))
@@ -94,10 +88,10 @@ impl Layout {
                     }
                     hint = hint.child(meter);
                 }
-                pane = pane.child(hint.child(text(tip).font(ui_style(lang, 14., 430.).lh(19.)).color(text_muted()).truncate()));
+                pane = pane.child(hint.child(text(tip).font(ui_style(lang, 14., 480.).lh(19.)).color(text_primary()).truncate()));
             }
         }
-        let mut pane = pane.child(composer.max_w(736.));
+        let mut pane = pane.child(composer.max_w(736.).fill(Color::TRANSPARENT));
         if self.height >= 470. && self.width >= 340. && !s.live_status.running && !s.voice_ui.listening {
             let mut examples = row().key("task-examples").gap(8.).items_center();
             const EXAMPLES: [(&str, &str, &Icon, &str); 3] = [
@@ -109,7 +103,7 @@ impl Layout {
                 examples = examples.child(row().key(key).role("button").label(label)
                     .help("Put this example in the command box. Press Run to start.")
                     .px(if small { 9. } else { 13. }).h(34.).gap(7.).items_center()
-                    .radius(6.).border(1., border_subtle()).fill(bg_surface()).hover(bg_hover())
+                    .border(2., border_subtle()).fill(bg_surface()).hover(bg_hover()).box_shadow(ledge(3.))
                     .on_press(move |s: &mut CompanionState| {
                         if !s.goal_edit.text.trim().is_empty() && !EXAMPLES.iter().any(|e| e.3 == s.goal_edit.text) {
                             s.toast = Some("Clear the current draft to try an example.".into());
@@ -153,7 +147,6 @@ pub fn navigation(s: &CompanionState) -> El {
             .px(10.)
             .h(30.)
             .center()
-            .radius(7.)
             .fill(if active {
                 bg_hover()
             } else {

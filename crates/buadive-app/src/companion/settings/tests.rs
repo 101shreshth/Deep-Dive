@@ -169,7 +169,6 @@ pub(crate) fn build_tests_pane(s: &CompanionState, k: &Kit) -> El {
                     .px(14.0)
                     .py(11.0)
                     .gap(5.0)
-                    .radius(8.0)
                     .fill(bg_code())
                     .border(1.0, border_subtle())
                     .child(row_top)

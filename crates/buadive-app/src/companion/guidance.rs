@@ -114,7 +114,6 @@ pub(super) fn panel(s: &CompanionState, k: &Kit, levels: &[ReasoningEffort]) -> 
         .gap(8.)
         .px(14.)
         .py(12.)
-        .radius(12.)
         .fill(bg_void());
     if cfg.supports_auto_effort()
         && [
