@@ -19,6 +19,7 @@ pub mod engine;
 pub mod local;
 pub mod parsing;
 pub mod types;
+mod usage;
 
 pub use byos::{acp, claude_stream, cli_runners, codex_app};
 pub use byok::trace_engine;
@@ -36,7 +37,8 @@ pub use local_reflex::{
     discover_local_reflex, reflex_pack_dir, LocalReflexClient, LocalReflexReply, LocalReflexStatus,
 };
 pub use onejev::{
-    discover_dive_vision, discover_onejev, onejev_pack_dir, shared_onejev, vision_max_tokens_for,
+    discover_dive_vision, discover_onejev, onejev_pack_dir, parse_backend_log, shared_onejev,
+    vision_max_tokens_for, ServerBackend,
     vision_pack_dir, LiveVisualEyeSummary, OneJevClient, OneJevStatus, VisualCheckResult,
     DIVE_VISION_DISPLAY_NAME, DIVE_VISION_VERSION,
 };
@@ -51,5 +53,5 @@ pub use stream_parser::{
     validate_tool_schema, StreamParseEvent, StreamedAction, StreamingActionParser,
 };
 pub use types::{
-    ChatImage, ModelInfo, ProviderCapabilities, ProviderStatus, TurnDelta, TurnRequest, TurnResponse,
+    ChatImage, ContextFill, ModelInfo, ProviderCapabilities, ProviderStatus, TurnDelta, TurnRequest, TurnResponse,
 };

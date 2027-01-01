@@ -269,6 +269,7 @@ impl WarmByokClient {
             raw_text,
             thoughts,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            context: None,
         })
     }
 
