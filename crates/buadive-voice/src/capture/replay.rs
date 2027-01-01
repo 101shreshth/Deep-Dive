@@ -155,6 +155,38 @@ fn releasing_the_shortcut_mid_sentence_loopback() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn saying_stop_listening_keeps_the_task_loopback() -> Result<()> {
+    let cfg = VoiceConfig::default();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    let mut cancelled = Vec::new();
+    for phrase in ["Stop listening.", "Please stop listening.", "You can stop listening now.", "Stop.", "Stop everything.",
+        "Wait, make it shorter.", "Never mind, use the other window."] {
+        let hub = SteeringHub::new();
+        let mut commands = hub.subscribe_app_commands();
+        let (begin, at) = (Instant::now(), parking_lot::Mutex::new(None));
+        let watch = hub.clone();
+        let (heard, _) = std::thread::scope(|scope| {
+            let (at, done) = (&at, Arc::new(AtomicBool::new(false)));
+            let stop = Arc::clone(&done);
+            scope.spawn(move || while !stop.load(Ordering::SeqCst) {
+                if watch.is_cancelled() && at.lock().is_none() { *at.lock() = Some(begin.elapsed()); }
+                std::thread::sleep(Duration::from_millis(2));
+            });
+            let spoken = speak(&mut stt, &mut vad, &hub, phrase, |_, _| false);
+            done.store(true, Ordering::SeqCst);
+            spoken
+        })?;
+        println!("[STOP] {phrase:?}: cancelled at {:?}, heard {:?}, command {:?}", at.lock(),
+            heard.iter().map(|e| &e.text).collect::<Vec<_>>(), commands.try_recv().ok());
+        cancelled.push(at.lock().is_some());
+    }
+    assert_eq!(cancelled, [false, false, false, true, true, false, false]);
+    Ok(())
+}
+
 /// Opens the microphone for a moment. The sound is counted and thrown away.
 #[test]
 #[ignore = "Opens the microphone. Measures how long unmuting takes."]

@@ -1074,6 +1074,7 @@ fn run_continuous_listening(
     let mut utterance = session;
     let mut utterance_onset_ms: Option<u64> = None;
     let mut last_voiced_ms: Option<u64> = None;
+    let mut bare_stop = None;
     let mut session_samples_16k: u64 = 0;
     let mut speech_epoch = hub.cancel_epoch();
     #[cfg(target_os = "linux")]
@@ -1212,6 +1213,7 @@ fn run_continuous_listening(
                     last_partial.clear();
                     speech_frames = 0;
                     quiet_frames = 0;
+                    bare_stop = None;
 
                     // Replay ONLY unconsumed ring frames (up to 14 frames / ~448ms) so opening
                     // interruption syllables ("no, Ahmed") are never clipped or double-fed!
@@ -1273,6 +1275,8 @@ fn run_continuous_listening(
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
+                    // "Please stop" can still become "please stop listening", which only mutes.
+                    bare_stop = (stop && ends_with_stop(&last_partial)).then_some(speech_frames);
                     let blocked = enrollment.is_some() || confirming || stop || speaker_verifier.requires_verification()
                         || is_playback_echo(&last_partial, false)
                         || speech_epoch != hub.cancel_epoch();
@@ -1295,7 +1299,7 @@ fn run_continuous_listening(
                     // exclusively to the confirm prompt without launching a separate agent task.
                     if confirming {
                         *confirm_transcript.write() = last_partial.clone();
-                    } else if stop {
+                    } else if stop && bare_stop.is_none() {
                         if !cfg!(target_os = "linux") || speech_epoch == hub.cancel_epoch() {
                             #[cfg(target_os = "linux")]
                             tracing::info!("Voice cancel keyword detected");
@@ -1417,6 +1421,17 @@ fn run_continuous_listening(
                                 SteerDecision::None | SteerDecision::Finalize { .. } => break,
                             }
                         }
+                    }
+                }
+            }
+
+            // A short pause after "stop" means that was all. So does a recognizer that adds nothing.
+            if let Some(heard_at) = bare_stop {
+                if quiet_frames >= 4 || speech_frames - heard_at >= 20 {
+                    bare_stop = None;
+                    if speech_epoch == hub.cancel_epoch() {
+                        tracing::info!("Voice cancel keyword detected");
+                        hub.request_cancel();
                     }
                 }
             }
@@ -1916,10 +1931,20 @@ fn interrupted_navigation_seals_the_clause_once_unless_stopped() {
     assert!(rx.try_recv().is_err());
 }
 
-#[cfg(not(target_os = "linux"))]
+fn ends_with_stop(text: &str) -> bool {
+    text.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase().ends_with("stop")
+}
+
+#[test]
+fn only_a_bare_stop_waits_for_listening() {
+    for text in ["Stop.", "Please stop", "Hey Dive, stop!"] { assert!(ends_with_stop(text), "{text}"); }
+    for text in ["Stop everything.", "Cancel", "Stop now"] { assert!(!ends_with_stop(text), "{text}"); }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 use self::is_cancel_command as is_immediate_stop;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn is_immediate_stop(text: &str) -> bool {
     // A provisional "wait" or "never mind" can introduce a correction.
     // Cancelling the utterance here would discard everything after it.
@@ -1929,12 +1954,16 @@ fn is_immediate_stop(text: &str) -> bool {
         && is_cancel_command(text)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn wait_for_a_possible_correction_but_stop_immediately() {
     assert!(!is_immediate_stop("Wait,"));
     assert!(!is_immediate_stop("Never mind."));
-    for text in ["Stop", "Cancel!", "Skydive, stop!", "Stop nu", "Afbryd", "Hej Skydive, annuller"] {
+    for text in ["Stop", "Cancel!", "Skydive, stop!"] {
+        assert!(is_immediate_stop(text), "{text}");
+    }
+    #[cfg(target_os = "linux")]
+    for text in ["Stop nu", "Afbryd", "Hej Skydive, annuller"] {
         assert!(is_immediate_stop(text), "{text}");
     }
     assert!(!is_immediate_stop("Don't stop"));
@@ -2051,7 +2080,7 @@ fn is_cancel_command(text: &str) -> bool {
         .unwrap_or(clean);
     let mut command = clean.as_str();
     let prefixes = ["okay ", "ok ", "hey ", "no ", "wait ", "please ", "just "].into_iter();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(windows, target_os = "linux"))]
     let prefixes = prefixes.chain(["skydive ", "sky dive ", "bua dive ", "buadive ", "dive ", "hej ", "nej "]);
     while let Some(rest) = prefixes.clone().find_map(|p| command.strip_prefix(p)) {
         command = rest.trim_start();
@@ -2074,7 +2103,11 @@ fn natural_stop_phrases_cancel_but_other_uses_of_stop_do_not() {
     for text in ["Stop.", "Okay, stop.", "No, wait, stop it!", "Stop please", "stop drawing"] {
         assert!(is_cancel_command(text), "{text}");
     }
-    for text in ["Hey Skydive, stop!", "Wait!", "Never mind.", "Don't do that", "Stop everything"] {
+    #[cfg(any(windows, target_os = "linux"))]
+    for text in ["Hey Dive, stop!", "Dive, cancel that.", "Hey Skydive, stop!"] {
+        assert!(is_cancel_command(text), "{text}");
+    }
+    for text in ["Wait!", "Never mind.", "Don't do that", "Stop everything"] {
         assert_eq!(is_cancel_command(text), cfg!(target_os = "linux"), "{text}");
     }
     for text in ["Stop the music", "Don't stop", "Open the bus stop page", "Okay"] {
