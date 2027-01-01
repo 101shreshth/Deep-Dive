@@ -33,6 +33,11 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         return Err(anyhow!("empty model response"));
     }
 
+    // 0. A plan followed by a done in the same reply: run the plan.
+    if let Some(plan) = plan_before_done(trimmed) {
+        return Ok(plan);
+    }
+
     // 1. Direct JSON parse (unfenced)
     let unfenced = strip_outer_fence(trimmed);
     if let Ok(val) = serde_json::from_str::<Value>(unfenced) {
@@ -179,6 +184,39 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
     ))
 }
 
+/// Some models send a plan and then a `{"done"}` in the same reply (seen with
+/// gpt-6-luna, which drew nothing that way). The done cannot be true before the plan
+/// has run, so the plan wins and the model confirms the result on its next turn.
+fn plan_before_done(text: &str) -> Option<AgentDecision> {
+    let mut batch = None;
+    // Steps recovered one by one from a batch with a stray brace.
+    let mut loose = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        rest = &rest[start..];
+        let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Some(Ok(value)) = objects.next() else {
+            rest = &rest[1..];
+            continue;
+        };
+        rest = &rest[objects.byte_offset()..];
+        let is_done = value.get("done").is_some() || value.get("tool").and_then(Value::as_str) == Some("done");
+        let is_batch = value.get("steps").or_else(|| value.get("actions")).is_some_and(Value::is_array);
+        match parse_decision_value(&value) {
+            Some(AgentDecision::Steps { thought, steps }) if is_batch && !steps.is_empty() => {
+                batch = Some(AgentDecision::Steps { thought, steps });
+            }
+            Some(AgentDecision::Steps { steps, .. }) => loose.extend(steps),
+            _ if is_done && batch.is_some() => return batch,
+            _ if is_done && !loose.is_empty() && text.contains("\"steps\"") => {
+                return Some(AgentDecision::Steps { thought: None, steps: loose });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn is_placeholder_decision(dec: &AgentDecision) -> bool {
     match dec {
         #[cfg(target_os = "linux")]
@@ -228,10 +266,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         for item in arr {
             if let Some(sobj) = item.as_object() {
                 if let Some(tool) = sobj.get("tool").and_then(|v| v.as_str()) {
-                    let mut args = sobj
-                        .get("args")
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Default::default()));
+                    let mut args = step_args(sobj);
                     // The flag may sit beside the steps or the args instead of inside the args.
                     if tool.trim() == "done" && (quiet || is_quiet(item)) {
                         if let Some(args) = args.as_object_mut() {
@@ -278,10 +313,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
                 .to_string();
             return Some(AgentDecision::Done { thought, summary, quiet });
         }
-        let args = obj
-            .get("args")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
+        let args = step_args(obj);
         return Some(AgentDecision::Steps {
             thought,
             steps: vec![PlannedStep {
@@ -311,6 +343,18 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     }
 
     None
+}
+
+/// A step's `args`, or, when the model wrote them flat beside `tool`, those fields.
+fn step_args(step: &serde_json::Map<String, Value>) -> Value {
+    step.get("args").cloned().unwrap_or_else(|| {
+        Value::Object(
+            step.iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "tool" | "op" | "seq" | "thought" | "plan"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    })
 }
 
 fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
@@ -345,10 +389,7 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
             .and_then(|v| v.as_str())
         {
             let tool = op.trim().to_string();
-            let args = obj
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Default::default()));
+            let args = step_args(obj);
             steps.push(PlannedStep { tool, args });
         } else if let Some(done) = obj.get("done").and_then(|v| v.as_str()) {
             steps.push(PlannedStep {
@@ -377,6 +418,30 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_wins_over_a_done_sent_with_it() {
+        let plan = r#"{"steps":[{"tool":"click","args":{"name":"Rectangle"}},{"tool":"drag","args":{"from_x":1,"from_y":2,"to_x":3,"to_y":4}}]}"#;
+        for reply in [
+            format!(r#"{plan} /analysis {{"done":"Created the diagram."}}"#),
+            format!(r#"{plan}{{"done":"Drew it."}}"#),
+            format!("{plan}\n\u{5929}\u{5929} waswo\n\n{{\"done\":\"Added it.\"}}"),
+        ] {
+            let AgentDecision::Steps { steps, .. } = extract_decision(&reply).unwrap() else { panic!("{reply}") };
+            assert_eq!(steps.iter().map(|s| s.tool.as_str()).collect::<Vec<_>>(), ["click", "drag"]);
+        }
+        // One brace too many inside the batch: the steps are still recovered.
+        let broken = r#"{"steps":[{"tool":"draw_strokes","args":{"shapes":[]}}},{"tool":"screenshot","args":{}}]} ( {"done":"Made it."}"#;
+        let AgentDecision::Steps { steps, .. } = extract_decision(broken).unwrap() else { panic!() };
+        assert_eq!(steps[0].tool, "draw_strokes");
+        let flat = r#"{"steps":[{"tool":"click","name":"Rectangle"},{"tool":"drag","from_x":1,"to_x":2}]}"#;
+        let AgentDecision::Steps { steps, .. } = extract_decision(flat).unwrap() else { panic!() };
+        assert_eq!(steps[0].args["name"], "Rectangle");
+        assert_eq!(steps[1].args["from_x"], 1);
+        // A done alone, or after prose, is still a done.
+        assert!(matches!(extract_decision(r#"Looks good. {"done":"It is 42"}"#).unwrap(), AgentDecision::Done { .. }));
+        assert!(matches!(extract_decision(r#"{"steps":[{"tool":"done","args":{"summary":"Ok"}}]}"#).unwrap(), AgentDecision::Done { .. }));
+    }
 
     #[test]
     fn a_reply_can_be_marked_as_already_visible() {
