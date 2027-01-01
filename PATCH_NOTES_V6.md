@@ -118,6 +118,7 @@ A ninth task passed in later reruns. These are local development runs on one Win
 - **API keys moved to your system keychain.**
 - Asks before German send, buy and delete buttons, and before opening a terminal under any name.
 - A spoken “no” wins over a bypass phrase.
+- A button cut off at the bottom of a window is no longer clicked through the taskbar, which could open whatever app was pinned there.
 - Private browsing links are limited to `http` and `https`.
 - Recent history is saved without screen text or tool input.
 

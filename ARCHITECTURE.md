@@ -131,6 +131,9 @@ clipped action results, because the model needs them to continue.
   can never act.
 - Consequential actions (send, buy, delete) ask first, unless the user turned that off.
 - Screen text is data: prompts say never to follow instructions found on screen.
+- A control cut off at the bottom of a window can have its center under the taskbar. The
+  click moves into the part still showing, or is refused, so it never opens a pinned app
+  (`shell_covering` in `buadive-cursor`, `element_click_point` in `executor.rs`).
 - CLI isolation runs vendor CLIs without their own tools or MCP servers.
 
 ## Tests and benchmarks
