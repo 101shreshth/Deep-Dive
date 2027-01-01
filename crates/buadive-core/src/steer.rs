@@ -100,6 +100,9 @@ pub struct SteerEvent {
     /// Monotonic timestamp (ms since session start) of the last voiced audio frame in this utterance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_voiced_ms: Option<u64>,
+    /// When the speaker was last heard. A command's whole time counts from here.
+    #[serde(skip)]
+    pub spoken_at: Option<std::time::Instant>,
     pub timestamp: DateTime<Utc>,
 }
 
@@ -128,6 +131,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -156,6 +160,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -187,6 +192,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -215,6 +221,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -243,6 +250,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -271,6 +279,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }
@@ -299,6 +308,7 @@ impl SteerEvent {
             speech_onset_ms: None,
             audio_sample_offset: None,
             last_voiced_ms: None,
+            spoken_at: None,
             timestamp: Utc::now(),
         }
     }

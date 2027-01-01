@@ -512,7 +512,15 @@ impl TranscribeEngine {
         let mut engine = if crate::tiny_asr::language_of(model).is_some() {
             Self::load_tiny_asr(model, Path::new(&cfg.vad_model_path), cfg.n_threads)?
         } else {
-            Self::load(Path::new(&cfg.transcribe_dll_path), model, cfg.n_threads, cfg.use_vulkan)?
+            let dll = Path::new(&cfg.transcribe_dll_path);
+            match Self::load(dll, model, cfg.n_threads, cfg.use_vulkan) {
+                // Acceleration is on for new installations, including PCs whose graphics cannot run it.
+                Err(e) if cfg.use_vulkan => {
+                    tracing::warn!("Speech could not use the graphics card, so it runs on the processor: {e:#}");
+                    Self::load(dll, model, cfg.n_threads, false)?
+                }
+                engine => engine?,
+            }
         };
         engine.cohere_vietnamese = cfg.cohere_vietnamese;
         engine.cohere_english = cfg.cohere_english;

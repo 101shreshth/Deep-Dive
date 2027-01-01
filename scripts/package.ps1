@@ -1,5 +1,4 @@
-# Build a public Windows installer without machine-specific voice customisation.
-if (Test-Path Env:DEEP_DIVE_NAMES) { throw 'Unset DEEP_DIVE_NAMES before packaging a public release.' }
+# Build the public Windows installer. Personal choices such as spoken names live in each user's settings.
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {

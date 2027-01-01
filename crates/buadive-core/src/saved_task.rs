@@ -1,4 +1,6 @@
 //! Explicit local commands. This recogniser never reads the user's task library.
+use parking_lot::RwLock;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Show,
@@ -8,10 +10,16 @@ pub enum Command {
 
 const INTRO: &[&str] = &["hey", "please", "can you", "could you", "i want you to", "deep dive",
     "deepdive", "hell dive", "helldive"];
-// Optional local forms of address, separated by |. Never store personal names in source.
-fn introductions() -> impl Iterator<Item = &'static str> {
-    INTRO.iter().copied().chain(option_env!("DEEP_DIVE_NAMES").into_iter()
-        .flat_map(|s| s.split('|')).map(str::trim).filter(|s| !s.is_empty()))
+/// The user's own names for the assistant, from their private settings. Never store personal names in source.
+static NAMES: RwLock<Vec<String>> = RwLock::new(Vec::new());
+
+/// Names are separated by commas.
+pub fn set_names(names: &str) {
+    *NAMES.write() = names.split(',').map(str::trim).filter(|s| !s.is_empty()).map(Into::into).collect();
+}
+
+fn introductions(names: &[String]) -> impl Iterator<Item = &str> {
+    INTRO.iter().copied().chain(names.iter().map(String::as_str))
 }
 const SHOW: &[&str] = &["show my tasks", "show my saved tasks", "show saved tasks", "list my saved tasks",
     "list saved tasks", "open saved tasks", "show me my saved tasks", "what are my saved tasks"];
@@ -29,7 +37,8 @@ fn after<'a>(s: &'a str, key: &str) -> Option<&'a str> {
 
 fn body(mut s: &str) -> &str {
     s = s.trim().trim_end_matches(['?', '!', '.']).trim_end();
-    while let Some(rest) = introductions().find_map(|p| after(s, p)) { s = rest; }
+    let names = NAMES.read();
+    while let Some(rest) = introductions(&names).find_map(|p| after(s, p)) { s = rest; }
     s
 }
 
@@ -37,7 +46,7 @@ pub fn pending(raw: &str) -> bool {
     let s = body(raw);
     if s.is_empty() { return !raw.trim().is_empty(); }
     let prefix = |p: &&str| p.get(..s.len()).is_some_and(|head| head.eq_ignore_ascii_case(s));
-    introductions().any(|p| prefix(&p)) || SHOW.iter().chain(LAST).chain(SAVE).chain(RUN)
+    introductions(&NAMES.read()).any(|p| prefix(&p)) || SHOW.iter().chain(LAST).chain(SAVE).chain(RUN)
         .any(|p| prefix(p) || after(s, p).is_some())
 }
 
@@ -77,17 +86,23 @@ mod tests {
             name: "Inbox".into(), instructions: Some("Read the list".into()) }));
         assert_eq!(parse("Deep Dive, run task Morning prep."), Some(Command::Run("Morning prep".into())));
         assert_eq!(parse("Run Save Task Morning Review."), Some(Command::Run("Morning Review".into())));
-        if let Some(names) = option_env!("DEEP_DIVE_NAMES") {
-            for name in names.split('|') {
-                assert_eq!(parse(&format!("{name}, I want you to remember this as morning review.")),
-                    Some(Command::Remember {name: "morning review".into(), instructions: None}));
-            }
-        }
         assert_eq!(parse("Show my saved tasks!"), Some(Command::Show));
         for text in ["Open Claude", "Run Task Manager", "Don't run task inbox", "Show my tasks in Outlook",
                      "Remember to send this tomorrow", "Remember thisword"] {
             assert_eq!(parse(text), None, "{text}");
         }
+    }
+    #[test]
+    fn private_names_introduce_commands() {
+        let named = "Captain Nemo, I want you to remember this as morning review.";
+        assert_eq!(parse(named), None);
+        set_names(" Nautilus, captain nemo ,,");
+        let remembered = Some(Command::Remember { name: "morning review".into(), instructions: None });
+        assert_eq!(parse(named), remembered);
+        assert_eq!(parse(&named.replace("Captain Nemo", "Nautilus")), remembered);
+        assert!(pending("Captain Ne"));
+        set_names("");
+        assert_eq!(parse(named), None);
     }
     #[test]
     #[ignore = "local latency measurement"]

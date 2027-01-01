@@ -9,11 +9,70 @@ use std::{
 use windows::{
     Win32::{
         System::Com::*,
-        UI::Shell::{IShellLinkW, ShellLink},
+        UI::Shell::{
+            IShellLinkW, PropertiesSystem::{IPropertyStore, PROPERTYKEY},
+            SetCurrentProcessExplicitAppUserModelID, ShellLink,
+        },
     },
-    core::{HSTRING, Interface},
+    core::{GUID, HSTRING, Interface, PCWSTR, w},
 };
 pub const ASSET: &str = "Deep-Dive-Setup.exe";
+
+/// The taskbar files the app under this name. Under the executable's path, it keeps the first icon it saw there.
+const APP_ID: PCWSTR = w!("101shreshth.DeepDive");
+const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9f4c2855_9f79_4b39_a8d0_e1d42de1d5f3), pid: 5 };
+const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/buadive.ico"));
+
+/// Call before the first window opens.
+pub fn identify() {
+    if let Err(e) = unsafe { SetCurrentProcessExplicitAppUserModelID(APP_ID) } {
+        tracing::warn!("The taskbar identity could not be set: {e}");
+    }
+}
+
+/// Named after its contents, so a new logo is a new file and Windows cannot show its saved copy of the old one.
+fn logo_file(folder: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    folder.join(format!("logo-{}.ico", &format!("{:x}", Sha256::digest(LOGO))[..8]))
+}
+
+fn shortcut_path() -> Result<PathBuf> {
+    Ok(PathBuf::from(std::env::var_os("APPDATA").context("Missing AppData")?)
+        .join(r"Microsoft\Windows\Start Menu\Programs\Deep Dive.lnk"))
+}
+
+/// An update replaces only the executable. Its first start brings the Start menu up to date.
+pub fn refresh_shortcut(target: &Path) -> Result<()> {
+    let shortcut = shortcut_path()?;
+    let folder = target.parent().context("Missing installation folder")?;
+    if shortcut.is_file() && !logo_file(folder).is_file() {
+        save_shortcut(target, &shortcut)?;
+    }
+    Ok(())
+}
+
+fn save_shortcut(target: &Path, shortcut: &Path) -> Result<()> {
+    let folder = target.parent().context("Missing installation folder")?;
+    let logo = logo_file(folder);
+    fs::write(&logo, LOGO).context("Could not install the Deep Dive icon")?;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("Could not initialize Windows shortcuts")?;
+        let result = (|| -> Result<()> {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&HSTRING::from(target))?;
+            link.SetWorkingDirectory(&HSTRING::from(folder))?;
+            link.SetIconLocation(&HSTRING::from(logo.as_path()), 0)?;
+            let store: IPropertyStore = link.cast()?;
+            store.SetValue(&PKEY_APP_ID, &APP_ID.to_string()?.as_str().into())?;
+            store.Commit()?;
+            link.cast::<IPersistFile>()?
+                .Save(&HSTRING::from(shortcut), true)?;
+            Ok(())
+        })();
+        CoUninitialize();
+        result.context("Could not save the Start menu shortcut")
+    }
+}
 
 pub fn installed_path() -> Result<PathBuf> {
     Ok(
@@ -62,19 +121,7 @@ fn copy_app(source: &Path, target: &Path, shortcut: &Path) -> Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(err).context("Close Deep Dive and try setup again");
     }
-    unsafe {
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("Could not initialize Windows shortcuts")?;
-        let result = (|| -> Result<()> {
-            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
-            link.SetPath(&HSTRING::from(target))?;
-            link.SetWorkingDirectory(&HSTRING::from(folder))?;
-            link.cast::<IPersistFile>()?
-                .Save(&HSTRING::from(shortcut), true)?;
-            Ok(())
-        })();
-        CoUninitialize();
-        result.context("Could not save the Start menu shortcut")
-    }
+    save_shortcut(target, shortcut)
 }
 
 /// Explorer may give setup a private console that has already been detached.
@@ -93,9 +140,7 @@ pub fn launch_app(target: &Path) -> Result<()> {
 
 pub fn setup(source: &Path, launch: bool) -> Result<()> {
     let target = installed_path()?;
-    let shortcut = PathBuf::from(std::env::var_os("APPDATA").context("Missing AppData")?)
-        .join(r"Microsoft\Windows\Start Menu\Programs\Deep Dive.lnk");
-    copy_app(source, &target, &shortcut)?;
+    copy_app(source, &target, &shortcut_path()?)?;
     if launch {
         launch_app(&target)?;
     }
@@ -138,6 +183,24 @@ fn recognises_setup_downloads_only() {
     }
 }
 
+#[cfg(test)]
+fn shortcut_details(shortcut: &Path) -> Result<(String, PathBuf)> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let result = (|| {
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.cast::<IPersistFile>()?.Load(&HSTRING::from(shortcut), STGM_READ)?;
+            let (mut path, mut index) = ([0u16; 1024], 0);
+            link.GetIconLocation(&mut path, &mut index)?;
+            let path = String::from_utf16_lossy(&path);
+            let id = link.cast::<IPropertyStore>()?.GetValue(&PKEY_APP_ID)?;
+            Ok((id.to_string(), PathBuf::from(path.trim_end_matches('\0'))))
+        })();
+        CoUninitialize();
+        result
+    }
+}
+
 #[test]
 fn install_and_replace_in_isolated_profile() -> Result<()> {
     let folder = std::env::temp_dir().join(format!("bua-package-{}", std::process::id()));
@@ -149,7 +212,7 @@ fn install_and_replace_in_isolated_profile() -> Result<()> {
         fs::write(&source, data)?;
         copy_app(&source, &target, &link)?;
         assert_eq!(fs::read(&target)?, data);
-        assert!(link.metadata()?.len() > 0);
+        assert_eq!(shortcut_details(&link)?, ("101shreshth.DeepDive".into(), logo_file(&folder.join("app"))));
         assert!(folder.join("app/LICENSE.txt").is_file());
         assert!(folder.join("app/Inter-LICENSE.txt").is_file());
     }

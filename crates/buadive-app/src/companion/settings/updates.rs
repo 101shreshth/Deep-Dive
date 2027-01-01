@@ -65,20 +65,35 @@ pub(super) fn update_settings(s: &CompanionState, k: &Kit) -> El {
     if let Some(release) = current.map(|i| &releases[i]).filter(|r| !r.date.is_empty()) {
         about = about.child(field_label(&i18n::released_on(lang, &release.date)));
     }
-    about = about.child(field_label(tr(lang, "Updates install only when you run the installer. Your settings, tasks and voice models stay.")));
+    let (ready, available) = (crate::updates::ready(), crate::updates::available());
+    let blocked = ready && s.busy_for_update();
+    about = about.child(field_label(tr(lang, if blocked { "Finish your task, then install and restart." }
+        else { "One click downloads the new version, checks it and restarts Deep Dive. Your settings, tasks and voice models stay." })));
     let mut actions = row().w_full().items_center().flex_wrap().gap(12.);
-    if let Some(version) = crate::updates::available() {
-        actions = actions.child(Button::new(&i18n::get_version(lang, &version)).variant(ButtonVariant::Contrast)
+    if ready || available.is_some() {
+        let label = match &available {
+            Some(version) if !ready => i18n::update_to(lang, version),
+            _ => tr(lang, "Install and restart").into(),
+        };
+        actions = actions.child(Button::new(&label).variant(ButtonVariant::Contrast)
+            .disabled(blocked || s.checking || s.updating.is_some())
+            .on_press(|s: &mut CompanionState| s.start_update()).build(k).key("get-update"));
+    }
+    if let Some(version) = available {
+        actions = actions.child(Button::new(tr(lang, "See what's new")).variant(ButtonVariant::Neutral)
             .on_press(move |s: &mut CompanionState| {
                 if let Err(e) = buadive_cursor::AppCatalog::open_url(&crate::updates::release_page(&version)) {
                     s.toast = Some(e.to_string());
                 }
             })
-            .build(k).key("get-update"));
+            .build(k).key("update-notes"));
+    } else if !ready {
+        actions = actions.child(Button::new(tr(lang, "Check now")).disabled(s.checking).variant(ButtonVariant::Neutral)
+            .on_press(|s: &mut CompanionState| s.check_updates()).build(k).key("check-updates"));
     }
-    actions = actions.child(Button::new(tr(lang, "Check now")).disabled(s.checking).variant(ButtonVariant::Neutral)
-        .on_press(|s: &mut CompanionState| s.check_updates()).build(k).key("check-updates"));
-    if s.checking {
+    if let Some(percent) = s.updating {
+        actions = actions.child(field_label(&i18n::downloading_update(lang, percent)));
+    } else if s.checking {
         actions = actions.child(field_label(tr(lang, "Checking GitHub…")));
     } else if !s.update_status.is_empty() {
         actions = actions.child(field_label(&i18n::localize_update_status(lang, &s.update_status)));

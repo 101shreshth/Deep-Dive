@@ -253,6 +253,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     anyhow::ensure!(!cli.no_launch, "--no-launch requires the Windows setup executable");
     #[cfg(windows)]
+    package::identify();
+    #[cfg(windows)]
     if matches!(&cli.command, None | Some(Commands::Gui { .. })) {
         // Explorer creates a private console for console-subsystem executables.
         // Keep CLI output and any terminal the user actually launched from.
@@ -405,6 +407,7 @@ fn main() -> Result<()> {
             let t = match tab.to_ascii_lowercase().as_str() {
                 "models" => companion::ActiveTab::Models,
                 "tests" => companion::ActiveTab::Tests,
+                "benchmark" | "benchmark-empty" | "benchmark-running" => companion::ActiveTab::Benchmark,
                 _ => companion::ActiveTab::Timeline,
             };
             companion::render_headless_snap(&out, t, &tab, lang)?;
@@ -458,6 +461,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         buadive_cursor::screenshot::request_screen_recording();
     }
     let cfg = Arc::new(RwLock::new(AppConfig::load()));
+    buadive_core::saved_task::set_names(&cfg.read().spoken_names);
     let pointer_config = Arc::clone(&cfg);
     let hub = SteeringHub::new().with_point_reader(move |text| {
         if !buadive_core::steer::pointing_question(text) || !pointer_config.try_read()?.pointer_context {
@@ -703,6 +707,11 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                             #[cfg(windows)]
                             let _ = published_at;
                             speaker.read(&live.output_text);
+                        }
+                    }
+                    if let Some(timing) = outcome.timing.clone() {
+                        if let Err(e) = buadive_agent::loop_time::append(&buadive_agent::loop_time::path(), timing) {
+                            tracing::warn!("The task's time was not saved: {e}");
                         }
                     }
                     // Already handed over, so the next command need not do it again.

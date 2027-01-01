@@ -272,7 +272,15 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                     s.commit_config(true);
                 },
                 k,
-            ));
+            ))
+            .child(col().w_full().gap(6.)
+                .child(text(tr(lang, "Your own names for Deep Dive")).font(ui_style(lang, 13.5, 500.)).color(text_primary()))
+                .child(field_label(tr(lang, "Say one before a saved-task command, as in “Captain, run task Morning prep”. Separate names with commas. They stay in your settings on this PC.")))
+                .child(TextInput::new(&s.names_edit).width(None)
+                    .on_edit(|s: &mut CompanionState| &mut s.names_edit)
+                    .on_submit(|s: &mut CompanionState, _| s.commit_config(true))
+                    .label(tr(lang, "Your own names for Deep Dive"))
+                    .build(k).key("spoken-names")));
     #[cfg(all(windows, target_arch = "x86_64"))]
     let controls = controls.child(spoken_replies(s, k, stack));
     #[cfg(target_os = "macos")]

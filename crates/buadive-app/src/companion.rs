@@ -1,4 +1,5 @@
 mod accounts;
+mod benchmark;
 mod layout;
 mod tasks;
 mod guidance;
@@ -197,6 +198,7 @@ pub enum ActiveTab {
     Timeline,
     Tasks,
     Models,
+    Benchmark,
     Tests,
 }
 
@@ -275,8 +277,10 @@ pub struct CompanionState {
     menu_open: bool,
     goal_edit: TextEdit,
     tasks: tasks::Library,
+    bench: benchmark::Bench,
     custom_test_edit: TextEdit,
     model_edit: TextEdit,
+    names_edit: TextEdit,
     hotkey_edit: TextEdit,
     mic_recorder: rune_kit::ShortcutRecorderState,
     openai_key_edit: TextEdit,
@@ -322,6 +326,9 @@ pub struct CompanionState {
     update_status: String,
     show_earlier_notes: bool,
     checking: bool,
+    update_checked: Option<std::time::Instant>,
+    /// Percent of the new version downloaded.
+    updating: Option<u8>,
     connecting: Option<ProviderKind>,
     signout_confirm: Option<ProviderKind>,
     logging_out: bool,
@@ -376,8 +383,10 @@ impl CompanionState {
             fresh_session,
             goal_edit: TextEdit::new(""),
             tasks: tasks::Library::default(),
+            bench: Default::default(),
             custom_test_edit: TextEdit::new("Open Calculator and compute 57 * 8"),
             model_edit: TextEdit::new(&cfg.model),
+            names_edit: TextEdit::new(&cfg.spoken_names),
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
             mic_recorder: rune_kit::ShortcutRecorderState::new(cfg.hotkeys.toggle_notch.parse().ok()),
             openai_key_edit: TextEdit::new(&cfg.api().openai_api_key),
@@ -418,6 +427,8 @@ impl CompanionState {
             update_status: if cfg!(windows) { String::new() } else { "Automatic updates enabled".into() },
             show_earlier_notes: false,
             checking: false,
+            update_checked: None,
+            updating: None,
             connecting: None,
             signout_confirm: None,
             logging_out: false,
@@ -540,8 +551,10 @@ impl CompanionState {
             fresh_session: false,
             goal_edit: TextEdit::new(""),
             tasks: tasks::Library::default(),
+            bench: Default::default(),
             custom_test_edit: TextEdit::new("Open Calculator and compute 57 * 8"),
             model_edit: TextEdit::new(&cfg.model),
+            names_edit: TextEdit::new(&cfg.spoken_names),
             hotkey_edit: TextEdit::new(&cfg.hotkeys.toggle_notch),
             mic_recorder: rune_kit::ShortcutRecorderState::new(cfg.hotkeys.toggle_notch.parse().ok()),
             openai_key_edit: TextEdit::new(""),
@@ -582,6 +595,8 @@ impl CompanionState {
             update_status: if cfg!(windows) { String::new() } else { "Automatic updates enabled".into() },
             show_earlier_notes: false,
             checking: false,
+            update_checked: None,
+            updating: None,
             connecting: None,
             signout_confirm: None,
             logging_out: false,
@@ -916,20 +931,61 @@ impl CompanionState {
 
     fn check_updates(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
-        if self.checking { return; }
+        if self.checking || self.updating.is_some() { return; }
         self.checking = true;
+        self.update_checked = Some(std::time::Instant::now());
         deps.runtime.spawn(async move {
             let result = crate::updates::check().await;
             handle.update(move |s, _| {
                 s.checking = false;
+                // Without an answer, opening the page again asks again.
+                if result.is_err() { s.update_checked = None; }
                 s.update_status = result.unwrap_or_else(|e| i18n::check_updates_failed(s.lang(), e));
             });
         });
     }
 
+    /// Opening the Updates page looks for a new version, at most once an hour.
+    fn check_updates_on_open(&mut self) {
+        if cfg!(windows) && self.update_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+            self.check_updates();
+        }
+    }
+
+    /// One click downloads and verifies the new version, then restarts into it. A running task is never cut off.
+    fn start_update(&mut self) {
+        if crate::updates::ready() { return self.restart_for_update(); }
+        let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
+        if self.checking || self.updating.is_some() { return; }
+        self.updating = Some(0);
+        deps.runtime.spawn(async move {
+            let result = crate::updates::download(|percent| {
+                handle.update(move |s, _| s.updating = Some(percent));
+            }).await;
+            handle.update(move |s, _| {
+                s.updating = None;
+                match result {
+                    Ok(label) => {
+                        s.update_status = label;
+                        s.restart_for_update();
+                    }
+                    Err(e) => s.update_status = i18n::update_failed(s.lang(), format!("{e:#}")),
+                }
+            });
+        });
+    }
+
+    /// Work that a restart would cut off. On Windows an open microphone is not work: it opens again by itself.
+    fn busy_for_update(&self) -> bool {
+        self.live_status.running || (!cfg!(windows) && self.voice_ui.listening) || self.test_running
+            || self.connecting.is_some() || self.installing.is_some() || self.onejev_installing.is_some()
+            || self.reflex_installing.is_some() || self.ultra_fast_installing.is_some()
+            || matches!(self.speech_pack, SpeechPack::Installing(_)) || self.bench.running()
+    }
+
     fn restart_for_update(&mut self) {
         if let (Some(deps), Some(app)) = (&self.deps, &self.app_handle) {
-            if deps.harness.is_running() || deps.voice.is_listening() || self.test_running || self.connecting.is_some() || self.installing.is_some() {
+            if self.busy_for_update() || deps.harness.is_running() || (!cfg!(windows) && deps.voice.is_listening()) {
                 tracing::info!("restart_for_update skipped: busy");
                 return;
             }
@@ -1523,6 +1579,7 @@ impl CompanionState {
         self.cfg_snapshot.normalize_model_variant();
         self.model_edit = TextEdit::new(&self.cfg_snapshot.model);
         self.cfg_snapshot.save_model();
+        self.cfg_snapshot.spoken_names = self.names_edit.text.trim().to_string();
         let api = self.cfg_snapshot.accounts.iter_mut()
             .find(|a| a.kind.is_byok() && a.kind == self.cfg_snapshot.provider && a.selected)
             .map_or(&mut self.cfg_snapshot.byok, |a| &mut a.api);
@@ -1541,6 +1598,7 @@ impl CompanionState {
                 .for_account(account)
                 .invalidate_readiness(&self.cfg_snapshot.provider);
             *deps.config.write() = self.cfg_snapshot.clone();
+            buadive_core::saved_task::set_names(&self.cfg_snapshot.spoken_names);
             crate::notch::wake();
         }
         // Headless previews exercise real switches without a live profile.
@@ -1865,6 +1923,7 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
         }
         ActiveTab::Tasks => tasks::pane(s, &k, layout.stack),
         ActiveTab::Models => settings::model::build_models_pane(s, &k, layout.stack),
+        ActiveTab::Benchmark => benchmark::pane(s, &k, layout.stack),
         ActiveTab::Tests => settings::tests::build_tests_pane(s, &k),
     }).children(notice);
     if let Some(banner) = toast_banner(s, layout.compact) {
@@ -2358,7 +2417,10 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                             if let Some(deps) = &s.deps {
                                 s.voice_ui = capture_state(pulse_voice, deps.voice.is_listening());
                             }
-                            if !running && was_running { s.sync_from_live(); }
+                            if !running && was_running {
+                                s.sync_from_live();
+                                s.reload_benchmark_soon();
+                            }
                         });
                     }
                     was_active = running || listening;
@@ -2388,6 +2450,7 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
         state.cfg_snapshot.ui_language = lang;
     }
     match screen {
+        "benchmark" | "benchmark-empty" | "benchmark-running" => state.sample_benchmark(screen),
         "tasks" | "task-editor" => {
             state.live_status.running = false;
             state.voice_ui.listening = false;
