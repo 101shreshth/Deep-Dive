@@ -58,7 +58,7 @@ impl ModelPromptProfile {
                 family: ModelFamily::ClaudeSonnetLow,
                 label: "Claude Sonnet 5.6 / Low",
                 prefer_set_of_mark: true,
-                addendum: "\n[PROFILE: CLAUDE SONNET]\n- Keep plans crisp and batched; rely on live UIA IDs and Set-of-Mark badge numbers rather than coordinate math.\n- Stop and report truthfully if a control is missing or protected.\n- Use zero thinking. Go on instinct and reply immediately. Even one line of thinking is too slow. The one exception is arithmetic that takes several steps: always work that out in your thinking, using only numbers. Your reply should still be complete. If you're missing information, look it up before you reply.",
+                addendum: "\n[PROFILE: CLAUDE SONNET]\n- Keep plans crisp and batched; rely on live UIA IDs and Set-of-Mark badge numbers rather than coordinate math.\n- Stop and report truthfully if a control is missing or protected.\n- When something failed, read the reason on screen and fix it before trying that action again.\n- Use zero thinking. Go on instinct and reply immediately. Even one line of thinking is too slow. The one exception is arithmetic that takes several steps: always work that out in your thinking, using only numbers. Your reply should still be complete. If you're missing information, look it up before you reply.",
             };
         }
 
