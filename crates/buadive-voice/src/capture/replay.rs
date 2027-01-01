@@ -5,6 +5,16 @@ use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 
+/// The default speech model, or the one in BUADIVE_STT_TEST_MODEL.
+fn voice() -> VoiceConfig {
+    let mut cfg = VoiceConfig::default();
+    if let Ok(model) = std::env::var("BUADIVE_STT_TEST_MODEL") {
+        cfg.cohere_english = model.to_lowercase().contains("cohere");
+        cfg.stt_model_path = model;
+    }
+    cfg
+}
+
 fn audio(phrase: &str) -> Result<Vec<f32>> {
     let Some(dir) = std::env::var_os("BUADIVE_PIPER_TEST_DIR").map(std::path::PathBuf::from) else {
         return windows_voice(phrase);
@@ -111,7 +121,7 @@ fn speak(
 #[test]
 #[ignore = "Requires installed local STT. No mic, speakers or network."]
 fn muting_mid_sentence_loopback() -> Result<()> {
-    let cfg = VoiceConfig::default();
+    let cfg = voice();
     let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
     let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
     let phrase = "Open the settings page and then change the background colour to dark blue.";
@@ -142,7 +152,7 @@ fn muting_mid_sentence_loopback() -> Result<()> {
 #[test]
 #[ignore = "Requires installed local STT. No mic, speakers or network."]
 fn releasing_the_shortcut_mid_sentence_loopback() -> Result<()> {
-    let cfg = VoiceConfig::default();
+    let cfg = voice();
     let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
     let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
     let hub = SteeringHub::new();
@@ -158,7 +168,7 @@ fn releasing_the_shortcut_mid_sentence_loopback() -> Result<()> {
 #[test]
 #[ignore = "Requires installed local STT. No mic, speakers or network."]
 fn saying_stop_listening_keeps_the_task_loopback() -> Result<()> {
-    let cfg = VoiceConfig::default();
+    let cfg = voice();
     let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
     let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
     let mut cancelled = Vec::new();
@@ -233,7 +243,7 @@ fn measure_unmute() -> Result<()> {
 #[test]
 #[ignore = "Requires installed local STT. Measures loading it."]
 fn measure_speech_model_load() -> Result<()> {
-    let cfg = VoiceConfig::default();
+    let cfg = voice();
     for _ in 0..4 {
         let begin = Instant::now();
         let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
@@ -247,7 +257,7 @@ fn measure_speech_model_load() -> Result<()> {
 #[test]
 #[ignore = "Requires installed local STT. Uses Piper from BUADIVE_PIPER_TEST_DIR or a Windows voice. No mic, speakers or network."]
 fn spoken_controls_loopback() -> Result<()> {
-    let cfg = VoiceConfig::default();
+    let cfg = voice();
     let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
     let mut vad =
         VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);

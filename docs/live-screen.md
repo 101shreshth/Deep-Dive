@@ -12,6 +12,67 @@ Research and local measurements from 1 January 2027. Nothing here is part of the
 
 Claude Code, Codex and Antigravity subscriptions accept text and still images here, not a video stream. Gemini Live takes one 768 × 768 frame a second and needs a paid API. At 258 tokens a frame, an hour is about 929,000 input tokens (calculated).
 
+## How each method works
+
+The same example runs through all of them. You are checking out in a shop, a red "Card expired" message flashes up and disappears, and you ask "what did that say?"
+
+### 1. Gemini Live
+
+1. **Capture:** the app shrinks the screen to 768 × 768 and sends one picture a second, together with your microphone audio.
+2. **Processing:** everything goes over one open connection to Google. A single model hears you and sees the pictures, and keeps both in its working memory.
+3. **Answering:** it starts speaking by itself when you stop talking. You can interrupt it. There is no separate speech recognition or read-aloud step, which is why it feels natural.
+4. **What leaves the PC:** the whole shared screen, every second, whether or not you ask anything.
+5. **Limits:** something that appears for less than a second can fall between two pictures. Small text can be lost when a 2560 × 1440 screen is shrunk. Connections last about ten minutes and must be resumed. It answers and can request tools, but Deep Dive would still do the clicking.
+
+**In the example:** it sees the message if it stayed up for about a second and was readable at the smaller size.
+
+### 2. A local vision model
+
+1. **Capture:** Windows Graphics Capture hands over a picture when the window changes.
+2. **Processing:** a vision model on your graphics card turns the picture into a description or answers a question about it. To be truly live it must keep its memory between pictures. Starting again for each one, as nelkk1990 does, is only fast screenshots.
+3. **Answering:** the small model answers directly, or its description goes to your chosen model.
+4. **What leaves the PC:** nothing for a direct answer. Otherwise a short description.
+5. **Limits:** it shares 8 GB of graphics memory with the speech model. What fits is small, and small models misread dense screens and misplace buttons. The graphics card works whenever the screen changes.
+
+**In the example:** it probably notices a red message. Whether it reads the words correctly depends on the model, and this has not been measured here.
+
+### 3. Remote desktop forks (IamSAL, kcordoc)
+
+1. **Capture:** IamSAL takes each changed frame from Windows and compresses it into H.264 video on the graphics card. kcordoc sends 720p JPEG pictures when the screen changes.
+2. **Processing:** the video goes to your phone over your own network, where you watch it and tap.
+3. **Answering:** it doesn't. No model sees the video. Asking a question still takes a normal screenshot.
+4. **What leaves the PC:** video to your own phone only.
+
+**In the example:** you would see the message on your phone. The assistant would not.
+
+### 4. The screen journal
+
+1. **Notice:** Windows reports which rectangle of the active window changed. Nothing runs while the screen is still.
+2. **Settle:** it waits about 0.2 seconds for the change to finish, and 1.2 seconds at most, so it does not read half-drawn text. Small repeating animations such as spinners are ignored.
+3. **Read:** Windows' own text recognition reads only that rectangle, usually in a few milliseconds. UI Automation adds what the thing is, such as a button or an error message, in apps that support it.
+4. **Remember:** one line goes into a short list in memory, for example `14:32:07 Shop checkout · new message: "Card expired"`. The pointer position and the last click are noted too, so "this" and "that" can be matched to something. Old lines drop off. Pictures are not written to disk.
+5. **Answer:** when you ask, the last relevant lines go to your chosen model with your question. If the text is not enough, as with a chart or photo, one picture goes too.
+6. **What leaves the PC:** nothing until you ask or start a task. Then a few lines of text, and sometimes one picture.
+
+**Limits:** it understands text and controls, not motion, video or images. Text recognition makes mistakes in small, stylised or low-contrast text. Replies take about two seconds because your subscription's model still has to be asked.
+
+**In the example:** the line is in the journal, so it can answer after the message is gone. In the test below a fresh screenshot could not.
+
+Steps 1 to 3 and the list itself were tested in the prototype. UI Automation names, pointer matching and choosing when to send a picture are design, not yet built.
+
+### Side by side
+
+| | Gemini Live | Local vision model | Remote desktop | Screen journal |
+| --- | --- | --- | --- | --- |
+| Sees the screen without being asked | Yes, once a second | Yes, on change | No model looks | Yes, on change |
+| Remembers what disappeared | Yes, within the session | If it keeps its memory | No | Yes, as text |
+| Reads small text | Limited by shrinking | Weak at sizes that fit | Not applicable | Strong |
+| Understands pictures and video | Best | Basic | Not applicable | Only from a picture sent on request |
+| Works with no internet | No | Yes | On your own network | The journal yes, the answer no |
+| Extra cost | Paid API | None | None | None beyond normal use of your subscription |
+
+Ratings in this table are judgements from the research, except the measurements listed below.
+
 ## Recommendation: a local screen journal
 
 1. Windows Graphics Capture reports which parts of the active window changed.
