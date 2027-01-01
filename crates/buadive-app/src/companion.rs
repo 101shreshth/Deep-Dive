@@ -938,6 +938,8 @@ impl CompanionState {
             let result = crate::updates::check().await;
             handle.update(move |s, _| {
                 s.checking = false;
+                // Without an answer, opening the page again asks again.
+                if result.is_err() { s.update_checked = None; }
                 s.update_status = result.unwrap_or_else(|e| i18n::check_updates_failed(s.lang(), e));
             });
         });

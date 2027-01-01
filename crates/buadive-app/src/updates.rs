@@ -470,7 +470,7 @@ async fn fetch(client: &reqwest::Client, next: Candidate, dir: &Path, progress: 
         let computed_hash = format!("{:x}", sha.finalize());
         ensure!(
             size == next.size && computed_hash == next.hash,
-            "Update hash verification failed"
+            "The download was damaged. Nothing was changed"
         );
         if let (Some(pubkey), Some(signature)) = (pubkey.as_ref(), verified_sig.as_ref()) {
             verify_release_signature(pubkey, &next.tag_name, ASSET, size, &computed_hash, signature)?;
