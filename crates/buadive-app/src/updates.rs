@@ -24,6 +24,9 @@ use std::{
 use tokio::io::AsyncWriteExt;
 
 const REPO: &str = "AliSharjeell/BUADive";
+/// Windows only looks here, and only when asked. The original installer must not replace Deep Dive.
+const FORK: &str = "101shreshth/Deep-Dive";
+static AVAILABLE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 const LIMIT: u64 = 128 * 1024 * 1024;
 const SIG_LIMIT: u64 = 4096;
 #[cfg(windows)]
@@ -324,9 +327,57 @@ fn cleanup_previous_exes(install_dir: &Path) {
     }
 }
 
+/// A newer Deep Dive found by the last check. It is never downloaded or installed from here.
+pub fn available() -> Option<String> {
+    AVAILABLE.lock().clone()
+}
+
+pub fn release_page(version: &str) -> String {
+    format!("https://github.com/{FORK}/releases/tag/v{version}")
+}
+
+#[tokio::test]
+#[ignore = "Reads the latest public release from GitHub."]
+async fn the_latest_public_release_can_be_read() {
+    println!("{} {:?}", check_fork().await.unwrap(), available());
+}
+
+/// The version in a release tag, if it is a stable one above `current`.
+fn newer(tag: &str, current: &str) -> Option<String> {
+    let version = Version::parse(tag.strip_prefix('v')?).ok()?;
+    (version.pre.is_empty() && version > Version::parse(current).ok()?).then(|| version.to_string())
+}
+
+#[test]
+fn only_a_newer_stable_release_is_offered() {
+    assert_eq!(newer("v6.10.0", "6.2.0").as_deref(), Some("6.10.0"));
+    for tag in ["v6.2.0", "v6.1.9", "v7.0.0-beta.1", "hell-dive-v9.0.0", "latest"] {
+        assert_eq!(newer(tag, "6.2.0"), None, "{tag}");
+    }
+    assert_eq!(release_page("6.3.0"), "https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.0");
+}
+
+async fn check_fork() -> Result<String> {
+    let release: Release = reqwest::Client::builder()
+        .https_only(true)
+        .user_agent("Deep-Dive")
+        .timeout(Duration::from_secs(15))
+        .build()?
+        .get(format!("https://api.github.com/repos/{FORK}/releases/latest"))
+        .send()
+        .await
+        .and_then(|r| r.error_for_status())
+        .context("GitHub could not be reached")?
+        .json()
+        .await?;
+    let next = newer(&release.tag_name, env!("CARGO_PKG_VERSION"));
+    *AVAILABLE.lock() = next.clone();
+    Ok(next.map_or_else(|| "Up to date".into(), |v| format!("Version {v} is available")))
+}
+
 pub async fn check() -> Result<String> {
     if cfg!(windows) {
-        return Ok("Download Deep Dive updates from github.com/101shreshth/Deep-Dive/releases.".into());
+        return check_fork().await;
     }
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;

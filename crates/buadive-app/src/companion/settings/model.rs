@@ -60,9 +60,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
                     .build(k).key("review-setup")),
             2 => super::controls::control_settings(s, k, stack),
             3 => super::super::providers::provider_settings(s, k, stack),
-            4 if cfg!(windows) => section_card("Deep Dive updates", col().w_full().gap(12.)
-                .child(field_label("This personal build uses reviewed BUADive source updates."))
-                .child(field_label("The original installer is disabled to protect your custom features and settings."))),
+            4 if cfg!(windows) => super::updates::update_settings(s, k),
             4 => {
                 let ready = crate::updates::ready();
                 let busy = s.live_status.running || s.voice_ui.listening || s.test_running || s.connecting.is_some() || s.installing.is_some() || s.onejev_installing.is_some() || s.reflex_installing.is_some() || s.ultra_fast_installing.is_some();

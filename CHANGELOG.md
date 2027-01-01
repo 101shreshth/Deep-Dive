@@ -10,6 +10,7 @@
 - Saying "Please stop listening" only mutes. It used to cancel the task too, because "Please stop" was heard first.
 - "Hey Dive, stop" cancels the task on Windows.
 - Spoken corrections such as "Actually, use Chrome" and "Wait, make it shorter" now change the running task. They used to end it as "Paused and held".
+- **Settings → Updates** shows your version and its patch notes. **Check now** looks on GitHub for a newer one.
 
 ## [v6.1.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.1.0) · 1 January 2027
 

@@ -318,6 +318,7 @@ pub struct CompanionState {
     legacy_speech_picker: SelectState,
     show_all_speech: bool,
     update_status: String,
+    show_earlier_notes: bool,
     checking: bool,
     connecting: Option<ProviderKind>,
     signout_confirm: Option<ProviderKind>,
@@ -410,7 +411,8 @@ impl CompanionState {
             microphone_picker: SelectState::new(),
             legacy_speech_picker: SelectState::new(),
             show_all_speech: false,
-            update_status: "Automatic updates enabled".into(),
+            update_status: if cfg!(windows) { String::new() } else { "Automatic updates enabled".into() },
+            show_earlier_notes: false,
             checking: false,
             connecting: None,
             signout_confirm: None,
@@ -572,7 +574,8 @@ impl CompanionState {
             microphone_picker: SelectState::new(),
             legacy_speech_picker: SelectState::new(),
             show_all_speech: false,
-            update_status: "Automatic updates enabled".into(),
+            update_status: if cfg!(windows) { String::new() } else { "Automatic updates enabled".into() },
+            show_earlier_notes: false,
             checking: false,
             connecting: None,
             signout_confirm: None,
@@ -2467,7 +2470,11 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
                 p.signed_in = Some(false);
             }
         }
-        "updates" => { state.tab = ActiveTab::Models; state.settings_page = 4; }
+        "updates" | "updates-earlier" => {
+            state.tab = ActiveTab::Models;
+            state.settings_page = 4;
+            state.show_earlier_notes = screen == "updates-earlier";
+        }
         #[cfg(target_os = "macos")]
         "permissions" | "permissions-missing" => {
             state.tab = ActiveTab::Models;
