@@ -10,7 +10,7 @@ Research and local measurements from 1 January 2027. Nothing here is part of the
 | Remote desktop | Video goes to a person. No model looks at it | IamSAL (H.264 to a phone), kcordoc (720p JPEG to an iPhone) |
 | Repeated screenshots | Separate pictures are sent one at a time | Deep Dive today, nelkk1990 (one MiniCPM-o session per frame, about one a second) |
 
-Claude Code, Codex and Antigravity subscriptions accept text and still images here, not a video stream. Gemini Live takes one 768 × 768 frame a second and needs a paid API. At 258 tokens a frame, an hour is about 929,000 input tokens (calculated).
+Claude Code, Codex and Antigravity subscriptions accept text and still images here, not a video stream. Gemini Live takes up to one picture a second and needs a Gemini API key. There is a limited free tier and a paid one. At 258 tokens a picture, an hour is about 929,000 input tokens (calculated).
 
 ## How each method works
 
@@ -22,9 +22,11 @@ The same example runs through all of them. You are checking out in a shop, a red
 2. **Processing:** everything goes over one open connection to Google. A single model hears you and sees the pictures, and keeps both in its working memory.
 3. **Answering:** it starts speaking by itself when you stop talking. You can interrupt it. There is no separate speech recognition or read-aloud step, which is why it feels natural.
 4. **What leaves the PC:** the whole shared screen, every second, whether or not you ask anything.
-5. **Limits:** something that appears for less than a second can fall between two pictures. Small text can be lost when a 2560 × 1440 screen is shrunk. Connections last about ten minutes and must be resumed. It answers and can request tools, but Deep Dive would still do the clicking.
+5. **Limits:** something that appears for less than a second can fall between two pictures. Small text can be lost when a 2560 × 1440 screen is shrunk. A connection lasts about an hour. A session with video ends after two minutes unless older content is compressed. It answers and can request tools, but Deep Dive would still do the clicking.
 
 **In the example:** it sees the message if it stayed up for about a second and was readable at the smaller size.
+
+**Cost:** `gemini-live-1` costs $0.005 a minute for listening, about $0.015 a minute for the screen and $0.018 a minute for speech (1 January 2027). An hour of sharing with ten minutes of replies is about $1.40 (calculated). Google also charges for earlier context again on every turn. With 30 questions an hour that adds up to about $0.60 with a short memory and $3.60 with a long one, or much less if the cache discount applies (estimates). The free tier allows 20 requests a day and its data may be used to improve Google's products.
 
 ### 2. A local vision model
 
@@ -69,7 +71,7 @@ Steps 1 to 3 and the list itself were tested in the prototype. UI Automation nam
 | Reads small text | Limited by shrinking | Weak at sizes that fit | Not applicable | Strong |
 | Understands pictures and video | Best | Basic | Not applicable | Only from a picture sent on request |
 | Works with no internet | No | Yes | On your own network | The journal yes, the answer no |
-| Extra cost | Paid API | None | None | None beyond normal use of your subscription |
+| Extra cost | Limited free tier, then about $1.40 an hour or more | None | None | None beyond normal use of your subscription |
 
 Ratings in this table are judgements from the research, except the measurements listed below.
 
@@ -133,4 +135,4 @@ Add `-- pipe` to run only the 20-second prototype.
 
 ## Sources
 
-[Gemini Live limits](https://firebase.google.com/docs/ai-logic/live-api/limits-and-specs) · [Gemini Live tokens](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/provisioned-throughput/live-api) · [Desktop Duplication](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/desktop-duplication-api) · [IamSAL](https://github.com/IamSAL/BUADive) · [kcordoc](https://github.com/kcordoc/BUADive) · [nelkk1990](https://github.com/nelkk1990/BUADive)
+[Gemini prices](https://aistudio.google.com/docs/pricing) · [Gemini Live 1](https://aistudio.google.com/docs/models/gemini-live-1) · [Live sessions](https://aistudio.google.com/docs/live-api/session-management) · [Live billing](https://aistudio.google.com/docs/live-api/best-practices) · [Gemini Live limits](https://firebase.google.com/docs/ai-logic/live-api/limits-and-specs) · [Gemini Live tokens](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/provisioned-throughput/live-api) · [Desktop Duplication](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/desktop-duplication-api) · [IamSAL](https://github.com/IamSAL/BUADive) · [kcordoc](https://github.com/kcordoc/BUADive) · [nelkk1990](https://github.com/nelkk1990/BUADive)
