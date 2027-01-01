@@ -1,6 +1,6 @@
 # Deep Dive release history
 
-## Unreleased
+## [v6.2.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.2.0) · 1 January 2027
 
 - Muting no longer interrupts the current task. Words from a sentence you hadn't finished are taken back, even if the assistant had already started acting on them, and the task, its queue and the conversation continue.
 - The microphone stays muted until you unmute it. Confirmation cards, Dive Lens, settings changes and read-aloud no longer open it.
