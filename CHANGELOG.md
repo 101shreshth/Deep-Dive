@@ -1,5 +1,10 @@
 # Deep Dive release history
 
+## [v6.3.1](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.1) · 2 January 2027
+
+- The Benchmark page says when a plan has reached its limit and when it resets. Refused runs no longer count as the model's failures, and the rest of that plan's runs are skipped. A model that needs paid credits is skipped on its own.
+- Tasks now recognise Claude's "You've hit your 5-hour limit" and similar notices, and show the limit and its reset time. They used to end with "returned two unreadable plans" after a second, pointless try.
+
 ## [v6.3.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.0) · 1 January 2027
 
 - **Settings → Updates** now updates Deep Dive in one click. It downloads the new version from GitHub, checks it against GitHub's SHA-256 and restarts into it. Opening the page looks for a new version by itself. A running task is never cut off.
