@@ -38,9 +38,9 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         return Ok(plan);
     }
 
-    // 1. Direct JSON parse (unfenced)
+    // 1. Direct JSON parse (unfenced, with lenient repair fallback for small models)
     let unfenced = strip_outer_fence(trimmed);
-    if let Ok(val) = serde_json::from_str::<Value>(unfenced) {
+    if let Some(val) = parse_json_lenient(unfenced) {
         if let Some(dec) = parse_decision_value(&val) {
             return Ok(dec);
         }
@@ -68,7 +68,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         }
     }
     for cand in fence_candidates.into_iter().rev() {
-        if let Ok(val) = serde_json::from_str::<Value>(cand) {
+        if let Some(val) = parse_json_lenient(cand) {
             if let Some(dec) = parse_decision_value(&val) {
                 return Ok(dec);
             }
@@ -112,7 +112,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
             if depth == 0 {
                 if let Some(end) = end_idx {
                     let slice = &trimmed[i..=end];
-                    if let Ok(val) = serde_json::from_str::<Value>(slice) {
+                    if let Some(val) = parse_json_lenient(slice) {
                         if let Some(dec) = parse_decision_value(&val) {
                             if is_placeholder_decision(&dec) {
                                 fallback_placeholder.get_or_insert(dec);
@@ -155,7 +155,7 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
                         fdepth -= 1;
                         if fdepth == 0 {
                             let slice = &trimmed[i..=j];
-                            if let Ok(val) = serde_json::from_str::<Value>(slice) {
+                            if let Some(val) = parse_json_lenient(slice) {
                                 if let Some(dec) = parse_decision_value(&val) {
                                     if is_placeholder_decision(&dec) {
                                         fallback_placeholder.get_or_insert(dec);
@@ -188,6 +188,11 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
 /// gpt-6-luna, which drew nothing that way). The done cannot be true before the plan
 /// has run, so the plan wins and the model confirms the result on its next turn.
 fn plan_before_done(text: &str) -> Option<AgentDecision> {
+    // Small models can leave trailing commas or curly quotes in the plan itself.
+    scan_for_plan(text).or_else(|| json_repairs(text).find_map(|fixed| scan_for_plan(&fixed)))
+}
+
+fn scan_for_plan(text: &str) -> Option<AgentDecision> {
     let mut batch = None;
     // Steps recovered one by one from a batch with a stray brace.
     let mut loose = Vec::new();
@@ -241,6 +246,67 @@ fn strip_outer_fence(s: &str) -> &str {
     t
 }
 
+/// Tries strict JSON first, then repairs common small-model syntax slips.
+fn parse_json_lenient(s: &str) -> Option<Value> {
+    serde_json::from_str(s)
+        .ok()
+        .or_else(|| json_repairs(s).find_map(|fixed| serde_json::from_str(&fixed).ok()))
+}
+
+/// Repaired copies of `s`, gentlest first: without trailing commas, then also with curly
+/// quotes straightened. That order keeps curly quotes inside an otherwise valid string.
+fn json_repairs(s: &str) -> impl Iterator<Item = String> {
+    let commas = Some(strip_trailing_commas(s)).filter(|fixed| fixed != s);
+    let quotes = s
+        .contains(['\u{201C}', '\u{201D}'])
+        .then(|| strip_trailing_commas(&s.replace(['\u{201C}', '\u{201D}'], "\"")));
+    commas.into_iter().chain(quotes)
+}
+
+/// Removes commas before `}` or `]` without touching string contents.
+fn strip_trailing_commas(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            out.push(b);
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut j = i + 1;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if j < bytes.len() && matches!(bytes[j], b'}' | b']') {
+                i += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
+    // Only ASCII commas were removed, so this is still valid UTF-8.
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
 fn is_quiet(value: &Value) -> bool {
     value.get("quiet").and_then(|v| v.as_bool()) == Some(true)
 }
@@ -265,8 +331,12 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         let mut steps = Vec::new();
         for item in arr {
             if let Some(sobj) = item.as_object() {
-                if let Some(tool) = sobj.get("tool").and_then(|v| v.as_str()) {
-                    let mut args = step_args(sobj);
+                // Small models also name the tool `action` or `name`.
+                let named = ["tool", "action", "name"]
+                    .into_iter()
+                    .find_map(|key| Some((key, sobj.get(key)?.as_str()?)));
+                if let Some((tool_key, tool)) = named {
+                    let mut args = step_args(sobj, tool_key);
                     // The flag may sit beside the steps or the args instead of inside the args.
                     if tool.trim() == "done" && (quiet || is_quiet(item)) {
                         if let Some(args) = args.as_object_mut() {
@@ -313,7 +383,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
                 .to_string();
             return Some(AgentDecision::Done { thought, summary, quiet });
         }
-        let args = step_args(obj);
+        let args = step_args(obj, "tool");
         return Some(AgentDecision::Steps {
             thought,
             steps: vec![PlannedStep {
@@ -345,11 +415,13 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     None
 }
 
-/// A step's `args`, or, when the model wrote them flat beside `tool`, those fields.
-fn step_args(step: &serde_json::Map<String, Value>) -> Value {
-    step.get("args").cloned().unwrap_or_else(|| {
+/// A step's `args` (or `arguments`), or, when the model wrote them flat beside the tool,
+/// those fields without the one that named the tool.
+fn step_args(step: &serde_json::Map<String, Value>, tool_key: &str) -> Value {
+    step.get("args").or_else(|| step.get("arguments")).cloned().unwrap_or_else(|| {
         Value::Object(
             step.iter()
+                .filter(|(key, _)| key.as_str() != tool_key)
                 .filter(|(key, _)| !matches!(key.as_str(), "tool" | "op" | "seq" | "thought" | "plan"))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
@@ -389,7 +461,7 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
             .and_then(|v| v.as_str())
         {
             let tool = op.trim().to_string();
-            let args = step_args(obj);
+            let args = step_args(obj, "tool");
             steps.push(PlannedStep { tool, args });
         } else if let Some(done) = obj.get("done").and_then(|v| v.as_str()) {
             steps.push(PlannedStep {
@@ -523,6 +595,22 @@ mod tests {
         assert!(matches!(extract_decision(&mixed), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1));
         assert!(matches!(extract_decision(r#"{"steps":[],"done":"Hi"}"#), Ok(AgentDecision::Done { .. })));
         assert!(extract_decision(r#"{"steps":[{"args":{}}]}"#).is_err());
+    }
+
+    #[test]
+    fn repairs_small_model_trailing_commas_smart_quotes_and_aliases() {
+        let trailing = r#"{"steps":[{"tool":"click","args":{"id":"e5",},},],}"#;
+        assert!(matches!(extract_decision(trailing), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1 && steps[0].tool == "click"));
+
+        let smart = "{\u{201C}steps\u{201D}:[{\u{201C}action\u{201D}:\u{201C}type_text\u{201D},\u{201C}arguments\u{201D}:{\u{201C}text\u{201D}:\u{201C}hello, world\u{201D}}}]}";
+        match extract_decision(smart).unwrap() {
+            AgentDecision::Steps { steps, .. } => {
+                assert_eq!(steps.len(), 1);
+                assert_eq!(steps[0].tool, "type_text");
+                assert_eq!(steps[0].args["text"], "hello, world");
+            }
+            other => panic!("expected Steps, got {other:?}"),
+        }
     }
 }
 

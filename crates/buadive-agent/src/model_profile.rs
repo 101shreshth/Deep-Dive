@@ -30,7 +30,10 @@ impl ModelPromptProfile {
         let m = model.trim().to_ascii_lowercase();
         let is_low = matches!(effort, ReasoningEffort::None | ReasoningEffort::Low);
 
-        if m.contains("luna") || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok) && is_low && (m.contains("mini") || m.contains("nano") || m.contains("gpt-6"))) {
+        // A whole word: "gemini" must not count as a "mini" model.
+        let mini = m.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "mini");
+
+        if m.contains("luna") || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok) && is_low && (mini || m.contains("nano") || m.contains("gpt-6"))) {
             return Self {
                 family: ModelFamily::Gpt6LunaLow,
                 label: "GPT-6 Luna Low",
@@ -68,12 +71,18 @@ impl ModelPromptProfile {
             };
         }
 
-        if m.contains("qwen") || m.contains("llava") || m.contains("internvl") || m.contains("local") || m.contains("ollama") {
+        const COMPACT_HINTS: &[&str] = &[
+            "qwen", "llava", "internvl", "local", "ollama", "llama", "deepseek",
+            "mistral", "gemma", "phi", "kimi", "glm", "holo", "sleight", "free",
+            "flash", "nano", "lite", "2b", "3b", "4b", "7b", "8b", "9b",
+            "14b", "27b", "32b", "35b", "70b",
+        ];
+        if mini || COMPACT_HINTS.iter().any(|h| m.contains(h)) {
             return Self {
                 family: ModelFamily::LocalVlm,
-                label: "Local VLM",
+                label: "Compact / Open-Weight",
                 prefer_set_of_mark: true,
-                addendum: "\n[PROFILE: LOCAL VLM]\n- Emit ONE short JSON action object only. Prefer UIA `id` or Set-of-Mark `number` (`{\"tool\":\"click\",\"args\":{\"number\":3}}`) over raw x/y guesses.",
+                addendum: "\n[PROFILE: COMPACT MODEL]\n- Output strictly ONE raw JSON object with valid double-quoted keys (no markdown fences or trailing commas).\n- Prefer UIA `id` or Set-of-Mark `number` (`{\"tool\":\"click\",\"args\":{\"number\":3}}`) over raw x/y pixel guesses.\n- Never repeat a failed click ID; inspect `LAYER: Dialog/Sheet/Menu` first or request `screenshot {\"resolution\":\"360p\",\"som\":true}` if a target is missing.",
             };
         }
 
@@ -184,6 +193,12 @@ mod tests {
             (ProviderKind::Claude, "claude-sonnet-5-6", ReasoningEffort::None, ModelFamily::ClaudeSonnetLow),
             (ProviderKind::Claude, "claude-sonnet-5-6", ReasoningEffort::High, ModelFamily::Standard),
             (ProviderKind::OpenAiByok, "qwen3-vl-8b", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenAiByok, "llama-3.3-70b-versatile", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenCode, "opencode/deepseek-v4.1-flash-free", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenAiByok, "holo4-35b-a3b", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenAiByok, "sleight-2b", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenAiByok, "gemini-2.5-pro", ReasoningEffort::Low, ModelFamily::Standard),
+            (ProviderKind::Antigravity, "gemini-3-pro", ReasoningEffort::High, ModelFamily::Standard),
             (ProviderKind::Codex, "gpt-6-pro", ReasoningEffort::High, ModelFamily::Standard),
         ] {
             let prof = ModelPromptProfile::for_model(&prov, model, effort);
