@@ -201,7 +201,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let list = lib.items.as_deref().unwrap_or_default();
     let mut page = col().w_full().max_w(850.).gap(16.)
         .child(row().w_full().items_center().gap(8.)
-            .child(text("Saved tasks").grow(1.).shrink().min_w(0.).font(inter_style(if stack {23.} else {29.}, 630.)).color(text_primary()))
+            .child(el().grow(1.).shrink().min_w(0.).child(pixel_heading(UiLanguage::English, "Saved tasks", 1.5, 320.)))
             .children((lib.editor.is_none() && lib.items.is_some()).then(|| Button::new("New task")
                 .icon(&ICON_NEW).variant(ButtonVariant::Contrast)
                 .on_press(|s: &mut CompanionState| s.tasks.draft(None, "", "")).build(k).key("task-new"))))
@@ -226,7 +226,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .on_press(|s: &mut CompanionState| { s.tasks.editor = None; s.tasks.note.clear(); }).build(k).key("task-cancel")));
         page = page.child(section_card(if edit.index.is_some() {"Edit task"} else {"New task"}, form));
     } else if lib.items.is_some() {
-        page = page.child(col().w_full().gap(7.).px(18.).py(18.).radius(7.).fill(accent().alpha(0.075))
+        page = page.child(col().w_full().gap(7.).px(18.).py(18.).fill(accent().alpha(0.075))
             .child(text("Try saying").font(inter_style(13., 570.)).color(accent()))
             .child(text("“Remember this as Morning review”").font(inter_style(16., 550.)).color(text_primary()))
             .child(field_label("This saves your last request. Say “Run saved task Morning review” to repeat it.")));
@@ -255,7 +255,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .child(text(t.name.clone()).font(inter_style(17., 570.)).color(text_primary()))
                 .child(text(t.instructions.clone()).wrap().font(inter_style(14., 430.).lh(21.)).color(text_muted()));
             let card = if stack {col().gap(14.).child(copy.w_full()).child(actions)} else {row().items_center().gap(18.).child(copy).child(actions)};
-            page = page.child(card.w_full().px(18.).py(18.).radius(7.).fill(bg_surface()).border(1., border_subtle()));
+            page = page.child(card.w_full().px(18.).py(18.).fill(bg_surface()).border(1., border_subtle()));
         }
     }
     col().key("saved-tasks").w_full().grow(1.).shrink().min_h(0.).scroll(ScrollSpec::default())

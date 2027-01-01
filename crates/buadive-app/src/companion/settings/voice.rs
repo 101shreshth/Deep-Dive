@@ -37,8 +37,8 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                 if listening { success_color() } else if s.voice_ui.muted { muted_color() } else { text_muted() }))
             .child(text(name.to_owned()).grow(1.).min_w(0.).shrink().truncate()
                 .font(ui_style(lang, 13., 440.)).color(text_muted()))
-            .child(row().w(meter_width).h(5.).radius(3.).fill(bg_hover())
-                .child(el().w(level).h_full().radius(3.).fill(success_color()))))
+            .child(row().w(meter_width).h(5.).fill(bg_hover())
+                .child(el().w(level).h_full().fill(success_color()))))
             .children(cfg!(target_os = "macos").then(|| {
                 row()
                     .w_full()

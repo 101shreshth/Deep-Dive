@@ -31,7 +31,6 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         .help(action)
         .on_press(|s: &mut CompanionState| s.submit_goal())
         .build(k)
-        .radius(19.)
         .key("btn-run");
 
     let voice = tr(lang, if s.voice_ui.listening { "Listening" } else if s.voice_ui.muted { "Muted" } else { "Voice" });
@@ -43,7 +42,6 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         .help(voice)
         .on_press(|s: &mut CompanionState| s.toggle_voice())
         .build(k)
-        .radius(19.)
         .key("btn-voice");
 
     let (run_btn, mic_btn) = (run_btn.press_scale(0.96), mic_btn.press_scale(0.96));
@@ -97,7 +95,6 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .gap(8.)
                 .items_center()
                 .fill(bg_surface())
-                .radius(10.)
                 .border(1., border_strong())
                 .child(
                     text(badge.to_string())
@@ -125,7 +122,6 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .items_center()
                 .justify_between()
                 .fill(bg_surface())
-                .radius(10.)
                 .border(1., border_strong())
                 .child(
                     text(lens_label.clone())
@@ -161,7 +157,7 @@ pub(super) fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         top_row = col().w_full().gap(8.).child(input).child(top_row);
     }
     let frame = top_row.key("composer-frame").pl(16.).pr(9.).py(9.)
-        .fill(bg_elevated()).radius(20.);
+        .fill(bg_code()).border(2., border_strong()).box_shadow(ledge(4.));
     panel.child(frame)
 }
 
@@ -199,7 +195,7 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                 icon(&ICON_CHECK_CIRCLE, 16.).color(success_color())
             } else {
                 row().gap(7.).items_center()
-                    .child(el().size(7., 7.).radius(4.).fill(run_color(run.success)))
+                    .child(el().size(7., 7.).fill(run_color(run.success)))
                     .child(text(state).font(ui_style(lang, 13., 500.)).color(run_color(run.success)))
             })
             .child(text(format!("·  {shown_model}{duration}")).truncate().grow(1.).shrink().min_w(0.)
@@ -274,8 +270,8 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                 row().key("restored-run-summary").w_full().justify_start()
                     .child(col().max_w(640.).shrink().gap(5.).items_start()
                         .child(meta)
-                        .child(col().w_full().max_w(640.).px(15.).py(10.).radius(18.)
-                            .fill(fill).border(1., border_subtle())
+                        .child(col().w_full().max_w(640.).px(15.).py(10.)
+                            .fill(fill).border(2., border_subtle())
                             .child(text(summary.to_string()).w_full().wrap()
                                 .font(ui_style(lang, 14.5, 430.).lh(21.)).color(text_primary())))),
             );
@@ -312,7 +308,7 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                     .key(format!("trace-toggle-{}", ev.id))
                     .role("button")
                     .label(if is_thought { tr(lang, "Thinking").to_string() } else { i18n::tool_label(lang, tool) })
-                    .px(0.).py(5.).gap(7.).items_center().radius(8.)
+                    .px(0.).py(5.).gap(7.).items_center()
                     .hover(text_primary().alpha(0.05))
                     .on_press(move |s: &mut CompanionState| {
                         s.open_trace = if s.open_trace.as_deref() == Some(event_id.as_str()) {
@@ -370,12 +366,12 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                 meta = meta.child(text(format!("{ms}ms")).font(inter_style(10.5, 400.)).color(timing_color()));
             }
             if mine {
-                let fill = Color::srgb(0x0A84FF);
+                let fill = Color::srgb(0x1F5A9E);
                 feed = feed.child(
                     row().key(format!("event-{}", ev.id)).w_full().justify_end()
                         .child(col().max_w(520.).shrink().gap(5.).items_end()
                             .child(meta)
-                            .child(col().w_full().max_w(520.).px(15.).py(10.).radius(18.).fill(fill)
+                            .child(col().w_full().max_w(520.).px(15.).py(10.).fill(fill)
                                 .child(text(body).w_full().wrap()
                                     .font(ui_style(lang, 14.5, 420.).lh(21.)).color(Color::srgb(0xFFFFFF))))),
                 );
@@ -389,8 +385,8 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                     row().key(format!("event-{}", ev.id)).w_full().justify_start()
                         .child(col().max_w(640.).shrink().gap(5.).items_start()
                             .child(meta)
-                            .child(col().w_full().max_w(640.).px(15.).py(10.).radius(18.)
-                                .fill(fill).border(1., border_subtle())
+                            .child(col().w_full().max_w(640.).px(15.).py(10.)
+                                .fill(fill).border(2., border_subtle())
                                 .child(text(body).w_full().wrap()
                                     .font(ui_style(lang, 14.5, 430.).lh(21.)).color(text_primary())))),
                 );
@@ -474,12 +470,12 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
         }
 
         if mine {
-            let fill = Color::srgb(0x0A84FF);
+            let fill = Color::srgb(0x1F5A9E);
             feed = feed.child(
                 row().key(format!("ev-card-{}", ev.id)).w_full().justify_end()
                     .child(col().max_w(520.).shrink().gap(5.).items_end()
                         .child(meta)
-                        .child(col().w_full().max_w(520.).px(15.).py(11.).radius(18.).fill(fill)
+                        .child(col().w_full().max_w(520.).px(15.).py(11.).fill(fill)
                             .child(body))),
             );
         } else {
@@ -492,8 +488,8 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                 row().key(format!("ev-card-{}", ev.id)).w_full().justify_start()
                     .child(col().max_w(640.).shrink().gap(5.).items_start()
                         .child(meta)
-                        .child(col().w_full().max_w(640.).px(15.).py(11.).radius(18.)
-                            .fill(fill).border(1., border_subtle())
+                        .child(col().w_full().max_w(640.).px(15.).py(11.)
+                            .fill(fill).border(2., border_subtle())
                             .child(body))),
             );
         }
@@ -537,7 +533,6 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
         .pin(None, Some(8.), Some(5.), None)
         .w(6.)
         .h(32.)
-        .radius(3.)
         .fill(Color::srgb(0x2E2E33))
         .live_height(&thumb_h)
         .live_offset(&thumb_y);
@@ -550,7 +545,7 @@ pub(super) fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> E
                 .child(
                     row().key("chat-bottom-btn").role("button").label(tr(lang, "Go to latest"))
                         .help(tr(lang, "Go to latest"))
-                        .w(36.).h(36.).center().radius(18.)
+                        .w(36.).h(36.).center()
                         .fill(bg_elevated()).hover(bg_hover())
                         .border(1., border_strong())
                         .shadow(4., 14., bg_void().alpha(0.5))

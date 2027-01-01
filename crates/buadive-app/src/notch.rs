@@ -309,15 +309,11 @@ fn dive_mark_pixmap() -> &'static Pixmap {
     static LOGO: OnceLock<Pixmap> = OnceLock::new();
     LOGO.get_or_init(|| {
         let raw = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
-        let mut pix = Pixmap::new(256, 256).expect("256x256 logo pixmap");
-        let dst = pix.data_mut();
-        // Convert straight RGBA (from build.rs) -> premultiplied RGBA (required by tiny_skia!)
-        for (s, d) in raw.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
-            let a = s[3] as u16;
-            d[0] = ((s[0] as u16 * a + 127) / 255) as u8;
-            d[1] = ((s[1] as u16 * a + 127) / 255) as u8;
-            d[2] = ((s[2] as u16 * a + 127) / 255) as u8;
-            d[3] = s[3];
+        // One pixel for each dot of the drawing, so it stays clear at the pill's size.
+        let mut pix = Pixmap::new(32, 32).expect("logo pixmap");
+        for (i, dot) in pix.pixels_mut().iter_mut().enumerate() {
+            let at = (i / 32 * 256 + i % 32) * 8 * 4;
+            *dot = tiny_skia::ColorU8::from_rgba(raw[at], raw[at + 1], raw[at + 2], raw[at + 3]).premultiply();
         }
         pix
     })
@@ -1932,7 +1928,7 @@ fn paint_shell(motion: NotchMotion, scale: f32) -> Option<Pixmap> {
     let logo = dive_mark_pixmap();
     let ratio = size / logo.height() as f32;
     frame.draw_pixmap(0, 0, logo.as_ref(), &PixmapPaint {
-        quality: FilterQuality::Nearest, ..Default::default()
+        quality: FilterQuality::Bilinear, ..Default::default()
     }, Transform::from_row(ratio, 0., 0., ratio, cx - size * 0.5, cy - size * 0.5), None);
     Some(frame)
 }

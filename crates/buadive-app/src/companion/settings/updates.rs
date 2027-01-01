@@ -59,7 +59,7 @@ pub(super) fn update_settings(s: &CompanionState, k: &Kit) -> El {
     let current = releases.iter().position(|r| r.name == format!("v{VERSION}"));
     let mut about = col().w_full().gap(14.)
         .child(row().w_full().items_center().flex_wrap().gap(12.)
-            .child(crate::art::sidebar_mark(34.))
+            .child(logo(34.))
             .child(text(format!("Deep Dive {VERSION}")).font(inter_style(20., 600.).lh(26.)).color(text_primary()))
             .child(pill_badge(tr(lang, "You're using this version"), success_color())));
     if let Some(release) = current.map(|i| &releases[i]).filter(|r| !r.date.is_empty()) {

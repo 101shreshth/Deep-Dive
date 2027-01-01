@@ -27,7 +27,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
         })
         .build(k).key("btn-save"));
     let header = row().w_full().items_center().justify_between().flex_wrap().gap(8.)
-        .child(text(tr(lang, "Settings")).font(ui_style(lang, 25., 590.).lh(32.)).color(text_primary()))
+        .child(pixel_heading(lang, tr(lang, "Settings"), 1.5, 320.))
         .child(actions);
 
     let mut tabs = row().key("settings-section").w_full().flex_wrap().gap(if stack { 2. } else { 10. })
@@ -71,7 +71,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
                 };
                 section_card(tr(lang, "App updates"), col().w_full().gap(16.)
                     .child(row().w_full().items_center().gap(12.)
-                        .child(crate::art::sidebar_mark(30.))
+                        .child(logo(30.))
                         .child(text("Deep Dive").font(inter_style(16., 560.)).color(text_primary()))
                         .child(pill_badge(&i18n::version_badge(lang, env!("CARGO_PKG_VERSION")), text_muted())))
                     .child(field_label(&status_line))
@@ -264,9 +264,8 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                     row()
                         .w(140.0)
                         .h(5.0)
-                        .radius(2.5)
                         .fill(bg_hover())
-                        .child(el().w(1.4 * p as f32).h(5.0).radius(2.5).fill(text_primary())),
+                        .child(el().w(1.4 * p as f32).h(5.0).fill(text_primary())),
                 )
         } else if reflex_status.model_path.is_none() {
             let sub = s.reflex_error.clone().unwrap_or_else(|| {
@@ -332,9 +331,8 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                     row()
                         .w(140.0)
                         .h(5.0)
-                        .radius(2.5)
                         .fill(bg_hover())
-                        .child(el().w(1.4 * p as f32).h(5.0).radius(2.5).fill(text_primary())),
+                        .child(el().w(1.4 * p as f32).h(5.0).fill(text_primary())),
                 )
         } else if !onejev_status.is_installed() {
             let sub = s.onejev_error.clone().unwrap_or_else(|| {
@@ -424,9 +422,8 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                             row()
                                 .w(140.0)
                                 .h(5.0)
-                                .radius(2.5)
                                 .fill(bg_hover())
-                                .child(el().w(1.4 * p as f32).h(5.0).radius(2.5).fill(text_primary())),
+                                .child(el().w(1.4 * p as f32).h(5.0).fill(text_primary())),
                         )
                 } else {
                     let sub = s.ultra_fast_error.clone().unwrap_or_else(|| {
@@ -486,9 +483,8 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                         row()
                             .w(140.0)
                             .h(5.0)
-                            .radius(2.5)
                             .fill(bg_hover())
-                            .child(el().w(1.4 * p as f32).h(5.0).radius(2.5).fill(text_primary())),
+                            .child(el().w(1.4 * p as f32).h(5.0).fill(text_primary())),
                     )
             } else {
                 let sub = s.ultra_fast_error.clone().unwrap_or_else(|| {
@@ -623,7 +619,7 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                     else { tr(lang, "Follow the setup guide, then refresh models.") }
                 });
                 let info = row().items_center().gap(8.)
-                    .children((p.signed_in == Some(true)).then(|| el().size(6., 6.).radius(3.).fill(success_color())))
+                    .children((p.signed_in == Some(true)).then(|| el().size(6., 6.).fill(success_color())))
                     .child(field_label(note).grow(1.).shrink().min_w(0.));
                 let actions = accounts::controls(s, p, k, "selected");
                 if stack {
@@ -665,7 +661,7 @@ pub(super) fn ultra_fast_card(
         .child(text(tr(lang, "Ultra-fast mode")).font(ui_style(lang, 16., 570.).lh(22.)).color(text_primary()))
         .child(text(description).w_full().wrap().font(ui_style(lang, 13., 430.).lh(18.)).color(text_muted()));
     let mut card = col().key("ultra-fast-settings").w_full().gap(14.)
-        .px(19.).py(18.).radius(14.).fill(bg_surface()).border(1., border_subtle())
+        .px(19.).py(18.).fill(bg_surface()).border(1., border_subtle())
         .child(row().w_full().gap(18.).items_center()
             .child(heading)
             .child(super::super::shell::ultra_fast_switch(s, k, "sw-ultra-fast")));
@@ -676,8 +672,8 @@ pub(super) fn ultra_fast_card(
             .child(row().w_full().items_center().justify_between()
                 .child(field_label(tr(lang, "Downloading Dive-Vision 0.8B v2.5")))
                 .child(field_label(&format!("{progress}%"))))
-            .child(row().w_full().h(4.).radius(2.).fill(bg_hover())
-                .child(el().w_frac(f32::from(progress) / 100.).h_full().radius(2.).fill(accent()))));
+            .child(row().w_full().h(4.).fill(bg_hover())
+                .child(el().w_frac(f32::from(progress) / 100.).h_full().fill(accent()))));
     } else if active && !all_ready {
         let missing_mb = if vision_needs_update {
             crate::install::vision_download_mb()

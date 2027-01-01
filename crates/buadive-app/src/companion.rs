@@ -157,18 +157,20 @@ static ICON_EXTERNAL: Icon = Icon {
 };
 
 // Companion palette. The overlay owns its own colours and text metrics.
-fn bg_void() -> Color { Color::srgb(0x06121D) }
-fn bg_sidebar() -> Color { Color::srgb(0x081B2A) }
-fn bg_surface() -> Color { Color::srgb(0x0C2233) }
-fn bg_elevated() -> Color { Color::srgb(0x112E42) }
-fn bg_hover() -> Color { Color::srgb(0x193F54) }
-fn bg_code() -> Color { Color::srgb(0x071928) }
-fn border_subtle() -> Color { Color::srgb(0x18394C) }
-fn border_strong() -> Color { Color::srgb(0x31546A) }
-fn text_primary() -> Color { Color::srgb(0xEFFBFF) }
-fn text_muted() -> Color { Color::srgb(0xBCD7E2) }
-fn text_dim() -> Color { Color::srgb(0x8FB1C4) }
-fn accent() -> Color { Color::srgb(0x5DE7D9) }
+fn bg_void() -> Color { Color::srgb(0x050E20) }
+fn bg_sidebar() -> Color { Color::srgb(0x08152C) }
+fn bg_surface() -> Color { Color::srgb(0x0D1F3F) }
+fn bg_elevated() -> Color { Color::srgb(0x142C56) }
+fn bg_hover() -> Color { Color::srgb(0x1F4177) }
+fn bg_code() -> Color { Color::srgb(0x071229) }
+fn border_subtle() -> Color { Color::srgb(0x213F72) }
+fn border_strong() -> Color { Color::srgb(0x3D69A6) }
+fn text_primary() -> Color { Color::srgb(0xF4FBFF) }
+fn text_muted() -> Color { Color::srgb(0xC3D6EE) }
+fn text_dim() -> Color { Color::srgb(0x91AFD2) }
+fn accent() -> Color { Color::srgb(0x74DCF0) }
+/// The logo's sky. It marks the one main action on a screen.
+fn coral() -> Color { Color::srgb(0xFF7F87) }
 fn success_color() -> Color { Color::srgb(0x7EE4BE) }
 fn warning_color() -> Color { Color::srgb(0xFF917E) }
 /// Amber belongs to the muted microphone alone.
@@ -346,6 +348,8 @@ pub struct CompanionState {
     preview_vision_update: bool,
     setup_page: Option<usize>,
     intro_seconds: f32,
+    /// Advances four times a second while the sea is on screen.
+    sea_step: u32,
     toast: Option<String>,
 
     // Cached snapshots updated from background events / sync tick
@@ -440,6 +444,7 @@ impl CompanionState {
             preview_vision_update: false,
             setup_page: (!welcome_marker().is_file()).then_some(0),
             intro_seconds: 0.,
+            sea_step: 0,
             selected_run_id: None,
             toast: None,
             live_status: deps.harness.status(),
@@ -601,6 +606,7 @@ impl CompanionState {
             preview_vision_update: false,
             setup_page: None,
             intro_seconds: 3.,
+            sea_step: 0,
             selected_run_id: Some(rid.clone()),
             toast: None,
             live_status: LiveStatus {
@@ -1756,11 +1762,11 @@ fn companion_kit(lang: UiLanguage) -> Kit {
     k.c.layer_01 = bg_surface();
     k.c.layer_02 = bg_elevated();
     k.c.layer_03 = bg_hover();
-    k.c.layer_04 = Color::srgb(0x234B60);
+    k.c.layer_04 = Color::srgb(0x2A4F8A);
     k.c.bg_button_neutral = bg_elevated();
-    k.c.bg_contrast = accent();
-    k.c.text_contrast = Color::srgb(0x04202A);
-    k.c.icon_contrast = Color::srgb(0x04202A);
+    k.c.bg_contrast = coral();
+    k.c.text_contrast = Color::srgb(0x1B0B26);
+    k.c.icon_contrast = Color::srgb(0x1B0B26);
     k.c.border_muted = border_subtle();
     k.c.border_base = border_subtle();
     k.c.border_strong = border_strong();
@@ -1773,30 +1779,65 @@ fn companion_kit(lang: UiLanguage) -> Kit {
     k.c.icon_base = text_primary();
     k.c.icon_muted = text_muted();
     k.c.icon_accent = accent();
+    // Square corners and hard edges, like the artwork.
+    k.radius = rune_kit::Radius::square();
+    k.ring = None;
+    let ring = |color| rune::Shadow { x: 0., y: 0., blur: 0., spread: 1., color, inset: false };
+    k.elevation.button_neutral = vec![ring(border_strong()), ledge(3.)];
+    k.elevation.button_contrast = vec![rune::Shadow { color: Color::srgb(0xA83C62), ..ledge(3.) }];
     k
+}
+
+/// The hard shadow under anything that looks like it can be pressed or picked up.
+fn ledge(depth: f32) -> rune::Shadow {
+    rune::Shadow { x: 0., y: depth, blur: 0., spread: 0., color: Color::srgb(0x030816), inset: false }
+}
+
+/// A heading in pixel letters, or in Inter for scripts they don't cover.
+fn pixel_heading(lang: UiLanguage, title: &str, points: f32, room: f32) -> El {
+    crate::art::heading(title, points, room).unwrap_or_else(|| text(title.to_owned())
+        .font(ui_style(lang, points * 15., 620.)).color(text_primary()).truncate())
 }
 
 fn welcome_marker() -> std::path::PathBuf {
     AppConfig::config_path().with_file_name("welcome-v1")
 }
 
+/// Set while the sea is on screen and allowed to move.
+static SEA_MOVES: AtomicBool = AtomicBool::new(false);
+
 pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
     s.cancel_hidden_trace_engine();
     let k = companion_kit(s.lang());
 
-    let layout = layout::Layout::new(cx.window_size());
+    let window = cx.window_size();
+    let layout = layout::Layout::new(window);
+    crate::art::set_scale(cx.env().scale);
+    let home = s.setup_page.is_none() && s.tab == ActiveTab::Timeline && !(layout.compact && s.menu_open)
+        && (s.runs.is_empty() || (s.fresh_session && !s.live_status.running));
+    let at_sea = home || s.setup_page.is_some();
+    let motion = !cx.is_reduced_motion() && cx.window_focused();
+    SEA_MOVES.store(at_sea && motion, Ordering::Relaxed);
     let root = col().w_full().h_full();
     let insets = cx.chrome_insets();
     let leading = if layout.compact || s.setup_page.is_some() { insets.leading } else { 0. };
-    let titlebar = shell::build_custom_titlebar(s, leading, insets.trailing);
+    let titlebar = shell::build_custom_titlebar(s, leading, insets.trailing, at_sea);
     if let Some(page) = s.setup_page {
+        // Later pages need the room, so the sky shrinks to the strip behind the buttons.
+        let sky = if page == 0 { crate::art::waterline(window.1) } else { 102. };
         return root.fill(bg_void())
+            .child(crate::art::sea(window, sky, s.sea_step))
             .child(titlebar)
             .child(welcome::welcome(s, page, &k, cx.window_size()).grow(1.).shrink().min_h(0.));
     }
 
     let mut content = col().key("workspace").grow(1.).shrink().min_w(0.).h_full()
-        .fill(bg_void()).child(titlebar);
+        .fill(bg_void());
+    if home {
+        let width = window.0 - if layout.compact { 0. } else { layout::SIDEBAR };
+        content = content.child(crate::art::sea((width, window.1), crate::art::waterline(window.1), s.sea_step));
+    }
+    content = content.child(titlebar);
     if layout.compact {
         content = content.child(layout::navigation(s));
         if s.menu_open {
@@ -1814,8 +1855,8 @@ pub fn view(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
     content = content.child(match s.tab {
         ActiveTab::Timeline => {
             let input = timeline::composer(s, &k, layout.stack);
-            if s.runs.is_empty() || (s.fresh_session && !s.live_status.running) {
-                layout.home(s, &k, !cx.is_reduced_motion() && cx.window_focused(), input)
+            if home {
+                layout.home(s, &k, motion, crate::art::waterline(window.1), input)
             } else {
                 col().w_full().grow(1.).shrink().min_h(0.)
                     .child(timeline::build_timeline_pane(s, &k, layout.stack).children(notice.take()))
@@ -1861,10 +1902,10 @@ async fn delete_when_released(item: crate::install::storage::Downloaded) -> anyh
 }
 
 fn section_card(title: &str, content: El) -> El {
-    col().w_full().gap(13.).px(19.).py(18.).radius(8.)
-        .fill(bg_surface()).border(1., border_subtle())
+    col().w_full().gap(13.).px(19.).py(18.)
+        .fill(bg_surface()).border(2., border_subtle()).box_shadow(ledge(4.))
         .child(row().w_full().items_center().gap(9.)
-            .child(col().gap(2.).child(el().size(6., 6.).fill(accent())).child(el().size(6., 4.).fill(Color::srgb(0x268CA9))))
+            .child(col().gap(2.).child(el().size(6., 6.).fill(accent())).child(el().size(6., 4.).fill(coral())))
             .child(text(title.to_owned()).font(inter_style(16., 600.).lh(22.)).color(text_primary())))
         .child(content)
 }
@@ -1874,12 +1915,12 @@ fn field_label(label: &str) -> El {
 }
 
 fn pill_badge(label: &str, color: Color) -> El {
-    row().px(8.).py(4.).radius(6.).fill(color.alpha(0.08))
+    row().px(8.).py(4.).fill(color.alpha(0.08))
         .child(text(label.to_owned()).font(style_for_text(label, 12., 510.).lh(15.)).color(color))
 }
 
 fn code_block(content: &str, color: Color) -> El {
-    el().w_full().px(14.).py(11.).radius(8.).fill(bg_code())
+    el().w_full().px(14.).py(11.).fill(bg_code())
         .child(text(content.to_owned()).font(style_for_text(content, 13., 420.).lh(19.)).color(color).wrap())
 }
 
@@ -1897,7 +1938,7 @@ fn toggle_row(
                 .font(style_for_text(title, 14., 510.).lh(19.)).color(text_primary()))
             .child(text(subtitle.to_owned()).w_full().wrap()
                 .font(style_for_text(subtitle, 12.5, 420.).lh(18.)).color(text_dim())))
-        .child(Switch::new(checked).key(key).label(title).hide_label()
+        .child(Switch::new(checked).web().key(key).label(title).hide_label()
             .track_on_color(accent()).on_toggle(on_toggle).build(k))
 }
 
@@ -1962,7 +2003,6 @@ fn toast_banner(s: &CompanionState, compact: bool) -> Option<El> {
                     .label(message.clone())
                     .px(16.)
                     .py(10.)
-                    .radius(12.)
                     .fill(bg_elevated())
                     .border(1., border_strong())
                     .shadow(5., 18., bg_void().alpha(0.45))
@@ -2151,6 +2191,15 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     }
                 });
             }
+            let waves = ready_handle.clone();
+            ready_deps.runtime.spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    if SEA_MOVES.load(Ordering::Relaxed) {
+                        waves.update(|s, tx| if tx.window_visible() { s.sea_step = s.sea_step.wrapping_add(1); });
+                    }
+                }
+            });
             if !cfg!(windows) {
                 let updates = ready_handle.clone();
                 ready_deps.runtime.spawn(async move {

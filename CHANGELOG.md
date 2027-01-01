@@ -12,6 +12,8 @@
 - Saying "Please stop listening" only mutes. It used to cancel the task too, because "Please stop" was heard first.
 - "Hey Dive, stop" cancels the task on Windows.
 - Spoken corrections such as "Actually, use Chrome" and "Wait, make it shorter" now change the running task. They used to end it as "Paused and held".
+- New pixel art. The home and setup screens open on great waves and mountains under a coral sky, with light shafts and sea life in the water below. The sea moves gently while the window is in front, and holds still if Windows animations are off.
+- New round logo after Hokusai's *The Great Wave off Kanagawa*, pixel lettering for headings, and square controls in the logo's navy, foam and coral.
 - **Settings → Updates** shows your version and its patch notes. **Check now** looks on GitHub for a newer one.
 
 ## [v6.1.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.1.0) · 1 January 2027

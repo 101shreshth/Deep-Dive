@@ -57,7 +57,6 @@ fn presets_row(spec: &'static ByokUi, s: &CompanionState) -> El {
                 .key(format!("byok-preset-{label}"))
                 .px(8.0)
                 .py(4.0)
-                .radius(5.0)
                 .fill(if active { bg_hover() } else { bg_elevated() })
                 .border(1.0, if active { text_primary().alpha(0.55) } else { border_subtle() })
                 .hover(bg_hover())

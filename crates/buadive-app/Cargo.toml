@@ -50,7 +50,6 @@ objc2-core-foundation.workspace = true
 objc2-foundation.workspace = true
 
 [build-dependencies]
-tiny-skia.workspace = true
 image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 
 [target.'cfg(windows)'.build-dependencies]
