@@ -14,7 +14,8 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 
 pub(super) use buadive_cursor::panel::escape_down;
 
-const FRAME: Duration = Duration::from_millis(16);
+static DISPLAY_HZ: AtomicU32 = AtomicU32::new(60);
+pub(super) static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 // Only poll between frames on multi-display setups. Keep the slower refresh for
 // display reconfiguration, menu bar changes and single-display desktops.
 const POINTER_CHECK: Duration = Duration::from_millis(100);
@@ -28,11 +29,14 @@ pub(super) struct Window;
 enum Input {
     Wake,
     Toggle,
+    MicShortcut(bool),
     Lens,
     ToggleMode,
     Hover(f64, f64),
     Leave,
-    Click(f64, f64),
+    Down(f64, f64),
+    Drag(bool),
+    Up(f64, f64, bool),
 }
 
 static INPUT: OnceLock<Sender<Input>> = OnceLock::new();
@@ -40,7 +44,8 @@ static BACKING_SCALE: AtomicU32 = AtomicU32::new(0);
 // Keep the panel placement in sync with the rounded or flat pixels it displays.
 struct NotchFrame {
     pixels: Pixmap,
-    floating: bool,
+    bottom: bool,
+    lift: f32,
 }
 
 /// Only the newest frame matters when the main thread falls behind.
@@ -87,7 +92,18 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let (x, y) = self.top_left(event);
-            send(Input::Click(x, y));
+            send(Input::Down(x, y));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            send(Input::Drag(self.inside(event)));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            let (x, y) = self.top_left(event);
+            send(Input::Up(x, y, self.inside(event)));
         }
 
         #[unsafe(method(rightMouseUp:))]
@@ -98,6 +114,11 @@ define_class!(
 );
 
 impl NotchView {
+    fn inside(&self, event: &NSEvent) -> bool {
+        let at = self.convertPoint_fromView(event.locationInWindow(), None);
+        contains_pointer(self.bounds(), at)
+    }
+
     fn top_left(&self, event: &NSEvent) -> (f64, f64) {
         let at = self.convertPoint_fromView(event.locationInWindow(), None);
         (at.x, self.bounds().size.height - at.y)
@@ -133,7 +154,7 @@ fn pointer_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     Some(screen)
 }
 
-fn create(mtm: MainThreadMarker, open_companion: Arc<AtomicBool>, quit: Arc<AtomicBool>) {
+fn create(mtm: MainThreadMarker, open_companion: Arc<AtomicBool>, quit: Arc<AtomicBool>, lang: UiLanguage) {
     if let Some(screen) = pointer_screen(mtm) {
         BACKING_SCALE.store((screen.backingScaleFactor() as f32).to_bits(), Ordering::Relaxed);
     }
@@ -158,10 +179,10 @@ fn create(mtm: MainThreadMarker, open_companion: Arc<AtomicBool>, quit: Arc<Atom
 
     let logo = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec();
     let spec = TraySpec::new("buadive", "BUA Dive", TrayIcon::rgba(256, 256, logo))
-        .tooltip("BUA Dive · Click to toggle the mic · Right-click to open or quit")
+        .tooltip(tr(lang, "BUA Dive · Click to toggle the mic · Right-click to open or quit"))
         .menu(vec![
-            TrayItem::action(TrayCommand::Open.id().to_string(), "Open BUA Dive"),
-            TrayItem::action(TrayCommand::Quit.id().to_string(), "Quit BUA Dive"),
+            TrayItem::action(TrayCommand::Open.id().to_string(), tr(lang, "Open BUA Dive")),
+            TrayItem::action(TrayCommand::Quit.id().to_string(), tr(lang, "Quit BUA Dive")),
         ]);
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => send(Input::Toggle),
@@ -183,7 +204,8 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     let (tx, rx) = channel();
     INPUT.set(tx).map_err(|_| anyhow!("The notch is already running"))?;
     let (open_companion, quit) = (Arc::clone(&shared.open_companion), Arc::clone(&shared.quit));
-    on_main(move |mtm| create(mtm, open_companion, quit));
+    let lang = shared.config.read().ui_language;
+    on_main(move |mtm| create(mtm, open_companion, quit, lang));
     wake();
 
     let mut next_frame = Instant::now();
@@ -197,10 +219,30 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         } else {
             next_check
         };
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        // Service a due frame even when the pointer event queue never empties.
+        let now = Instant::now();
+        if animating && now >= next_frame {
+            let moving = state_slot().lock().as_mut().is_some_and(|st| {
+                st.scale = f32::from_bits(BACKING_SCALE.load(Ordering::Relaxed)).max(1.0);
+                st.motion.moving()
+            });
+            let hz = DISPLAY_HZ.load(Ordering::Relaxed);
+            let interval = Duration::from_secs_f64(1. / f64::from(if moving { hz } else { hz.min(60) }));
+            next_frame += interval;
+            if next_frame <= now { next_frame = now + interval; }
+            next_check = now + IDLE_CHECK;
+            tick_notch_animation(Window);
+            // A slow paint must not starve clicks or wake events.
+            for input in rx.try_iter().take(16) {
+                handle(input);
+            }
+            continue;
+        }
+        match rx.recv_timeout(deadline.saturating_duration_since(now)) {
             Ok(input) => handle(input),
             Err(RecvTimeoutError::Timeout) => {
-                if !animating && Instant::now() < next_check {
+                if animating { continue; }
+                if Instant::now() < next_check {
                     if buadive_cursor::input::is_synthetic_pointer_active()
                         || FOLLOW_BOUNDS.lock().is_none_or(|rect| contains_pointer(rect, NSEvent::mouseLocation()))
                     {
@@ -211,12 +253,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
                     st.scale = f32::from_bits(BACKING_SCALE.load(Ordering::Relaxed)).max(1.0);
                 }
                 next_check = Instant::now() + IDLE_CHECK;
-                if animating {
-                    next_frame = Instant::now() + FRAME;
-                    tick_notch_animation(Window);
-                } else {
-                    render_and_present(Window);
-                }
+                render_and_present(Window);
             }
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -226,17 +263,47 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
 fn handle(input: Input) {
     match input {
         Input::Toggle => toggle_mic(Window),
+        Input::MicShortcut(pressed) => {
+            // Remember who opened the mic. Releasing a key must not mute an
+            // already active conversation or a mic started from the tray.
+            static HELD: AtomicBool = AtomicBool::new(false);
+            let mut guard = state_slot().lock();
+            let Some(st) = guard.as_mut() else { return };
+            if pressed {
+                if !st.shared.config.read().hotkeys.hold_to_talk {
+                    drop(guard);
+                    toggle_mic(Window);
+                    return;
+                }
+                if !st.shared.voice.is_listening() {
+                    HELD.store(true, Ordering::Relaxed);
+                    st.shared.voice.start_listening();
+                    st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
+                }
+            } else if HELD.swap(false, Ordering::Relaxed) && st.shared.voice.is_listening() {
+                st.shared.voice.finish_listening();
+            }
+            start_animation(Window, st);
+        }
         Input::Lens => trigger_dive_lens_point(Window),
         Input::ToggleMode => toggle_notch_mode(Window),
         Input::Wake => {
             if let Some(st) = state_slot().lock().as_mut() {
-                st.last_tick = Instant::now();
-                ensure_timer(Window, st, true);
+                start_animation(Window, st);
             }
         }
-        Input::Click(x, y) => {
+        Input::Down(x, y) => {
             let (x, y) = pixels(x, y);
-            handle_notch_click(Window, x, y);
+            notch_button(Window, ButtonPhase::Down, x, y);
+        }
+        Input::Drag(inside) => {
+            if let Some(st) = state_slot().lock().as_mut() {
+                drag_preview(Window, st, inside);
+            }
+        }
+        Input::Up(x, y, inside) => {
+            let (x, y) = pixels(x, y);
+            notch_button(Window, if inside { ButtonPhase::Up } else { ButtonPhase::Cancel }, x, y);
         }
         Input::Hover(x, y) => {
             let (x, y) = pixels(x, y);
@@ -287,30 +354,36 @@ pub(super) fn hide(_: Window) {
     });
 }
 
-pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
+pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, lift: f32, bottom: bool) {
     let scale = scale.max(1.0);
-    let frame = NotchFrame { pixels: frame.clone(), floating };
+    let frame = NotchFrame { pixels: frame.clone(), bottom, lift };
     if NEXT_FRAME.lock().replace((frame, scale)).is_some() {
         return; // The main thread has yet to draw the frame this one replaces.
     }
     on_main(|mtm| {
         let Some((frame, scale)) = NEXT_FRAME.lock().take() else { return };
         let Some(screen) = pointer_screen(mtm) else { return };
+        DISPLAY_HZ.store(screen.maximumFramesPerSecond().clamp(30, 120) as u32, Ordering::Relaxed);
+        REDUCE_MOTION.store(
+            objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            Ordering::Relaxed,
+        );
         let backing = (screen.backingScaleFactor() as f32).max(1.0);
         if BACKING_SCALE.swap(backing.to_bits(), Ordering::Relaxed) != backing.to_bits() {
             wake();
         }
-        let NotchFrame { pixels: frame, floating } = frame;
+        let NotchFrame { pixels: frame, bottom, lift } = frame;
         let Some(image) = image_from_pixmap(&frame) else { return };
         let size = NSSize::new(frame.width() as f64 / scale as f64, frame.height() as f64 / scale as f64);
         let bounds = screen.frame();
         let camera = screen.safeAreaInsets().top;
-        let inset = if floating {
-            floating_inset(bounds, screen.visibleFrame(), camera)
-        } else {
-            camera
-        };
-        let rect = below_camera(bounds, inset, size);
+        let inset = notch_inset(bounds, screen.visibleFrame(), camera, lift);
+        let mut rect = below_camera(bounds, inset, size);
+        if bottom {
+            // AppKit coordinates grow upward. Keep clear of the Dock.
+            let visible = screen.visibleFrame();
+            rect.origin.y = visible.origin.y + f64::from(FLOATING_GAP).min((visible.size.height - size.height).max(0.));
+        }
         UI.with_borrow(|ui| {
             if let Some((panel, _)) = ui {
                 show_image(panel, rect, &image, 1.0);
@@ -320,6 +393,10 @@ pub(super) fn present(_: Window, frame: &Pixmap, scale: f32, floating: bool) {
             }
         });
     });
+}
+
+fn notch_inset(screen: NSRect, visible: NSRect, camera: f64, lift: f32) -> f64 {
+    camera + (floating_inset(screen, visible, camera) - camera) * f64::from(lift)
 }
 
 fn floating_inset(screen: NSRect, visible: NSRect, camera: f64) -> f64 {
@@ -365,8 +442,13 @@ pub fn rebind(previous: &str, requested: &str) -> Result<()> {
         return Ok(());
     }
     let new = handle
-        .register_shortcut(chord, |_, _| send(Input::Toggle))
-        .map_err(|_| anyhow!("Shortcut unavailable. Try a different combination."))?;
+        .register_hold_shortcut(chord.clone(), |_, event, _| {
+            send(Input::MicShortcut(event.phase == rune::ShortcutPhase::Pressed))
+        })
+        .map_err(|error| match handle.shortcut_owner(&chord) {
+            Some(owner) => anyhow!("Shortcut already used by {owner}. Try a different combination."),
+            None => anyhow!("Could not register {requested}: {error}"),
+        })?;
     if let Some(old) = id.replace(new) {
         let _ = handle.unregister_shortcut(old);
     }
@@ -398,10 +480,38 @@ mod tests {
     fn floating_clears_menu_and_camera_even_with_a_dock() {
         let screen = NSRect::new(NSPoint::new(0., 100.), NSSize::new(1512., 982.));
         let visible = NSRect::new(NSPoint::new(0., 160.), NSSize::new(1512., 885.));
-        assert_eq!(floating_inset(screen, visible, 32.), 47.);
+        assert_eq!(notch_inset(screen, visible, 32., 0.), 32.);
+        assert_eq!(notch_inset(screen, visible, 32., 0.5), 39.5);
+        assert_eq!(notch_inset(screen, visible, 32., 1.), 47.);
         assert_eq!(floating_inset(screen, visible, 0.), 47.);
         assert_eq!(floating_inset(screen, screen, 32.), 42.);
         assert_eq!(floating_inset(screen, screen, 0.), 10.);
+    }
+
+    #[test]
+    fn floating_press_keeps_the_pointer_inside_until_release() {
+        let screen = NSRect::new(NSPoint::ZERO, NSSize::new(1512., 982.));
+        let visible = NSRect::new(NSPoint::ZERO, NSSize::new(1512., 945.));
+        let pointer = NSPoint::new(756., 933.);
+        for compact in [true, false] {
+            let mut motion = NotchMotion::new(true);
+            for (pressed, expanded) in [(false, false), (true, false), (false, true), (false, false)] {
+                motion.pressed = pressed;
+                for _ in 0..40 {
+                    let settled = motion.advance(expanded, compact, 0., 1. / 60., false);
+                    let frame = paint_shell(motion, 1.).unwrap();
+                    let size = NSSize::new(frame.width().into(), frame.height().into());
+                    let inset = notch_inset(screen, visible, 32., motion.lift.value);
+                    let rect = below_camera(screen, inset, size);
+                    assert_eq!(rect.origin.y + size.height, 935.);
+                    assert!(contains_pointer(rect, pointer));
+                    assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
+                    if settled { break; }
+                }
+                assert!(!motion.moving());
+            }
+            assert_eq!(motion.width(), IDLE_W as f32);
+        }
     }
 
     #[test]

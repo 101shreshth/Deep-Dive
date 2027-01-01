@@ -8,8 +8,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_SHIFT, VK_LBUTTON,
-    GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
+    VK_SHIFT, VK_LBUTTON, ReleaseCapture, SetCapture, GetAsyncKeyState, RegisterHotKey, SetFocus, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
     MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
@@ -21,12 +20,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, GetForegroundWindow, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
     MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KILLFOCUS, WM_LBUTTONDOWN,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -37,8 +36,27 @@ const HOTKEY_LENS_ID: i32 = 0xBD03;
 const TIMER_ANIM_ID: usize = 1;
 const TIMER_KEEPALIVE_ID: usize = 2;
 const TIMER_POINTER_ID: usize = 3;
-const TIMER_DRAG: usize = 4;
+const TIMER_DRAG: usize = 7;
 const RESET_POSITIONS: u32 = WM_APP + 21;
+const TIMER_HOLD_ID: usize = 4;
+static HELD_CHORD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn chord_down(chord: u32, down: impl Fn(i32) -> bool) -> bool {
+    let mods = chord & 0xffff;
+    down((chord >> 16) as i32)
+        && (mods & MOD_CONTROL.0 == 0 || down(0x11))
+        && (mods & MOD_SHIFT.0 == 0 || down(0x10))
+        && (mods & MOD_ALT.0 == 0 || down(0x12))
+}
+
+#[test]
+fn releasing_any_required_key_finishes_a_hold() {
+    let chord = (0x20 << 16) | MOD_ALT.0 | MOD_SHIFT.0;
+    for released in [0x20, 0x12, 0x10] {
+        assert!(!chord_down(chord, |vk| vk != released));
+    }
+    assert!(chord_down(chord, |vk| vk != 0x11));
+}
 const TRAY_ICON_ID: u32 = 0xBD02;
 const WM_TRAY_ICON: u32 = WM_APP + 17;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
@@ -279,7 +297,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         let _ = RegisterClassW(&wc);
 
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class_name,
             w!("Deep Dive Pill"),
             WS_POPUP,
@@ -320,7 +338,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         }
 
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, init_x, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
-        sync_visibility(hwnd, shared.config.read().hide_notch);
+        sync_visibility(hwnd, { let cfg = shared.config.read(); cfg.hide_notch || cfg.speech_only_notch });
         add_tray_icon(hwnd);
         hwnd
     };
@@ -469,7 +487,26 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_HOTKEY => {
             let id = wparam.0 as i32;
             if id == ACTIVE_KEY.load(Ordering::Acquire) {
-                toggle_mic(hwnd);
+                let hold = state_slot().lock().as_ref()
+                    .is_some_and(|st| st.shared.config.read().hotkeys.hold_to_talk);
+                if hold {
+                    // WM_HOTKEY carries the actual modifiers and VK. Only check
+                    // release while held, including when the notch is hidden.
+                    if HELD_CHORD.load(Ordering::Relaxed) == 0
+                        && unsafe { SetTimer(hwnd, TIMER_HOLD_ID, 16, None) } != 0
+                    {
+                        HELD_CHORD.store(lparam.0 as u32, Ordering::Relaxed);
+                        if let Some(st) = state_slot().lock().as_mut() {
+                            if !st.shared.voice.is_listening() {
+                                st.shared.voice.start_listening();
+                                st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
+                            }
+                            start_animation(hwnd, st);
+                        }
+                    }
+                } else {
+                    toggle_mic(hwnd);
+                }
             } else if id == HOTKEY_LENS_ID {
                 trigger_dive_lens_point(hwnd);
             }
@@ -509,6 +546,8 @@ unsafe extern "system" fn notch_wnd_proc(
                     let prev_row = st.hovered_row;
                     let prev_stop = st.hovered_stop;
                     let prev_hide = st.hovered_hide;
+                    let inside = inside_notch(st, x, y);
+                    drag_preview(hwnd, st, inside);
                     update_hover(st, x, y);
                     prev_row != st.hovered_row
                         || prev_stop != st.hovered_stop
@@ -551,8 +590,9 @@ unsafe extern "system" fn notch_wnd_proc(
             track_drag(hwnd, true, false);
             LRESULT(0)
         }
-        windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
             track_drag(hwnd, false, true);
+            notch_button(hwnd, ButtonPhase::Cancel, 0, 0);
             LRESULT(0)
         }
         RESET_POSITIONS => {
@@ -581,6 +621,16 @@ unsafe extern "system" fn notch_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                handle_notch_char(hwnd, ch);
+            }
+            LRESULT(0)
+        }
+        WM_KILLFOCUS => {
+            handle_notch_kill_focus(hwnd);
+            LRESULT(0)
+        }
         WAKE => {
             if let Some(st) = state_slot().lock().as_mut() {
                 st.last_tick = Instant::now();
@@ -600,6 +650,17 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_TIMER => {
             if wparam.0 == TIMER_DRAG {
                 track_drag(hwnd, false, false);
+            } else if wparam.0 == TIMER_HOLD_ID {
+                let chord = HELD_CHORD.load(Ordering::Relaxed);
+                if chord != 0 && !chord_down(chord, |vk| unsafe { GetAsyncKeyState(vk) < 0 }) {
+                    HELD_CHORD.store(0, Ordering::Relaxed);
+                    let _ = unsafe { KillTimer(hwnd, TIMER_HOLD_ID) };
+                    if let Some(st) = state_slot().lock().as_mut() {
+                        st.shared.voice.finish_listening();
+                        st.mic_until = None;
+                        start_animation(hwnd, st);
+                    }
+                }
             } else if wparam.0 == TIMER_ANIM_ID {
                 tick_notch_animation(hwnd);
             } else if wparam.0 == TIMER_POINTER_ID {
@@ -642,7 +703,7 @@ fn keep_notch_always_on_top(hwnd: HWND, force_redraw: bool) {
     let mut needs_redraw = force_redraw;
     let mut hide = false;
     if let Some(st) = state_slot().lock().as_mut() {
-        hide = st.shared.config.read().hide_notch;
+        hide = super::notch_hidden(st);
         needs_redraw |= update_display(st, &display);
     }
     needs_redraw |= sync_visibility(hwnd, hide);
@@ -694,17 +755,50 @@ fn is_cursor_over_interactive(hwnd: HWND) -> bool {
     hit_test_expanded(st, pt.x, pt.y) != NotchHit::None
 }
 
+static PREVIOUS_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+pub(super) fn activate_focus(hwnd: HWND) {
+    unsafe {
+        let previous = GetForegroundWindow();
+        if previous != hwnd {
+            PREVIOUS_WINDOW.store(previous.0 as isize, Ordering::Relaxed);
+        }
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(hwnd);
+    }
+}
+
+pub(super) fn deactivate_focus(hwnd: HWND) {
+    let previous = PREVIOUS_WINDOW.swap(0, Ordering::Relaxed);
+    unsafe {
+        if previous != 0 && GetForegroundWindow() == hwnd {
+            let _ = SetForegroundWindow(HWND(previous as *mut _));
+        }
+    }
+}
+
 pub(super) fn escape_down() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) < 0 }
 }
 
-pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, floating: bool) {
+pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, lift: f32, bottom: bool) {
     let x = (unsafe { GetSystemMetrics(SM_CXSCREEN) } - frame.width() as i32) / 2;
-    let gap = if floating { (FLOATING_GAP * scale).round() as i32 } else { 0 };
-    present_layered(hwnd, x, gap, frame, floating);
+    let gap = (FLOATING_GAP * scale * lift).round() as i32;
+    present_layered(hwnd, x, gap, frame, lift, bottom);
 }
 
-fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, floating: bool) {
+fn bottom_y(top: i32, bottom: i32, height: i32, gap: i32) -> i32 {
+    (bottom - height - gap).max(top)
+}
+
+#[test]
+fn bottom_panel_expands_upward_on_offset_displays() {
+    assert_eq!(bottom_y(0, 1040, 32, 10), 998);
+    assert_eq!(bottom_y(-1080, -40, 300, 20), -360);
+    assert_eq!(bottom_y(100, 400, 340, 10), 100);
+}
+
+fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, lift: f32, bottom: bool) {
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
     let (screen_x, screen_y) = DISPLAY.get()
@@ -746,17 +840,21 @@ fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, fl
         if let Some(pin) = PINS.get().pill {
             let work = buadive_cursor::work_area(&pointer_display());
             (dst_pt.x, dst_pt.y) = pinned_origin(pin, work, w, h);
-        } else if floating {
+        } else if bottom || lift > 0. {
             use windows::Win32::Graphics::Gdi::{
                 GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             };
-            let monitor = MonitorFromPoint(dst_pt, MONITOR_DEFAULTTONEAREST);
+            let monitor = MonitorFromPoint(POINT { x: screen_x + w / 2, y: screen_y }, MONITOR_DEFAULTTONEAREST);
             let mut info = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if GetMonitorInfoW(monitor, &mut info).as_bool() {
-                dst_pt.y += info.rcWork.top - info.rcMonitor.top;
+                if bottom {
+                    dst_pt.y = bottom_y(info.rcWork.top, info.rcWork.bottom, h, screen_y - info.rcMonitor.top);
+                } else {
+                    dst_pt.y += ((info.rcWork.top - info.rcMonitor.top) as f32 * lift).round() as i32;
+                }
             }
         }
         let size = SIZE { cx: w, cy: h };
@@ -871,7 +969,7 @@ fn validate_shortcuts_without_silent_fallbacks() {
 fn hidden_notch_window_stays_alive_and_can_be_shown_again() {
     let hwnd = unsafe {
         CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | windows::Win32::UI::WindowsAndMessaging::WS_EX_NOACTIVATE,
             w!("STATIC"),
             w!("BUADive visibility test"),
             WS_POPUP,
@@ -898,4 +996,9 @@ fn hidden_notch_window_stays_alive_and_can_be_shown_again() {
     assert!(sync_visibility(hwnd, false));
     assert!(visible());
     unsafe { DestroyWindow(hwnd) }.unwrap();
+}
+
+fn handle_notch_click(hwnd: HWND, x: i32, y: i32) {
+    notch_button(hwnd, ButtonPhase::Down, x, y);
+    notch_button(hwnd, ButtonPhase::Up, x, y);
 }

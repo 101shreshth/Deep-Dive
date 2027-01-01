@@ -220,6 +220,8 @@ async fn unreachable_endpoint_blocks_local_launch_with_clear_network_diagnosis()
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
 
     let out = harness
         .run_task("Open Calculator", cfg, None)
@@ -262,6 +264,8 @@ async fn warm_mini_actions_execute_locally_with_zero_model_calls_and_fast_latenc
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
 
     // Seed warm ReadinessCache (simulating an active GUI session where readiness is already verified)
     let account = cfg.account_id(&cfg.provider);
@@ -628,7 +632,7 @@ async fn offline_first_turn_retries_and_recovers_without_desktop_actions() {
     assert!(out.success, "{}", out.summary);
     server.await.unwrap();
     let run = traces.get_run(&out.run_id).unwrap();
-    assert_eq!(run.events.iter().filter(|e| e.title == "Offline retry").count(), 1);
+    assert_eq!(run.events.iter().filter(|e| e.title == "Network retry").count(), 1);
     assert!(!run.events.iter().any(|e| e.kind == TraceEventKind::ToolCall));
     assert!(harness.status().offline_retry.is_none());
 }
@@ -683,6 +687,8 @@ async fn steps_run_after(follow_up: &str) -> (usize, String) {
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
     providers.for_account(cfg.account_id(&cfg.provider)).mark_ready(
         &cfg.provider, cfg.api(), &cfg.model, cfg.reasoning_effort,
         cfg.codex_fast_enabled(),
@@ -754,8 +760,10 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
                 sock.write_all(c1.as_bytes()).await.unwrap();
                 sock.flush().await.unwrap();
                 tokio::time::sleep(Duration::from_millis(60)).await;
+                // Counts as putting something on the canvas, so the `done` below is accepted,
+                // and it only touches the clipboard.
                 let c2 = sse_chunk(
-                    "{\"seq\":2,\"op\":\"hotkey\",\"args\":{\"keys\":\"escape\"}}\n",
+                    "{\"seq\":2,\"op\":\"clipboard_write\",\"args\":{\"text\":\"Two-story house\"}}\n",
                 );
                 sock.write_all(c2.as_bytes()).await.unwrap();
             } else {
@@ -852,4 +860,106 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
             .is_some(),
         "streamed ToolResult must record duration_ms"
     );
+}
+
+#[cfg_attr(target_os = "linux", ignore = "Needs isolated display and session bus")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_switch_hands_over_and_a_relaunch_continues_the_session() {
+    let _desktop = desktop_guard().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let seen = Arc::clone(&requests);
+    let switched = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flip = Arc::clone(&switched);
+
+    let server = tokio::spawn(async move {
+        loop {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut reader = BufReader::new(sock);
+            let body = read_http_request(&mut reader).await;
+            let count = {
+                let mut seen = seen.lock();
+                seen.push(body.clone());
+                seen.len()
+            };
+            // Model B is picked while model A is answering the first request.
+            let reply = if count == 1 {
+                flip.store(true, Ordering::SeqCst);
+                r#"{"steps":[{"tool":"list_apps","args":{"query":"calc"}}]}"#
+            } else if body.contains("[HANDOFF NOTES]") {
+                "NOTES: the user wants the calculator apps listed; the list is read."
+            } else {
+                r#"{"done":"Listed installed calculator apps."}"#
+            };
+            let mut sock = reader.into_inner();
+            let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            sock.write_all(headers.as_bytes()).await.unwrap();
+            sock.write_all(sse_chunk(reply).as_bytes()).await.unwrap();
+            sock.write_all(b"data: [DONE]\n\n").await.unwrap();
+            sock.flush().await.unwrap();
+        }
+    });
+
+    let dir = std::env::temp_dir().join(format!("buadive-chain-e2e-{}", uuid::Uuid::new_v4()));
+    let harness = |dir: &std::path::Path| {
+        let mut executor = ToolExecutor::new(shared_uia(), None, AppCatalog::new_indexed());
+        executor.memory = buadive_core::MemoryStore::in_dir(dir.to_path_buf());
+        let mut harness = AgentHarness::new(ProviderEngine::new(), executor, TraceStore::new(), SteeringHub::new());
+        harness.persist_session = true;
+        harness
+    };
+    let mut cfg = AppConfig::default();
+    cfg.provider = ProviderKind::OpenAiByok;
+    cfg.model = "model-a".into();
+    cfg.reasoning_effort = ReasoningEffort::Low;
+    cfg.byok.openai_base_url = format!("http://{addr}");
+    cfg.byok.openai_api_key = "test-key".into();
+    cfg.animate_cursor = false;
+    cfg.streaming_execution = false;
+    cfg.network_health_monitoring = false;
+
+    let settings_cfg = cfg.clone();
+    let first = harness(&dir).with_live_settings(move || {
+        let mut now = settings_cfg.clone();
+        if switched.load(Ordering::SeqCst) {
+            now.model = "model-b".into();
+        }
+        now
+    });
+    let out = first.run_task("List installed calculator apps", cfg.clone(), None).await.unwrap();
+    assert!(out.success, "{}", out.summary);
+    {
+        let bodies = requests.lock();
+        assert_eq!(bodies.len(), 3, "step, handoff notes, then the new model");
+        // The old model writes the notes on its own conversation.
+        assert!(bodies[1].contains("\"model-a\"") && bodies[1].contains("[HANDOFF NOTES]"));
+        let handed = &bodies[2];
+        assert!(handed.contains("\"model-b\""), "{handed}");
+        assert!(handed.contains("PROVIDER CONTEXT HANDOFF") && handed.contains("▸ list_apps"), "{handed}");
+        assert!(handed.contains("the list is read"), "{handed}");
+    }
+
+    // A new harness stands for a relaunched app.
+    cfg.model = "model-b".into();
+    let relaunched = harness(&dir);
+    let saved = relaunched.load_session().expect("saved session");
+    let mut events = relaunched.hub.subscribe();
+    let input = buadive_core::SteerEvent::text_final("What did I ask you before?", 6);
+    let again = relaunched
+        .run_with_events(input, cfg, None, Some(&saved), &mut events)
+        .await
+        .unwrap();
+    assert!(again.success, "{}", again.summary);
+    {
+        let bodies = requests.lock();
+        let restored = bodies.last().unwrap();
+        assert!(restored.contains("RESTORED SESSION") && restored.contains("List installed calculator apps"), "{restored}");
+    }
+    assert!(dir.join("session-summaries.md").exists());
+    relaunched.forget_session();
+    assert!(relaunched.load_session().is_none());
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(dir);
 }

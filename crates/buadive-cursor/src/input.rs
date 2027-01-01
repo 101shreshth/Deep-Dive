@@ -19,7 +19,7 @@ pub use platform::{independent_score_tap, independent_tap};
 pub use platform::{
     draw_paced, foreground_window_rect, hold_key, hover_point, manage_window_hwnd, mouse_click,
     mouse_drag_cancellable, mouse_drag_drop_tracked, mouse_multi_drag_drop_tracked, mouse_scroll,
-    relative_move, send_hotkey, type_unicode_text, window_tap,
+    relative_move, send_hotkey, shell_covering, type_unicode_text, window_tap,
 };
 
 static SYNTHETIC_POINTER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -137,7 +137,7 @@ impl EaseCurve {
 pub fn ensure_foreground_pointer_allowed(pointer_independent_mode: bool, action: &str) -> Result<()> {
     if pointer_independent_mode {
         return Err(anyhow!(
-            "Pointer-independent mode is enabled: '{}' requires moving the real pointer. Enable foreground pointer gestures in Settings to allow it.",
+            "Pointer-independent mode is enabled: '{}' requires moving the real pointer. To allow it, turn off Keep my mouse free in Settings > Controls.",
             action
         ));
     }

@@ -1,6 +1,6 @@
 # Deep Dive for Windows
 
-[BUADive](https://github.com/AliSharjeell/BUADive) is a desktop assistant by [Ali Sharjeel](https://github.com/AliSharjeell) and contributors that lets you speak or type instructions to an AI that can see and operate your computer. **Deep Dive** builds on [BUADive v5.0.0](https://github.com/AliSharjeell/BUADive/releases/tag/v5.0.0) for Windows. It adds reusable voice and text tasks, a smaller movable pill, on-screen replies you can pin anywhere, and shortcuts that open the ChatGPT and Claude desktop apps. It shows model timings and can adjust reasoning effort while keeping your model fixed. You can choose English-only speech or experimental Roman Hinglish. It adds an ocean pixel-art interface, a wave icon and a dedicated mic button that mutes without stopping the active task. It also simplifies GPU controls and keeps its own settings and releases.
+[BUADive](https://github.com/AliSharjeell/BUADive) is a desktop assistant by [Ali Sharjeel](https://github.com/AliSharjeell) and contributors that lets you speak or type instructions to an AI that can see and operate your computer. **Deep Dive** builds on [BUADive v6.0.1](https://github.com/AliSharjeell/BUADive/releases/tag/v6.0.1) for Windows. It adds reusable voice and text tasks, a smaller movable pill, on-screen replies you can pin anywhere, and shortcuts that open the ChatGPT and Claude desktop apps. It shows model timings and can adjust reasoning effort while keeping your model fixed. You can choose English-only speech or experimental Roman Hinglish. It adds an ocean pixel-art interface, a wave icon and a dedicated mic button that mutes without stopping the active task. It also simplifies GPU controls and keeps its own settings and releases.
 
 **[Download Deep Dive for Windows x64](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe)** · [Release notes](https://github.com/101shreshth/Deep-Dive/releases/latest) · [SHA-256](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe.sha256)
 
@@ -43,6 +43,8 @@ The library is loaded on demand from `%APPDATA%\BUADive-Personal\saved-tasks.jso
 | Action | Control |
 | --- | --- |
 | Speak or mute | Click the resting pill to listen. Click the mic to mute. **Alt + Shift + Space** also toggles listening |
+| Type in the pill | Click the text area of the expanded compact pill. Press Enter to send or Esc to cancel |
+| Change the pill’s position or visibility | In **Settings → Controls**, choose bottom placement, floating mode or speech-only visibility |
 | Stop a task or dismiss a reply | **Esc** or the square Stop button for a running task |
 | Reassign the mic shortcut | Click the shortcut keys beside **Voice** |
 | Move the pill | Drag it |
