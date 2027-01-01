@@ -29,7 +29,10 @@ impl ModelPromptProfile {
         let m = model.trim().to_ascii_lowercase();
         let is_low = matches!(effort, ReasoningEffort::None | ReasoningEffort::Low);
 
-        if m.contains("luna") || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok) && is_low && (m.contains("mini") || m.contains("nano") || m.contains("gpt-6"))) {
+        // A whole word: "gemini" must not count as a "mini" model.
+        let mini = m.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| word == "mini");
+
+        if m.contains("luna") || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok) && is_low && (mini || m.contains("nano") || m.contains("gpt-6"))) {
             return Self {
                 family: ModelFamily::Gpt6LunaLow,
                 label: "GPT-6 Luna Low",
@@ -59,10 +62,10 @@ impl ModelPromptProfile {
         const COMPACT_HINTS: &[&str] = &[
             "qwen", "llava", "internvl", "local", "ollama", "llama", "deepseek",
             "mistral", "gemma", "phi", "kimi", "glm", "holo", "sleight", "free",
-            "flash", "mini", "nano", "lite", "2b", "3b", "4b", "7b", "8b", "9b",
+            "flash", "nano", "lite", "2b", "3b", "4b", "7b", "8b", "9b",
             "14b", "27b", "32b", "35b", "70b",
         ];
-        if COMPACT_HINTS.iter().any(|h| m.contains(h)) {
+        if mini || COMPACT_HINTS.iter().any(|h| m.contains(h)) {
             return Self {
                 family: ModelFamily::LocalVlm,
                 label: "Compact / Open-Weight",
@@ -180,6 +183,8 @@ mod tests {
             (ProviderKind::OpenCode, "opencode/deepseek-v4.1-flash-free", ReasoningEffort::Low, ModelFamily::LocalVlm),
             (ProviderKind::OpenAiByok, "holo4-35b-a3b", ReasoningEffort::Low, ModelFamily::LocalVlm),
             (ProviderKind::OpenAiByok, "sleight-2b", ReasoningEffort::Low, ModelFamily::LocalVlm),
+            (ProviderKind::OpenAiByok, "gemini-2.5-pro", ReasoningEffort::Low, ModelFamily::Standard),
+            (ProviderKind::Antigravity, "gemini-3-pro", ReasoningEffort::High, ModelFamily::Standard),
             (ProviderKind::Codex, "gpt-6-pro", ReasoningEffort::High, ModelFamily::Standard),
         ] {
             let prof = ModelPromptProfile::for_model(&prov, model, effort);

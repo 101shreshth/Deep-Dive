@@ -33,6 +33,11 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
         return Err(anyhow!("empty model response"));
     }
 
+    // 0. A plan followed by a done in the same reply: run the plan.
+    if let Some(plan) = plan_before_done(trimmed) {
+        return Ok(plan);
+    }
+
     // 1. Direct JSON parse (unfenced, with lenient repair fallback for small models)
     let unfenced = strip_outer_fence(trimmed);
     if let Some(val) = parse_json_lenient(unfenced) {
@@ -179,6 +184,44 @@ pub fn extract_decision(raw: &str) -> Result<AgentDecision> {
     ))
 }
 
+/// Some models send a plan and then a `{"done"}` in the same reply (seen with
+/// gpt-6-luna, which drew nothing that way). The done cannot be true before the plan
+/// has run, so the plan wins and the model confirms the result on its next turn.
+fn plan_before_done(text: &str) -> Option<AgentDecision> {
+    // Small models can leave trailing commas or curly quotes in the plan itself.
+    scan_for_plan(text).or_else(|| json_repairs(text).find_map(|fixed| scan_for_plan(&fixed)))
+}
+
+fn scan_for_plan(text: &str) -> Option<AgentDecision> {
+    let mut batch = None;
+    // Steps recovered one by one from a batch with a stray brace.
+    let mut loose = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('{') {
+        rest = &rest[start..];
+        let mut objects = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+        let Some(Ok(value)) = objects.next() else {
+            rest = &rest[1..];
+            continue;
+        };
+        rest = &rest[objects.byte_offset()..];
+        let is_done = value.get("done").is_some() || value.get("tool").and_then(Value::as_str) == Some("done");
+        let is_batch = value.get("steps").or_else(|| value.get("actions")).is_some_and(Value::is_array);
+        match parse_decision_value(&value) {
+            Some(AgentDecision::Steps { thought, steps }) if is_batch && !steps.is_empty() => {
+                batch = Some(AgentDecision::Steps { thought, steps });
+            }
+            Some(AgentDecision::Steps { steps, .. }) => loose.extend(steps),
+            _ if is_done && batch.is_some() => return batch,
+            _ if is_done && !loose.is_empty() && text.contains("\"steps\"") => {
+                return Some(AgentDecision::Steps { thought: None, steps: loose });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn is_placeholder_decision(dec: &AgentDecision) -> bool {
     match dec {
         #[cfg(target_os = "linux")]
@@ -203,24 +246,26 @@ fn strip_outer_fence(s: &str) -> &str {
     t
 }
 
-/// Tries strict JSON first, then repairs common small-model syntax slips
-/// (curly quotes and trailing commas before `}` or `]`) without touching string contents.
+/// Tries strict JSON first, then repairs common small-model syntax slips.
 fn parse_json_lenient(s: &str) -> Option<Value> {
-    if let Ok(val) = serde_json::from_str::<Value>(s) {
-        return Some(val);
-    }
-    let repaired = repair_json_candidate(s);
-    if repaired != s {
-        if let Ok(val) = serde_json::from_str::<Value>(&repaired) {
-            return Some(val);
-        }
-    }
-    None
+    serde_json::from_str(s)
+        .ok()
+        .or_else(|| json_repairs(s).find_map(|fixed| serde_json::from_str(&fixed).ok()))
 }
 
-fn repair_json_candidate(s: &str) -> String {
-    let normalized = s.replace(['\u{201C}', '\u{201D}'], "\"");
-    let bytes = normalized.as_bytes();
+/// Repaired copies of `s`, gentlest first: without trailing commas, then also with curly
+/// quotes straightened. That order keeps curly quotes inside an otherwise valid string.
+fn json_repairs(s: &str) -> impl Iterator<Item = String> {
+    let commas = Some(strip_trailing_commas(s)).filter(|fixed| fixed != s);
+    let quotes = s
+        .contains(['\u{201C}', '\u{201D}'])
+        .then(|| strip_trailing_commas(&s.replace(['\u{201C}', '\u{201D}'], "\"")));
+    commas.into_iter().chain(quotes)
+}
+
+/// Removes commas before `}` or `]` without touching string contents.
+fn strip_trailing_commas(s: &str) -> String {
+    let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut in_str = false;
     let mut esc = false;
@@ -258,7 +303,8 @@ fn repair_json_candidate(s: &str) -> String {
         out.push(b);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or(normalized)
+    // Only ASCII commas were removed, so this is still valid UTF-8.
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 fn is_quiet(value: &Value) -> bool {
@@ -285,17 +331,12 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         let mut steps = Vec::new();
         for item in arr {
             if let Some(sobj) = item.as_object() {
-                if let Some(tool) = sobj
-                    .get("tool")
-                    .or_else(|| sobj.get("action"))
-                    .or_else(|| sobj.get("name"))
-                    .and_then(|v| v.as_str())
-                {
-                    let mut args = sobj
-                        .get("args")
-                        .or_else(|| sobj.get("arguments"))
-                        .cloned()
-                        .unwrap_or_else(|| Value::Object(Default::default()));
+                // Small models also name the tool `action` or `name`.
+                let named = ["tool", "action", "name"]
+                    .into_iter()
+                    .find_map(|key| Some((key, sobj.get(key)?.as_str()?)));
+                if let Some((tool_key, tool)) = named {
+                    let mut args = step_args(sobj, tool_key);
                     // The flag may sit beside the steps or the args instead of inside the args.
                     if tool.trim() == "done" && (quiet || is_quiet(item)) {
                         if let Some(args) = args.as_object_mut() {
@@ -342,10 +383,7 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
                 .to_string();
             return Some(AgentDecision::Done { thought, summary, quiet });
         }
-        let args = obj
-            .get("args")
-            .cloned()
-            .unwrap_or_else(|| Value::Object(Default::default()));
+        let args = step_args(obj, "tool");
         return Some(AgentDecision::Steps {
             thought,
             steps: vec![PlannedStep {
@@ -375,6 +413,20 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     }
 
     None
+}
+
+/// A step's `args` (or `arguments`), or, when the model wrote them flat beside the tool,
+/// those fields without the one that named the tool.
+fn step_args(step: &serde_json::Map<String, Value>, tool_key: &str) -> Value {
+    step.get("args").or_else(|| step.get("arguments")).cloned().unwrap_or_else(|| {
+        Value::Object(
+            step.iter()
+                .filter(|(key, _)| key.as_str() != tool_key)
+                .filter(|(key, _)| !matches!(key.as_str(), "tool" | "op" | "seq" | "thought" | "plan"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        )
+    })
 }
 
 fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
@@ -409,10 +461,7 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
             .and_then(|v| v.as_str())
         {
             let tool = op.trim().to_string();
-            let args = obj
-                .get("args")
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Default::default()));
+            let args = step_args(obj, "tool");
             steps.push(PlannedStep { tool, args });
         } else if let Some(done) = obj.get("done").and_then(|v| v.as_str()) {
             steps.push(PlannedStep {
@@ -441,6 +490,30 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_wins_over_a_done_sent_with_it() {
+        let plan = r#"{"steps":[{"tool":"click","args":{"name":"Rectangle"}},{"tool":"drag","args":{"from_x":1,"from_y":2,"to_x":3,"to_y":4}}]}"#;
+        for reply in [
+            format!(r#"{plan} /analysis {{"done":"Created the diagram."}}"#),
+            format!(r#"{plan}{{"done":"Drew it."}}"#),
+            format!("{plan}\n\u{5929}\u{5929} waswo\n\n{{\"done\":\"Added it.\"}}"),
+        ] {
+            let AgentDecision::Steps { steps, .. } = extract_decision(&reply).unwrap() else { panic!("{reply}") };
+            assert_eq!(steps.iter().map(|s| s.tool.as_str()).collect::<Vec<_>>(), ["click", "drag"]);
+        }
+        // One brace too many inside the batch: the steps are still recovered.
+        let broken = r#"{"steps":[{"tool":"draw_strokes","args":{"shapes":[]}}},{"tool":"screenshot","args":{}}]} ( {"done":"Made it."}"#;
+        let AgentDecision::Steps { steps, .. } = extract_decision(broken).unwrap() else { panic!() };
+        assert_eq!(steps[0].tool, "draw_strokes");
+        let flat = r#"{"steps":[{"tool":"click","name":"Rectangle"},{"tool":"drag","from_x":1,"to_x":2}]}"#;
+        let AgentDecision::Steps { steps, .. } = extract_decision(flat).unwrap() else { panic!() };
+        assert_eq!(steps[0].args["name"], "Rectangle");
+        assert_eq!(steps[1].args["from_x"], 1);
+        // A done alone, or after prose, is still a done.
+        assert!(matches!(extract_decision(r#"Looks good. {"done":"It is 42"}"#).unwrap(), AgentDecision::Done { .. }));
+        assert!(matches!(extract_decision(r#"{"steps":[{"tool":"done","args":{"summary":"Ok"}}]}"#).unwrap(), AgentDecision::Done { .. }));
+    }
 
     #[test]
     fn a_reply_can_be_marked_as_already_visible() {

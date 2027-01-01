@@ -120,6 +120,9 @@ pub async fn run_cli_turn_with_opts(
                 "--effort".into(),
                 crate::claude_stream::claude_effort_arg(req.effort).into(),
             ]);
+            if let Some(settings) = crate::claude_stream::claude_settings_file(req.effort) {
+                args.extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
+            }
             if !req.model.is_empty() && req.model != "default" {
                 args.push("--model".into());
                 args.push(req.model.clone());
@@ -331,6 +334,7 @@ pub async fn run_cli_turn_with_opts(
         raw_text,
         thoughts,
         elapsed_ms: started.elapsed().as_millis() as u64,
+        context: None,
     })
 }
 
@@ -346,11 +350,11 @@ pub async fn run_byok_turn(
         .build()?;
 
     let raw_text = match kind {
-        ProviderKind::FreebuffByok => crate::freebuff::send(byok, req, &[]).await?.0,
+        ProviderKind::FreebuffByok => crate::byok::freebuff::send(byok, req, &[]).await?.0,
         ProviderKind::OpenAiByok => {
-            let base = crate::byok::normalize_openai_base(&byok.openai_base_url);
-            let key = crate::byok::clean_bearer_key(&byok.openai_api_key);
-            if key.is_empty() && !crate::byok::is_local_loopback_url(&base) {
+            let base = crate::byok::client::openai_base(&byok.openai_base_url);
+            let key = crate::byok::client::clean_bearer_key(&byok.openai_api_key);
+            if key.is_empty() && !crate::byok::client::is_local_loopback_url(base) {
                 return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
             }
             let user_content = if req.images.is_empty() {
@@ -372,21 +376,21 @@ pub async fn run_byok_turn(
                     { "role": "user", "content": user_content }
                 ]
             });
-            if !crate::byok::is_openai_reasoning_model(&req.model) {
+            if !crate::byok::client::is_openai_reasoning_model(&req.model) {
                 body["temperature"] = json!(0.1);
             }
             let mut request = http
                 .post(format!("{}/chat/completions", base))
-                .header("User-Agent", crate::byok::buadive_user_agent())
+                .header("User-Agent", crate::byok::client::buadive_user_agent())
                 .json(&body);
             if !key.is_empty() {
                 request = request.bearer_auth(key);
             }
-            if crate::byok::is_opencode_gateway(&base) {
+            if crate::byok::client::is_opencode_gateway(base) {
                 request = request.header("x-opencode-session", format!("ses_{}", uuid::Uuid::new_v4().simple()));
             }
             let resp = request.send().await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
+            let resp: Value = crate::byok::client::ensure_success(resp, key).await?.json().await?;
             resp.pointer("/choices/0/message/content")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
@@ -431,19 +435,19 @@ pub async fn run_byok_turn(
                 .json(&body)
                 .send()
                 .await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
+            let resp: Value = crate::byok::client::ensure_success(resp, key).await?.json().await?;
             resp.pointer("/content/0/text")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string()
         }
         ProviderKind::GeminiByok => {
-            let key = crate::byok::clean_api_key(&byok.gemini_api_key);
+            let key = crate::byok::client::clean_api_key(&byok.gemini_api_key);
             if key.is_empty() {
                 return Err(anyhow!("Gemini API key is empty — set it in Settings"));
             }
-            let base = crate::byok::normalize_gemini_base(&byok.gemini_base_url);
-            let model = crate::byok::normalize_gemini_model(&req.model);
+            let base = crate::byok::client::normalize_gemini_base(&byok.gemini_base_url);
+            let model = crate::byok::client::normalize_gemini_model(&req.model);
             let mut parts = vec![json!({ "text": req.prompt })];
             for img in &req.images {
                 parts.push(json!({
@@ -456,7 +460,7 @@ pub async fn run_byok_turn(
             let body = json!({
                 "system_instruction": { "parts": [{ "text": req.system_prompt }] },
                 "contents": [{ "role": "user", "parts": parts }],
-                "generationConfig": crate::byok::gemini_generation_config(&model, req.effort)
+                "generationConfig": crate::byok::client::gemini_generation_config(&model, req.effort)
             });
             let url = format!(
                 "{}/v1beta/models/{}:generateContent",
@@ -470,8 +474,8 @@ pub async fn run_byok_turn(
                 .json(&body)
                 .send()
                 .await?;
-            let resp: Value = crate::byok::ensure_success(resp, key).await?.json().await?;
-            crate::byok::extract_gemini_non_stream_text(&resp)
+            let resp: Value = crate::byok::client::ensure_success(resp, key).await?.json().await?;
+            crate::byok::client::extract_gemini_non_stream_text(&resp)
         }
         _ => return Err(anyhow!("not a BYOK provider")),
     };
@@ -480,6 +484,7 @@ pub async fn run_byok_turn(
         raw_text,
         thoughts: String::new(),
         elapsed_ms: started.elapsed().as_millis() as u64,
+        context: None,
     })
 }
 
@@ -505,14 +510,14 @@ pub async fn test_byok_connection(
 
     match kind {
         ProviderKind::OpenAiByok => {
-            let base = crate::byok::normalize_openai_base(&byok.openai_base_url);
-            let key = crate::byok::clean_bearer_key(&byok.openai_api_key);
-            if key.is_empty() && !crate::byok::is_local_loopback_url(&base) {
+            let base = crate::byok::client::openai_base(&byok.openai_base_url);
+            let key = crate::byok::client::clean_bearer_key(&byok.openai_api_key);
+            if key.is_empty() && !crate::byok::client::is_local_loopback_url(base) {
                 return Err(anyhow!("Enter an OpenAI API key first"));
             }
             let mut req_models = http
                 .get(format!("{}/models", base))
-                .header("User-Agent", crate::byok::buadive_user_agent());
+                .header("User-Agent", crate::byok::client::buadive_user_agent());
             if !key.is_empty() {
                 req_models = req_models.bearer_auth(key);
             }
@@ -537,23 +542,23 @@ pub async fn test_byok_connection(
                     "model": ping_model,
                     "messages": [{ "role": "user", "content": "ok" }]
                 });
-                if crate::byok::is_openai_reasoning_model(ping_model) {
+                if crate::byok::client::is_openai_reasoning_model(ping_model) {
                     ping_body["max_completion_tokens"] = json!(16);
                 } else {
                     ping_body["max_tokens"] = json!(16);
                 }
                 let mut ping = http
                     .post(format!("{}/chat/completions", base))
-                    .header("User-Agent", crate::byok::buadive_user_agent())
+                    .header("User-Agent", crate::byok::client::buadive_user_agent())
                     .json(&ping_body);
                 if !key.is_empty() {
                     ping = ping.bearer_auth(key);
                 }
-                if crate::byok::is_opencode_gateway(&base) {
+                if crate::byok::client::is_opencode_gateway(base) {
                     ping = ping.header("x-opencode-session", format!("ses_{}", uuid::Uuid::new_v4().simple()));
                 }
                 let r2 = ping.send().await?;
-                crate::byok::ensure_success(r2, key).await?;
+                crate::byok::client::ensure_success(r2, key).await?;
                 return Ok(format!("Connected · {}ms ({})", started.elapsed().as_millis(), ping_model));
             }
             let body = redact_secret(&resp.text().await.unwrap_or_default(), key);
@@ -595,15 +600,15 @@ pub async fn test_byok_connection(
             Err(anyhow!("HTTP {} · {}", status.as_u16(), body.chars().take(120).collect::<String>()))
         }
         ProviderKind::FreebuffByok => {
-            crate::freebuff::probe(byok, model).await?;
+            crate::byok::freebuff::probe(byok, model).await?;
             Ok(format!("Connected · {}ms", started.elapsed().as_millis()))
         }
         ProviderKind::GeminiByok => {
-            let key = crate::byok::clean_api_key(&byok.gemini_api_key);
+            let key = crate::byok::client::clean_api_key(&byok.gemini_api_key);
             if key.is_empty() {
                 return Err(anyhow!("Enter a Gemini API key first"));
             }
-            let base = crate::byok::normalize_gemini_base(&byok.gemini_base_url);
+            let base = crate::byok::client::normalize_gemini_base(&byok.gemini_base_url);
             let url = format!("{}/v1beta/models", base);
             let resp = http
                 .get(&url)
@@ -613,7 +618,7 @@ pub async fn test_byok_connection(
                 .await
                 .with_context(|| format!("Failed to reach {}/v1beta/models", base))?;
             let status = resp.status();
-            let model = crate::byok::normalize_gemini_model(model);
+            let model = crate::byok::client::normalize_gemini_model(model);
             if status.is_success() || (matches!(status.as_u16(), 404 | 405) && !model.is_empty()) {
                 let count = if status.is_success() {
                     let json: Value = resp.json().await.unwrap_or(Value::Null);
@@ -631,7 +636,7 @@ pub async fn test_byok_connection(
                         .header("x-goog-api-key", key)
                         .json(&json!({
                             "contents": [{ "role": "user", "parts": [{ "text": "Reply with OK." }] }],
-                            "generationConfig": crate::byok::gemini_generation_config(&model, ReasoningEffort::Low)
+                            "generationConfig": crate::byok::client::gemini_generation_config(&model, ReasoningEffort::Low)
                         }))
                         .send()
                         .await
@@ -642,7 +647,7 @@ pub async fn test_byok_connection(
                                 anyhow!("The key works, but {model} did not answer: {e:#}")
                             }
                         })?;
-                    crate::byok::ensure_success(resp, key)
+                    crate::byok::client::ensure_success(resp, key)
                         .await
                         .with_context(|| format!("The key works, but {model} did not answer"))?;
                     return Ok(format!("Connected · {model} answered in {}ms", asked.elapsed().as_millis()));

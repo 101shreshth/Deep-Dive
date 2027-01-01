@@ -21,6 +21,48 @@ struct ByokSession {
     turns: Vec<(String, String)>,
 }
 
+/// Accept a gateway root or a pasted `/chat/completions` or `/models` endpoint consistently
+/// across probes and turns, so neither ever becomes a doubled path.
+pub(crate) fn openai_base(raw: &str) -> &str {
+    if raw.trim().is_empty() {
+        return "https://api.openai.com/v1";
+    }
+    let base = raw.trim().trim_end_matches('/');
+    let base = ["/chat/completions", "/models"]
+        .iter()
+        .find_map(|suffix| strip_suffix_ignoring_case(base, suffix))
+        .map_or(base, |root| root.trim_end_matches('/'));
+    match base {
+        "https://1endpoint.dev" | "https://1endpoint.dev/v1" => "https://1endpoint.dev/api/v1",
+        _ => base,
+    }
+}
+
+/// `text` without an ASCII `suffix` in any case. Compares bytes, because slicing the text
+/// at that length panics when the cut falls inside a multi-byte character.
+fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str> {
+    let cut = text.len().checked_sub(suffix.len())?;
+    // A match starts the tail with the ASCII byte, so `cut` is a character boundary.
+    text.as_bytes()[cut..].eq_ignore_ascii_case(suffix.as_bytes()).then(|| &text[..cut])
+}
+
+#[test]
+fn normalize_custom_chat_endpoints() {
+    assert_eq!(openai_base("  "), "https://api.openai.com/v1");
+    assert_eq!(openai_base("/chat/completions"), "");
+    for raw in ["https://1endpoint.dev/", "https://1endpoint.dev/v1", " https://1endpoint.dev/api/v1/chat/completions/ "] {
+        assert_eq!(openai_base(raw), "https://1endpoint.dev/api/v1");
+    }
+    assert_eq!(openai_base("https://example.com/proxy/v1/"), "https://example.com/proxy/v1");
+    assert_eq!(openai_base("https://openrouter.ai/api/v1/Chat/Completions/"), "https://openrouter.ai/api/v1");
+    assert_eq!(openai_base("https://api.groq.com/openai/v1/models"), "https://api.groq.com/openai/v1");
+    // A suffix-sized cut inside "é" must not panic.
+    assert_eq!(openai_base("https://example.com/é/12345"), "https://example.com/é/12345");
+    assert_eq!(normalize_gemini_base("https://example.com/é/1"), "https://example.com/é/1");
+    assert_eq!(normalize_gemini_model("gemini-é"), "gemini-é");
+    assert_eq!(normalize_gemini_model("abcdefé"), "abcdefé");
+}
+
 /// OpenCode's gateway (zen/go) routes by a stable per-conversation session header.
 pub(crate) fn is_opencode_gateway(base: &str) -> bool {
     reqwest::Url::parse(base)
@@ -52,13 +94,13 @@ pub(crate) fn clean_bearer_key(raw: &str) -> &str {
     }
 }
 
-/// True when a custom base URL points to localhost / loopback (e.g. Ollama, LM Studio),
+/// True when a custom base URL points to this machine (e.g. Ollama, LM Studio),
 /// where no API key is required.
 pub(crate) fn is_local_loopback_url(base: &str) -> bool {
     reqwest::Url::parse(base)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
-        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]"))
+        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" | "[::1]"))
 }
 
 /// True for the official OpenAI API host.
@@ -75,23 +117,6 @@ fn should_send_openai_reasoning_effort(base: &str, effort: ReasoningEffort) -> b
     effort != ReasoningEffort::None || is_official_openai_base(base) || is_local_loopback_url(base)
 }
 
-/// Normalizes an OpenAI-compatible base URL so pasting `.../chat/completions` or `.../models`
-/// or trailing slashes never produces double paths like `/chat/completions/chat/completions`.
-pub(crate) fn normalize_openai_base(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return "https://api.openai.com/v1".to_string();
-    }
-    for suffix in ["/chat/completions", "/models"] {
-        if trimmed.len() > suffix.len()
-            && trimmed[trimmed.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
-            return trimmed[..trimmed.len() - suffix.len()].trim_end_matches('/').to_string();
-        }
-    }
-    trimmed.to_string()
-}
-
 /// Normalizes a Gemini base URL so pasting `.../v1beta` or `.../v1beta/models` never
 /// produces double `/v1beta/v1beta/models/...` paths.
 pub(crate) fn normalize_gemini_base(raw: &str) -> String {
@@ -99,23 +124,21 @@ pub(crate) fn normalize_gemini_base(raw: &str) -> String {
     if trimmed.is_empty() {
         return "https://generativelanguage.googleapis.com".to_string();
     }
-    for suffix in ["/v1beta/models", "/v1beta", "/v1/models", "/v1"] {
-        if trimmed.len() > suffix.len()
-            && trimmed[trimmed.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
-            return trimmed[..trimmed.len() - suffix.len()].trim_end_matches('/').to_string();
-        }
-    }
-    trimmed.to_string()
+    ["/v1beta/models", "/v1beta", "/v1/models", "/v1"]
+        .iter()
+        .find_map(|suffix| strip_suffix_ignoring_case(trimmed, suffix))
+        .map_or(trimmed, |root| root.trim_end_matches('/'))
+        .to_string()
 }
 
 /// Strips an accidental leading `models/` prefix copied from Gemini's model list.
 pub(crate) fn normalize_gemini_model(raw: &str) -> String {
     let trimmed = raw.trim();
-    if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("models/") {
-        trimmed[7..].trim().to_string()
-    } else {
-        trimmed.to_string()
+    match trimmed.get(..7) {
+        Some(prefix) if trimmed.len() > 7 && prefix.eq_ignore_ascii_case("models/") => {
+            trimmed[7..].trim().to_string()
+        }
+        _ => trimmed.to_string(),
     }
 }
 
@@ -255,7 +278,7 @@ impl WarmByokClient {
                 self.send_openai(byok, &req, &empty, &session, None).await?
             }
             ProviderKind::AnthropicByok => self.send_anthropic(byok, &req, &empty, None).await?,
-            ProviderKind::FreebuffByok => crate::freebuff::send(byok, &req, &empty).await?,
+            ProviderKind::FreebuffByok => crate::byok::freebuff::send(byok, &req, &empty).await?,
             ProviderKind::GeminiByok => self.send_gemini(byok, &req, &empty, None).await?,
             _ => return Err(anyhow!("not a BYOK provider")),
         };
@@ -296,7 +319,7 @@ impl WarmByokClient {
                 ProviderKind::AnthropicByok => {
                     self.send_anthropic(byok, req, &history, delta_tx.as_ref()).await
                 }
-                ProviderKind::FreebuffByok => crate::freebuff::send(byok, req, &history).await,
+                ProviderKind::FreebuffByok => crate::byok::freebuff::send(byok, req, &history).await,
                 ProviderKind::GeminiByok => {
                     self.send_gemini(byok, req, &history, delta_tx.as_ref()).await
                 }
@@ -331,6 +354,7 @@ impl WarmByokClient {
             raw_text,
             thoughts,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            context: None,
         })
     }
 
@@ -342,9 +366,9 @@ impl WarmByokClient {
         session_id: &str,
         delta_tx: Option<&mpsc::UnboundedSender<TurnDelta>>,
     ) -> Result<(String, String)> {
-        let base = normalize_openai_base(&byok.openai_base_url);
+        let base = openai_base(&byok.openai_base_url);
         let key = clean_bearer_key(&byok.openai_api_key);
-        if key.is_empty() && !is_local_loopback_url(&base) {
+        if key.is_empty() && !is_local_loopback_url(base) {
             return Err(anyhow!("OpenAI API key is empty — set it in Settings"));
         }
 
@@ -1798,15 +1822,6 @@ mod tests {
 
     #[test]
     fn normalizes_openai_and_gemini_urls_keys_and_models() {
-        assert_eq!(normalize_openai_base(""), "https://api.openai.com/v1");
-        assert_eq!(
-            normalize_openai_base("https://openrouter.ai/api/v1/chat/completions/"),
-            "https://openrouter.ai/api/v1"
-        );
-        assert_eq!(
-            normalize_openai_base("https://api.groq.com/openai/v1/models"),
-            "https://api.groq.com/openai/v1"
-        );
         assert_eq!(normalize_gemini_base(""), "https://generativelanguage.googleapis.com");
         assert_eq!(
             normalize_gemini_base("https://generativelanguage.googleapis.com/v1beta/"),
@@ -1823,6 +1838,7 @@ mod tests {
         assert_eq!(clean_bearer_key("'bearer sk-abc123'"), "sk-abc123");
         assert!(is_local_loopback_url("http://127.0.0.1:11434/v1"));
         assert!(is_local_loopback_url("http://localhost:1234/v1"));
+        assert!(is_local_loopback_url("http://0.0.0.0:8080/v1"));
         assert!(!is_local_loopback_url("https://api.openai.com/v1"));
         assert!(is_openai_reasoning_model("openai/gpt-5.4-mini"));
         assert!(is_openai_reasoning_model("o3-mini"));

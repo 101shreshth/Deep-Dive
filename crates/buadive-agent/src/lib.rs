@@ -8,6 +8,7 @@ mod linux_blocks;
 mod linux_gameplay;
 mod search;
 mod agenda;
+mod route_watch;
 mod local;
 #[cfg(target_os = "linux")]
 mod jev_navigation;
@@ -22,6 +23,7 @@ pub mod fixture;
 pub mod gate;
 pub mod harness;
 pub mod lens_flow;
+mod point;
 pub mod model_profile;
 pub mod numbers;
 pub mod observer;
@@ -31,6 +33,7 @@ pub mod prompt;
 pub mod reflex_guard;
 pub mod sandbox;
 pub mod settle;
+pub mod stream_shadow;
 pub mod task_record;
 pub mod thought_spec;
 pub mod tictactoe;
@@ -38,6 +41,7 @@ pub mod verify;
 
 pub use arena::{run_dive_arena, ArenaReport, ArenaScenarioOutcome};
 pub use executor::{ExecutedAction, ToolExecutor};
+pub use agenda::PausedTaskStatus;
 pub use harness::{AgentHarness, AgentRunOutcome, LiveStatus, SessionTurn};
 pub use prompt::system_prompt;
 pub use sandbox::{
@@ -45,3 +49,6 @@ pub use sandbox::{
     TestCaseResult, TestMode,
 };
 pub use task_record::TaskRecord;
+
+mod session_chain;
+mod session_recall;
