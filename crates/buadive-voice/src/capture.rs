@@ -2010,6 +2010,9 @@ fn standby_allows_only_scoped_controls() {
     for text in ["stop", "stop listening", "open the app", "quiet mode", "hide output and stop listening"] {
         assert_eq!(monitor_action(text, true, || true), Ignore, "{text}");
     }
+    assert_eq!(monitor_action("Hey, Dave.", true, || true), Wake(String::new()));
+    assert_eq!(monitor_action("Hey, Dave.", false, || true), Ignore, "playback cannot wake");
+    assert_eq!(monitor_action("Hey, Dave.", true, || false), Ignore, "speaker rejected");
     let request = "Hey Dive, what does this mean?";
     assert_eq!(monitor_action(request, false, || true), Ignore, "playback cannot wake");
     assert_eq!(monitor_action(request, true, || false), Ignore, "speaker rejected");
@@ -2082,6 +2085,12 @@ fn is_cancel_command(text: &str) -> bool {
     let prefixes = ["okay ", "ok ", "hey ", "no ", "wait ", "please ", "just "].into_iter();
     #[cfg(any(windows, target_os = "linux"))]
     let prefixes = prefixes.chain(["skydive ", "sky dive ", "bua dive ", "buadive ", "dive ", "hej ", "nej "]);
+    // "Hey Dave, stop" is "Hey Dive, stop" misheard.
+    if let Some(rest) = command.strip_prefix("hey ").and_then(|rest| {
+        crate::steerer::MISHEARD_DIVE_AS_A_NAME.iter().find_map(|name| rest.strip_prefix(name)?.strip_prefix(' '))
+    }) {
+        command = rest;
+    }
     while let Some(rest) = prefixes.clone().find_map(|p| command.strip_prefix(p)) {
         command = rest.trim_start();
     }
@@ -2107,6 +2116,7 @@ fn natural_stop_phrases_cancel_but_other_uses_of_stop_do_not() {
     for text in ["Hey Dive, stop!", "Dive, cancel that.", "Hey Skydive, stop!"] {
         assert!(is_cancel_command(text), "{text}");
     }
+    assert!(is_cancel_command("Hey Dave, stop!") && !is_cancel_command("Hey Dave, stop the music"));
     for text in ["Wait!", "Never mind.", "Don't do that", "Stop everything"] {
         assert_eq!(is_cancel_command(text), cfg!(target_os = "linux"), "{text}");
     }
@@ -2183,6 +2193,8 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(!is_filler_noise("Yo what does this mean?"));
     assert!(!is_filler_noise("What's this?"));
     assert!(is_filler_noise("Yo, uh, what..."));
+    for text in ["Hey Dive.", "Hey, Dave."] { assert!(is_filler_noise(text), "{text}"); }
+    for text in ["Hey Dive, pause", "Hey Dave, open YouTube", "Dave"] { assert!(!is_filler_noise(text), "{text}"); }
     assert!(!is_filler_noise("Open Google Docs"));
     assert!(is_filler_noise("Ну, эм"));
     assert!(!is_filler_noise("Да."));
@@ -2192,7 +2204,8 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
 }
 
 fn is_filler_noise(text: &str) -> bool {
-    !crate::steerer::has_actionable_text(text)
+    // "Hey Dive" on its own asks for the microphone, which is already on here. It is not a task.
+    !crate::steerer::has_actionable_text(text) || crate::steerer::hey_dive(text).is_some_and(|request| request.is_empty())
 }
 
 /// Live diagnostic probe for `buadive test-mic`: opens default WASAPI input, records `duration_ms`,

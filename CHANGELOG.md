@@ -7,6 +7,8 @@
 - The mic button keeps its place when Stop appears. A muted mic is amber and crossed out, and the pill says "Muted" while it works.
 - Unmuting keeps the words you say while the speech model loads.
 - Fixed "Hey Dive" and the held shortcut, which v6.1.0 ignored.
+- "Hey Dive" also works when it is misheard as "Hey Dave", "Hey Dove" or something similar. Small talk such as "Hey Dave, how are you?" is ignored.
+- Saying only "Hey Dive" while the microphone is already on no longer starts a task.
 - Saying "Please stop listening" only mutes. It used to cancel the task too, because "Please stop" was heard first.
 - "Hey Dive, stop" cancels the task on Windows.
 - Spoken corrections such as "Actually, use Chrome" and "Wait, make it shorter" now change the running task. They used to end it as "Paused and held".

@@ -61,13 +61,17 @@ fn windows_voice(phrase: &str) -> Result<Vec<f32>> {
     let mut samples = vec![0.; 4096];
     samples.extend(bytes.chunks_exact(2).map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) / 32768.));
     samples.resize(samples.len() + 24000, 0.);
-    // A real microphone is never fully silent. The speech model hears "Okay." in digital silence.
+    add_room_noise(&mut samples);
+    Ok(samples)
+}
+
+/// A real microphone is never fully silent. The speech model hears "Okay." in digital silence.
+fn add_room_noise(samples: &mut [f32]) {
     let mut seed = 1u32;
-    for sample in &mut samples {
+    for sample in samples {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         *sample += (seed as f32 / u32::MAX as f32 - 0.5) * 0.002;
     }
-    Ok(samples)
 }
 
 /// Speaks `phrase` in real time to the production loop. `react` sees each event and the engine.
@@ -194,6 +198,30 @@ fn saying_stop_listening_keeps_the_task_loopback() -> Result<()> {
         cancelled.push(at.lock().is_some());
     }
     assert_eq!(cancelled, [false, false, false, true, true, false, false]);
+    Ok(())
+}
+
+/// Prints what the speech model makes of each 16 kHz mono WAV in BUADIVE_WAKE_WAV_DIR, and whether it would wake.
+#[test]
+#[ignore = "Requires installed local STT and a folder of recordings. No mic, speakers or network."]
+fn wake_phrase_survey() -> Result<()> {
+    let mut stt = TranscribeEngine::load_for_voice(&voice())?;
+    let mut files = std::fs::read_dir(std::env::var("BUADIVE_WAKE_WAV_DIR")?)?
+        .map(|entry| Ok(entry?.path())).collect::<Result<Vec<_>>>()?;
+    files.sort();
+    for file in files.iter().filter(|f| f.extension().is_some_and(|e| e == "wav")) {
+        let bytes = std::fs::read(file)?;
+        let data = bytes.windows(4).position(|w| w == b"data").map_or(44, |at| at + 8);
+        let mut pcm = vec![0.; 4096];
+        pcm.extend(bytes[data..].chunks_exact(2).map(|p| f32::from(i16::from_le_bytes([p[0], p[1]])) / 32768.));
+        pcm.resize(pcm.len() + 24000, 0.);
+        add_room_noise(&mut pcm);
+        stt.reset();
+        for block in pcm.chunks_exact(512) { let _ = stt.feed_voiced(block, true); }
+        let heard = stt.finalize()?;
+        println!("[WAKE] {}\t{}\t{}", file.file_stem().unwrap().to_string_lossy(),
+            crate::steerer::hey_dive(&heard).is_some(), heard.trim());
+    }
     Ok(())
 }
 
