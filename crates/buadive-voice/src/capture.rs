@@ -1351,6 +1351,7 @@ fn run_continuous_listening(
                                     }
                                     if let Some(lv) = last_voiced_ms {
                                         ev = ev.with_last_voiced_ms(lv);
+                                        ev.spoken_at = Some(session_clock + Duration::from_millis(lv));
                                     }
                                     #[cfg(target_os = "linux")]
                                     { ev.queued_epoch = Some(speech_epoch); }
@@ -1412,6 +1413,7 @@ fn run_continuous_listening(
                                     }
                                     if let Some(lv) = last_voiced_ms {
                                         ev = ev.with_last_voiced_ms(lv);
+                                        ev.spoken_at = Some(session_clock + Duration::from_millis(lv));
                                     }
                                     #[cfg(target_os = "linux")]
                                     partials.send_partial(ev, speech_epoch);
@@ -1593,6 +1595,7 @@ fn run_continuous_listening(
                         }
                         if let Some(lv) = last_voiced_ms {
                             ev = ev.with_last_voiced_ms(lv);
+                            ev.spoken_at = Some(session_clock + Duration::from_millis(lv));
                         }
                         #[cfg(target_os = "linux")]
                         partials.send_final(ev, speech_epoch);

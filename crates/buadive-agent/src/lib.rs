@@ -23,6 +23,7 @@ pub mod fixture;
 pub mod gate;
 pub mod harness;
 pub mod lens_flow;
+pub mod loop_time;
 mod effort;
 mod point;
 pub mod model_profile;

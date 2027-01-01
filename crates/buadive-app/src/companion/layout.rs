@@ -191,6 +191,17 @@ pub fn navigation(s: &CompanionState) -> El {
         )
         .child(
             item(
+                "mobile-benchmark",
+                "Benchmark",
+                !s.menu_open && s.tab == ActiveTab::Benchmark,
+            )
+            .on_press(|s: &mut CompanionState| {
+                s.menu_open = false;
+                s.open_benchmark();
+            }),
+        )
+        .child(
+            item(
                 "mobile-settings",
                 "Settings",
                 !s.menu_open && s.tab == ActiveTab::Models,

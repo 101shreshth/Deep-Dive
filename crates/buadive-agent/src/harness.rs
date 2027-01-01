@@ -198,6 +198,8 @@ pub struct AgentRunOutcome {
     cancel_epoch: u64,
     pub task_record: Option<TaskRecord>,
     pub total_ms: u64,
+    /// The whole loop, unless it was stopped or nothing was asked.
+    pub timing: Option<crate::loop_time::LoopTiming>,
     /// A model picked in settings took over during this run.
     pub switched_mid_task: bool,
     /// How full the live provider conversation is, when reported.
@@ -310,6 +312,7 @@ impl AgentHarness {
             cancel_epoch: 0,
             task_record: None,
             total_ms: 0,
+            timing: None,
             switched_mid_task: false,
             context: None,
             live: None,
@@ -528,7 +531,9 @@ impl AgentHarness {
         resume: Option<&AgentRunOutcome>, steer_rx: &mut tokio::sync::broadcast::Receiver<SteerEvent>,
     ) -> Result<AgentRunOutcome> {
         let started = Instant::now();
-        let steer_rx = &mut SteerQueue { rx: steer_rx, hub: self.hub.clone() };
+        let steer_rx = &mut SteerQueue {
+            rx: steer_rx, hub: self.hub.clone(), utterance: input.utterance, spoken_at: input.spoken_at,
+        };
         input.text = input.text.trim().to_string();
         // Work on this run's copy only. Keep the saved model and manual effort unchanged.
         let mut cfg = cfg;
@@ -6605,6 +6610,32 @@ impl AgentHarness {
             total_ms,
             Some(final_summary.clone()),
         );
+        let timing = (!self.hub.is_cancelled() && !silent && !input.text.is_empty()).then(|| {
+            let (mut ready, mut first_action) = (None, None);
+            self.traces.update_attempt(&run_id, attempt_id, |s| (ready, first_action) = (s.planner_request_ms, s.native_input_ms));
+            // Work may begin before the sentence ends, so the clock can start during the run.
+            let spoken = steer_rx.spoken_at;
+            let hearing_ms = spoken.map_or(0, |at| started.saturating_duration_since(at).as_millis() as u64);
+            let early_ms = spoken.map_or(0, |at| at.saturating_duration_since(started).as_millis() as u64);
+            let since_request = |ms: u64| (ms + hearing_ms).saturating_sub(early_ms);
+            crate::loop_time::LoopTiming {
+                at: chrono::Utc::now().timestamp(),
+                provider: cfg.provider.id().into(),
+                model: cfg.model.clone(),
+                effort: cfg.reasoning_effort.as_str().into(),
+                benchmark: false,
+                spoken: spoken.is_some(),
+                success: final_success,
+                steps: steps_taken,
+                model_calls: model_calls_count,
+                hearing_ms,
+                ready_ms: ready.unwrap_or(0).saturating_sub(early_ms),
+                actions_ms: exec_total_ms.saturating_sub(observation_wait_ms),
+                checks_ms: observation_wait_ms + verify_total_ms,
+                total_ms: since_request(total_ms),
+                first_action_ms: first_action.map(since_request),
+            }
+        });
         let gstats = exec_gate.stats();
         self.traces.update_metrics(&run_id, |m| {
             m.execution_ms = Some(m.execution_ms.unwrap_or(0).saturating_add(exec_total_ms));
@@ -6751,6 +6782,7 @@ impl AgentHarness {
             pending_tasks: if self.hub.is_cancelled() { Vec::new() } else { pending },
             task_record: if self.hub.is_cancelled() { None } else { Some(task_record) },
             total_ms,
+            timing,
             switched_mid_task,
             context: context_fill,
             live,
@@ -7016,12 +7048,22 @@ fn muted_note(goal: &str) -> String {
 struct SteerQueue<'a> {
     rx: &'a mut tokio::sync::broadcast::Receiver<SteerEvent>,
     hub: SteeringHub,
+    /// The sentence that started the run. It may still be spoken while the run works.
+    utterance: Option<u64>,
+    spoken_at: Option<Instant>,
 }
 
 impl SteerQueue<'_> {
+    fn note_speech(&mut self, ev: &SteerEvent) {
+        if ev.utterance.is_some() && ev.utterance == self.utterance {
+            self.spoken_at = ev.spoken_at.or(self.spoken_at);
+        }
+    }
+
     async fn recv(&mut self) -> std::result::Result<SteerEvent, tokio::sync::broadcast::error::RecvError> {
         loop {
             let ev = self.rx.recv().await?;
+            self.note_speech(&ev);
             if !self.hub.is_withdrawn(&ev) { return Ok(ev); }
         }
     }
@@ -7029,6 +7071,7 @@ impl SteerQueue<'_> {
     fn try_recv(&mut self) -> std::result::Result<SteerEvent, tokio::sync::broadcast::error::TryRecvError> {
         loop {
             let ev = self.rx.try_recv()?;
+            self.note_speech(&ev);
             if !self.hub.is_withdrawn(&ev) { return Ok(ev); }
         }
     }

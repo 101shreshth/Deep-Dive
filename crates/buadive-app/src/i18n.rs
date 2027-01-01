@@ -221,6 +221,9 @@ pub fn localize_update_status(lang: UiLanguage, raw: &str) -> String {
     if let Some(rest) = raw.strip_prefix("Check failed · ") {
         return t(lang, "Check failed · {err}", &[("err", rest)]);
     }
+    if let Some(rest) = raw.strip_prefix("Update failed · ") {
+        return update_failed(lang, rest);
+    }
     if let Some(ver) = raw
         .strip_prefix("Version ")
         .and_then(|s| s.strip_suffix(" ready (verified signature)"))
@@ -248,8 +251,32 @@ pub fn whats_new_in(lang: UiLanguage, version: &str) -> String {
     t(lang, "What's new in {version}", &[("version", version)])
 }
 
-pub fn get_version(lang: UiLanguage, version: &str) -> String {
-    t(lang, "Get version {version}", &[("version", version)])
+pub fn start_runs(lang: UiLanguage, count: usize) -> String {
+    t(lang, "Start ({count})", &[("count", &count.to_string())])
+}
+
+pub fn run_of(lang: UiLanguage, run: usize, total: usize) -> String {
+    t(lang, "Run {run} of {total}", &[("run", &run.to_string()), ("total", &total.to_string())])
+}
+
+pub fn passed_of(lang: UiLanguage, passed: usize, runs: usize) -> String {
+    t(lang, "Passed {passed} of {runs}", &[("passed", &passed.to_string()), ("runs", &runs.to_string())])
+}
+
+pub fn first_action_after(lang: UiLanguage, ms: u64) -> String {
+    t(lang, "first action after {secs} s", &[("secs", &format!("{:.1}", ms as f64 / 1000.0))])
+}
+
+pub fn update_to(lang: UiLanguage, version: &str) -> String {
+    t(lang, "Update to {version}", &[("version", version)])
+}
+
+pub fn downloading_update(lang: UiLanguage, percent: u8) -> String {
+    t(lang, "Downloading · {percent}%", &[("percent", &percent.to_string())])
+}
+
+pub fn update_failed(lang: UiLanguage, err: impl std::fmt::Display) -> String {
+    t(lang, "Update failed · {err}", &[("err", &err.to_string())])
 }
 
 pub fn version_badge(lang: UiLanguage, version: &str) -> String {

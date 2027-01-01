@@ -1,14 +1,16 @@
-# Deep Dive for Windows
+<p align="center"><img src="assets/logo.png" width="112" alt="Deep Dive logo: a pixel-art great wave in a coral circle"></p>
+<h1 align="center">Deep Dive for Windows</h1>
+<p align="center">Say it or type it, and Deep Dive does it on your PC.</p>
 
-[BUADive](https://github.com/AliSharjeell/BUADive) is a desktop assistant by [Ali Sharjeel](https://github.com/AliSharjeell) and contributors that lets you speak or type instructions to an AI that can see and operate your computer. **Deep Dive** builds on [BUADive v6.0.1](https://github.com/AliSharjeell/BUADive/releases/tag/v6.0.1) for Windows. It adds reusable voice and text tasks, a smaller movable pill, on-screen replies you can pin anywhere, and shortcuts that open the ChatGPT and Claude desktop apps. It shows model timings and can adjust reasoning effort while keeping your model fixed. You can choose English-only speech or experimental Roman Hinglish. It adds an ocean pixel-art interface, a wave icon and a dedicated mic button that mutes without stopping the active task. It also simplifies GPU controls and keeps its own settings and releases.
+![Deep Dive home: a pixel-art great wave over an ocean scene with a box for voice or text commands](assets/app-home.png)
+
+[BUADive](https://github.com/AliSharjeell/BUADive) is a desktop assistant by [Ali Sharjeel](https://github.com/AliSharjeell) and contributors that lets you speak or type instructions to an AI that can see and operate your computer. **Deep Dive** builds on [BUADive v6.0.1](https://github.com/AliSharjeell/BUADive/releases/tag/v6.0.1) for Windows. It adds reusable voice and text tasks, a smaller movable pill, on-screen replies you can pin anywhere, and shortcuts that open the ChatGPT and Claude desktop apps. It shows model timings and can adjust reasoning effort while keeping your model fixed. You can choose English-only speech or experimental Roman Hinglish. It times every task from the end of your request to the finished result and updates itself in one click. It adds an ocean pixel-art interface, a wave icon and a dedicated mic button that mutes without stopping the active task. It also simplifies GPU controls and keeps its own settings and releases.
 
 **[Download Deep Dive for Windows x64](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe)** · [Release notes](https://github.com/101shreshth/Deep-Dive/releases/latest) · [SHA-256](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe.sha256)
 
-[Get started](#get-started) · [Saved tasks](#saved-tasks) · [Controls](#controls) · [Model and effort guide](docs/model-guide.md) · [Benchmarks](docs/benchmarks.md) · [Build and update](docs/maintenance.md)
+[Get started](#get-started) · [Saved tasks](#saved-tasks) · [Benchmark](#benchmark) · [Updates](#updates) · [Controls](#controls) · [Model and effort guide](docs/model-guide.md) · [Benchmarks](docs/benchmarks.md) · [Build and update](docs/maintenance.md)
 
-![Deep Dive home with a pixel-art ocean and a voice or text command box](assets/deep-dive-home.png)
-
-*The examples and provider displayed here are demonstration data. You choose your own provider.*
+*The tasks, times and provider in these pictures are made-up sample data. You choose your own provider.*
 
 ## Get started
 
@@ -21,7 +23,7 @@ The installer is unsigned. Windows may display an unknown publisher warning. [Ve
 
 ## Saved tasks
 
-![The saved tasks library with two demo commands](assets/deep-dive-tasks.png)
+![The saved tasks library with two demo commands](assets/app-saved-tasks.png)
 
 Save a request once, then repeat it when you choose. A saved task contains a name and instructions. The assistant plans each run against the current desktop. It does not replay recorded mouse movements or run on a timer.
 
@@ -36,9 +38,23 @@ Use **Saved tasks → New task** to write longer instructions, or choose **Save 
 
 The library is loaded on demand from `%APPDATA%\BUADive-Personal\saved-tasks.json`. Ordinary commands do not search this file or add its contents to a model prompt. When you run a saved task, its instructions enter the usual assistant session with that session's context.
 
+## Benchmark
+
+![The Benchmark page comparing models, with each result split into getting ready, waiting for the model, actions and checking the screen](assets/app-benchmark.png)
+
+The **Benchmark** page times the whole loop, from the end of your request until the task is done, and shows where the time goes. Pick any of your signed-in models and efforts and press **Start**. Each run does the same small task in a test window while a live timer counts, and the table ranks the models fastest first. Runs use your plan like normal tasks do and never change your selected model.
+
+It also shows how long your own tasks take. Only the times, model and number of steps are saved on your PC, never what you asked.
+
+## Updates
+
+![The Updates page with the installed version and its patch notes](assets/app-updates.png)
+
+From v6.3.0, open **Settings → Updates** and click **Update to** the new version. Deep Dive downloads it from this repository, checks it and restarts. Your settings, saved tasks and voice models stay. Nothing installs on its own.
+
 ## Controls
 
-![Resting pill](assets/deep-dive-pill.png) · ![Listening pill with separate microphone and stop buttons](assets/notch-action.png)
+![Resting pill](assets/pill-resting.png) · ![Listening pill with separate microphone and stop buttons](assets/pill-listening.png)
 
 | Action | Control |
 | --- | --- |

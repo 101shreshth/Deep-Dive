@@ -76,6 +76,7 @@ pub(super) fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f3
             center = center.child(heading(tr(lang, "Set up voice input")))
                 .child(note(tr(lang, "Choose a language for local transcription. You can also continue with text.")))
                 .child(note(tr(lang, "Your chosen model receives commands and screen context.")))
+                .children(s.cfg_snapshot.voice.wake_on_hey_dive.then(|| note(tr(lang, "Once voice is set up, the mic waits for “Hey Dive” on this PC. You can turn that off in Settings → Voice."))))
                 .child(el().h(6.))
                 .child(
                     speech_options(s, k, "welcome-speech-model", small),
@@ -87,7 +88,7 @@ pub(super) fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f3
         }
         _ => {
             let mut choices = if small { col() } else { row() }.gap(10.).items_center();
-            for provider in s.providers.iter().filter(|p| matches!(p.kind, ProviderKind::Antigravity | ProviderKind::Codex)) {
+            for provider in s.providers.iter().filter(|p| offered(p)) {
                 choices = choices.child(providers::provider_button(s, provider, k, "welcome"));
             }
             let selected = s.providers.iter().find(|p| p.kind == s.cfg_snapshot.provider && p.installed);
@@ -133,15 +134,20 @@ pub(super) fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f3
         .child(center).child(dots)
 }
 
+/// The providers setup shows. New Windows installations start on Claude.
+fn offered(p: &ProviderStatus) -> bool {
+    matches!(p.kind, ProviderKind::Antigravity | ProviderKind::Codex) || cfg!(windows) && p.kind == ProviderKind::Claude
+}
+
 /// Explains the provider buttons on the welcome screen.
 pub(super) fn welcome_note(lang: UiLanguage, providers: &[ProviderStatus]) -> String {
-    let offered = || providers.iter().filter(|p| matches!(p.kind, ProviderKind::Antigravity | ProviderKind::Codex));
-    let updates: Vec<_> = offered()
+    let choices = || providers.iter().filter(|p| offered(p));
+    let updates: Vec<_> = choices()
         .filter_map(|p| Some(p.needs_update()?.message(p.kind.short_name())))
         .collect();
     if !updates.is_empty() {
         updates.join("\n")
-    } else if offered().all(|p| p.installed) {
+    } else if choices().all(|p| p.installed) {
         tr(lang, "Sign in with your own account.").into()
     } else {
         i18n::welcome_note_with_install(lang)

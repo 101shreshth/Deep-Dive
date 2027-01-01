@@ -23,9 +23,8 @@ use std::{
 };
 use tokio::io::AsyncWriteExt;
 
-const REPO: &str = "AliSharjeell/BUADive";
-/// Windows only looks here, and only when asked. The original installer must not replace Deep Dive.
-const FORK: &str = "101shreshth/Deep-Dive";
+/// The original installer must not replace Deep Dive, which is only published for Windows.
+const SOURCE: &str = if cfg!(windows) { "101shreshth/Deep-Dive" } else { "AliSharjeell/BUADive" };
 static AVAILABLE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 const LIMIT: u64 = 128 * 1024 * 1024;
 const SIG_LIMIT: u64 = 4096;
@@ -246,7 +245,8 @@ fn candidate(rel: Release, require_signature: bool) -> Result<Option<Candidate>>
         );
         (
             Some(format!(
-                "https://github.com/{REPO}/releases/download/{}/{SIG_ASSET}",
+                "{}/{SOURCE}/releases/download/{}/{SIG_ASSET}",
+                site("https://github.com"),
                 rel.tag_name
             )),
             sig_asset.size,
@@ -267,7 +267,8 @@ fn candidate(rel: Release, require_signature: bool) -> Result<Option<Candidate>>
         tag_name: rel.tag_name.clone(),
         version,
         url: format!(
-            "https://github.com/{REPO}/releases/download/{}/{ASSET}",
+            "{}/{SOURCE}/releases/download/{}/{ASSET}",
+            site("https://github.com"),
             rel.tag_name
         ),
         sig_url,
@@ -295,6 +296,11 @@ pub fn cleanup_stale() {
         if let Some(folder) = target.parent() {
             cleanup_previous_exes(folder);
         }
+        if std::env::current_exe().is_ok_and(|current| same_exe_path(&current, &target)) {
+            if let Err(e) = package::refresh_shortcut(&target) {
+                tracing::warn!("The Start menu shortcut was not refreshed: {e:#}");
+            }
+        }
     }
 }
 
@@ -318,91 +324,106 @@ fn cleanup_previous_exes(install_dir: &Path) {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
         let lower = name.to_ascii_lowercase();
-        let stale_backup = lower == "buadive.previous.exe"
-            || (lower.starts_with("buadive.previous.") && lower.ends_with(".exe"))
-            || (lower.starts_with("buadive.failed.") && lower.ends_with(".exe"));
+        let stale_backup = lower.ends_with(".exe") && ["buadive.previous.", "buadive.failed.",
+            "deep dive.previous.", "deep dive.failed."].iter().any(|stem| lower.starts_with(stem));
         if stale_backup {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
-/// A newer Deep Dive found by the last check. It is never downloaded or installed from here.
+/// A newer Deep Dive found by the last check.
 pub fn available() -> Option<String> {
     AVAILABLE.lock().clone()
 }
 
 pub fn release_page(version: &str) -> String {
-    format!("https://github.com/{FORK}/releases/tag/v{version}")
+    format!("https://github.com/{SOURCE}/releases/tag/v{version}")
 }
 
 #[tokio::test]
 #[ignore = "Reads the latest public release from GitHub."]
 async fn the_latest_public_release_can_be_read() {
-    println!("{} {:?}", check_fork().await.unwrap(), available());
+    println!("{} {:?}", check().await.unwrap(), available());
 }
 
-/// The version in a release tag, if it is a stable one above `current`.
-fn newer(tag: &str, current: &str) -> Option<String> {
-    let version = Version::parse(tag.strip_prefix('v')?).ok()?;
-    (version.pre.is_empty() && version > Version::parse(current).ok()?).then(|| version.to_string())
-}
-
-#[test]
-fn only_a_newer_stable_release_is_offered() {
-    assert_eq!(newer("v6.10.0", "6.2.0").as_deref(), Some("6.10.0"));
-    for tag in ["v6.2.0", "v6.1.9", "v7.0.0-beta.1", "hell-dive-v9.0.0", "latest"] {
-        assert_eq!(newer(tag, "6.2.0"), None, "{tag}");
+/// Test builds can read releases from a local server instead.
+fn site(real: &str) -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(local) = std::env::var("DEEP_DIVE_TEST_RELEASES") {
+        return local;
     }
-    assert_eq!(release_page("6.3.0"), "https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.0");
+    real.into()
 }
 
-async fn check_fork() -> Result<String> {
-    let release: Release = reqwest::Client::builder()
-        .https_only(true)
-        .user_agent("Deep-Dive")
+fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .https_only(site("").is_empty())
+        .user_agent(if cfg!(windows) { "Deep-Dive" } else { concat!("BUA-Dive/", env!("CARGO_PKG_VERSION")) })
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .build()?)
+}
+
+async fn latest(client: &reqwest::Client) -> Result<Option<Release>> {
+    let response = client
+        .get(format!("{}/repos/{SOURCE}/releases/latest", site("https://api.github.com")))
         .timeout(Duration::from_secs(15))
-        .build()?
-        .get(format!("https://api.github.com/repos/{FORK}/releases/latest"))
         .send()
         .await
-        .and_then(|r| r.error_for_status())
-        .context("GitHub could not be reached")?
-        .json()
-        .await?;
-    let next = newer(&release.tag_name, env!("CARGO_PKG_VERSION"));
-    *AVAILABLE.lock() = next.clone();
-    Ok(next.map_or_else(|| "Up to date".into(), |v| format!("Version {v} is available")))
+        .context("GitHub could not be reached")?;
+    if response.status() == 404 {
+        return Ok(None);
+    }
+    Ok(Some(response.error_for_status().context("GitHub could not be reached")?.json().await?))
 }
 
+static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Looks for a newer version. Windows leaves the download to `download`.
 pub async fn check() -> Result<String> {
-    if cfg!(windows) {
-        return check_fork().await;
-    }
-    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
     if let Some(p) = PENDING.lock().as_ref() {
         return Ok(format!("Version {} ready", p.version));
     }
-    let pubkey = pinned_release_pubkey()?;
-    let client = reqwest::Client::builder()
-        .https_only(true)
-        .user_agent(concat!("BUA-Dive/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(120))
-        .build()?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases/latest"
-        ))
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await?;
-    if response.status() == 404 {
+    let client = client()?;
+    let Some(release) = latest(&client).await? else {
         return Ok("No public release yet".into());
-    }
-    let Some(next) = candidate(response.error_for_status()?.json().await?, pubkey.is_some())? else {
-        return Ok("Up to date".into());
     };
+    let next = candidate(release, pinned_release_pubkey()?.is_some())?;
+    if cfg!(windows) {
+        let version = next.map(|n| n.version.to_string());
+        *AVAILABLE.lock() = version.clone();
+        return Ok(version.map_or_else(|| "Up to date".into(), |v| format!("Version {v} is available")));
+    }
+    match next {
+        Some(next) => stage(&client, next, |_| {}).await,
+        None => Ok("Up to date".into()),
+    }
+}
+
+/// Fetches and verifies the newest version. `finish` installs it as the app closes.
+pub async fn download(progress: impl Fn(u8)) -> Result<String> {
+    let _guard = LOCK.lock().await;
+    if let Some(p) = PENDING.lock().as_ref() {
+        return Ok(format!("Version {} ready", p.version));
+    }
+    let client = client()?;
+    let release = latest(&client).await?.context("No public release yet")?;
+    let next = candidate(release, pinned_release_pubkey()?.is_some())?.context("Up to date")?;
+    stage(&client, next, progress).await
+}
+
+async fn stage(client: &reqwest::Client, next: Candidate, progress: impl Fn(u8)) -> Result<String> {
+    let (pending, signed) = fetch(client, next, &package::updates_dir()?, progress).await?;
+    let label = format!("Version {} ready{}", pending.version, if signed { " (verified signature)" } else { "" });
+    *PENDING.lock() = Some(pending);
+    Ok(label)
+}
+
+/// The verified download, and whether it carried a signature.
+async fn fetch(client: &reqwest::Client, next: Candidate, dir: &Path, progress: impl Fn(u8)) -> Result<(Pending, bool)> {
+    let pubkey = pinned_release_pubkey()?;
     // 1. When an off-GitHub signing key is pinned, verify the detached Ed25519 signature BEFORE downloading!
     let verified_sig = if let (Some(pubkey), Some(sig_url)) = (pubkey.as_ref(), next.sig_url.as_deref()) {
         let sig_bytes_raw = client
@@ -426,19 +447,23 @@ pub async fn check() -> Result<String> {
     };
 
     // 2. Download installer and verify exact byte size + SHA-256 (cleaning up partial file on error).
-    let dir = package::updates_dir()?;
-    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::create_dir_all(dir).await?;
     let file = dir.join(format!("{}.download", std::process::id()));
     let download = async {
         let mut response = client.get(&next.url).send().await?.error_for_status()?;
         let mut out = tokio::fs::File::create(&file).await?;
         let mut sha = Sha256::new();
-        let mut size = 0;
+        let (mut size, mut shown) = (0, 0);
         while let Some(chunk) = response.chunk().await? {
             size += chunk.len() as u64;
             ensure!(size <= next.size, "Unexpected response size");
             sha.update(&chunk);
             out.write_all(&chunk).await?;
+            let percent = (size * 100 / next.size) as u8;
+            if percent != shown {
+                shown = percent;
+                progress(percent);
+            }
         }
         out.flush().await?;
         drop(out);
@@ -458,17 +483,7 @@ pub async fn check() -> Result<String> {
         return Err(err);
     }
 
-    let label = if verified_sig.is_some() {
-        format!("Version {} ready (verified signature)", next.version)
-    } else {
-        format!("Version {} ready", next.version)
-    };
-    *PENDING.lock() = Some(Pending {
-        file,
-        hash: next.hash,
-        version: next.version,
-    });
-    Ok(label)
+    Ok((Pending { file, hash: next.hash, version: next.version }, verified_sig.is_some()))
 }
 
 pub fn ready() -> bool {
@@ -530,7 +545,12 @@ fn install(next: Pending, restart: bool) -> Result<()> {
         let _ = std::fs::remove_file(next.file);
         return Ok(());
     }
-    replace_image(&target, &next.file, &next.hash, restart)
+    let result = replace_image(&target, &next.file, &next.hash, restart);
+    if result.is_err() && restart {
+        // The version that was running is back in place. Do not leave the user without it.
+        let _ = package::launch_app(&target);
+    }
+    result
 }
 
 #[cfg(windows)]
@@ -686,6 +706,42 @@ mod tests {
         let b = Path::new(r"\\?\c:\users\alice\appdata\local\programs\bua dive\BUADIVE.EXE");
         assert!(same_exe_path(a, b));
         assert!(!same_exe_path(a, Path::new(r"C:\Temp\buadive.exe")));
+    }
+
+    #[tokio::test]
+    async fn a_download_is_kept_only_if_it_is_complete_and_unchanged() -> Result<()> {
+        use tokio::io::AsyncReadExt;
+        let dir = std::env::temp_dir().join(format!("deep-dive-fetch-{}", std::process::id()));
+        let body = vec![7u8; 300_000];
+        let hash = format!("{:x}", Sha256::digest(&body));
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/setup", server.local_addr()?);
+        let served = body.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = server.accept().await {
+                let _ = stream.read(&mut [0; 2048]).await;
+                let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len());
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&served).await;
+            }
+        });
+        let next = |size: usize, hash: &str| Candidate {
+            tag_name: "v99.0.0".into(), version: Version::new(99, 0, 0), url: url.clone(), sig_url: None,
+            size: size as u64, sig_size: 0, hash: hash.into(),
+        };
+        let client = reqwest::Client::new();
+        let seen = parking_lot::Mutex::new(Vec::new());
+        let (pending, signed) = fetch(&client, next(body.len(), &hash), &dir, |p| seen.lock().push(p)).await?;
+        assert!(!signed && std::fs::read(&pending.file)? == body);
+        let seen = seen.into_inner();
+        assert!(seen.last() == Some(&100) && seen.is_sorted_by(|a, b| a < b), "{seen:?}");
+        std::fs::remove_file(pending.file)?;
+        for (size, hash) in [(body.len(), "0".repeat(64)), (body.len() + 1, hash.clone()), (body.len() - 1, hash)] {
+            assert!(fetch(&client, next(size, &hash), &dir, |_| {}).await.is_err());
+            assert_eq!(std::fs::read_dir(&dir)?.count(), 0);
+        }
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
     }
 
     #[test]

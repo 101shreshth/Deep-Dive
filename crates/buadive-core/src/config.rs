@@ -827,6 +827,9 @@ pub struct AppConfig {
     /// Skip personal extensions in supported CLI sessions launched by BUA Dive.
     #[serde(default)]
     pub cli_isolation: bool,
+    /// The user's own names for the assistant, separated by commas. Saved-task commands may start with one.
+    #[serde(default)]
+    pub spoken_names: String,
     /// Master one-click Ultra-Fast preset enabling zero-think Off effort, 0 ms glide, CLI isolation,
     /// Codex Fast, early navigation, and guarded local Dive-Reflex-0.6B + OneJev-0.8B models.
     #[serde(default)]
@@ -941,6 +944,7 @@ impl Default for AppConfig {
             auto_effort: false,
             codex_fast: false,
             cli_isolation: false,
+            spoken_names: String::new(),
             ultra_fast_mode: false,
             local_reflex_enabled: false,
             onejev_enabled: false,
@@ -1158,7 +1162,33 @@ impl AppConfig {
                 return cfg;
             }
         }
-        Self::default()
+        Self::first_run()
+    }
+
+    /// What a new installation starts with. Saved settings are never touched by these choices.
+    /// Consequential actions still ask first: each person decides to bypass that for themselves.
+    pub fn first_run() -> Self {
+        let mut cfg = Self::default();
+        if !cfg!(windows) {
+            return cfg;
+        }
+        let pick = |model: &str, effort| (model.to_string(), effort);
+        cfg.provider = ProviderKind::Claude;
+        (cfg.model, cfg.reasoning_effort) = pick("claude-sonnet-5-6", ReasoningEffort::Medium);
+        cfg.default_models = [
+            (ProviderKind::Claude, pick("claude-sonnet-5-6", ReasoningEffort::Medium)),
+            (ProviderKind::Codex, pick("gpt-6.1-terra", ReasoningEffort::Low)),
+            (ProviderKind::Antigravity, pick("gemini-helium", ReasoningEffort::Low)),
+        ].into();
+        cfg.cli_isolation = true;
+        cfg.live_word_steer = true;
+        cfg.voice.wake_on_hey_dive = true;
+        cfg.voice.raw_microphone = true;
+        cfg.voice.cohere_english = true;
+        cfg.voice.whisper_hinglish = true;
+        cfg.voice.use_vulkan = true;
+        cfg.voice.speaker_filter_enabled = true;
+        cfg
     }
 
     /// Repairs stale nonexistent legacy maintainer paths persisted by earlier Windows builds (#64).
@@ -1387,6 +1417,21 @@ mod tests {
         cfg.repair_legacy_voice_paths();
         assert!(!cfg.voice.vad_model_path.to_ascii_lowercase().contains("localjarvis"));
         assert!(!cfg.voice.transcribe_dll_path.to_ascii_lowercase().contains("localjarvis"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_first_run_is_fast_but_still_asks_before_consequential_actions() {
+        let cfg = AppConfig::first_run();
+        assert_eq!((cfg.provider.clone(), cfg.model.as_str()), (ProviderKind::Claude, "claude-sonnet-5-6"));
+        assert!(cfg.confirm_dialog_enabled && cfg.accounts.is_empty() && cfg.spoken_names.is_empty());
+        assert!(cfg.voice.wake_on_hey_dive && !cfg.voice.always_listening && cfg.voice.input_device.is_none());
+        // Settings saved by an older version keep their meaning.
+        let mut old = serde_json::to_value(AppConfig::default()).unwrap();
+        old["voice"].as_object_mut().unwrap().remove("wake_on_hey_dive");
+        old.as_object_mut().unwrap().remove("cli_isolation");
+        let old: AppConfig = serde_json::from_value(old).unwrap();
+        assert!(!old.voice.wake_on_hey_dive && !old.cli_isolation);
     }
 
     #[test]

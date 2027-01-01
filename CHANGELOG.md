@@ -1,5 +1,15 @@
 # Deep Dive release history
 
+## [v6.3.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.0) · 1 January 2027
+
+- **Settings → Updates** now updates Deep Dive in one click. It downloads the new version from GitHub, checks it against GitHub's SHA-256 and restarts into it. Opening the page looks for a new version by itself. A running task is never cut off.
+- New **Benchmark** page. It times the whole loop, from the end of your request until the task is done, and shows where the time goes: hearing you, getting ready, waiting for the model, acting and checking the screen. Compare any of your models and efforts on the same small task, with a live timer and a table you can copy.
+- The Benchmark page also shows how long your own tasks take. Only times are saved, never what you asked.
+- The taskbar shows the new logo. Windows kept its saved copy of the old one.
+- **Settings → Voice** has a place for your own names for Deep Dive, for use before saved-task commands. They stay in your settings on your PC.
+- New installations start with faster choices: Claude Sonnet 5.6 at Medium effort, "Hey Dive" standby, English speech on the graphics card, live word steering and isolated command-line sessions. Existing settings don't change, and consequential actions still ask first.
+- Speech falls back to the processor when the graphics card can't run it.
+
 ## [v6.2.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.2.0) · 1 January 2027
 
 - Muting no longer interrupts the current task. Words from a sentence you hadn't finished are taken back, even if the assistant had already started acting on them, and the task, its queue and the conversation continue.

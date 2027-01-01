@@ -39,7 +39,7 @@ if ($LASTEXITCODE) { throw "Build failed" }
 .\target\release\buadive.exe gui
 ```
 
-If you set `CARGO_TARGET_DIR`, substitute that directory for `target` throughout. To add a local spoken name, set `$env:DEEP_DIVE_NAMES = 'My Assistant|MyAssistant'` before building. This optional prefix applies to saved-task commands. It is compiled into that executable and does not activate the microphone. Omit it when distributing a build.
+If you set `CARGO_TARGET_DIR`, substitute that directory for `target` throughout. To add your own spoken names, use **Settings → Voice → Your own names for Deep Dive**. They apply before saved-task commands, stay in `config.json` and do not activate the microphone.
 
 To install for your Windows account, quit all copies from the notification area first. Run these commands in the same checkout. Only use the executable you just built.
 
@@ -61,7 +61,7 @@ This installs `%LOCALAPPDATA%\Programs\Deep Dive\Deep Dive.exe`, adds a Start me
 
 ## Updating and removing Deep Dive
 
-Back up the installed executable and profile, close Deep Dive and run the [latest installer](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe). Setup preserves your profile. For source builds, from a clean checkout, run `git switch main` and `git pull --ff-only origin main`, repeat the build and checks below, quit Deep Dive, then repeat setup. To roll back, quit the app and restore the previous executable. Windows automatic installation of the original BUADive release is disabled.
+From v6.3.0, open **Settings → Updates** and click **Update to** the new version. Deep Dive downloads the installer from this repository's latest release, checks its size and SHA-256 against GitHub, replaces itself and restarts. It never installs on its own, and it waits for a running task. From an older version, or if that fails, close Deep Dive and run the [latest installer](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe). Both keep your profile. Back up the installed executable and profile first if you may want to roll back. For source builds, from a clean checkout, run `git switch main` and `git pull --ff-only origin main`, repeat the build and checks below, quit Deep Dive, then repeat setup. To roll back, quit the app and restore the previous executable. Windows automatic installation of the original BUADive release is disabled.
 
 To remove this build, disable launch at sign-in in Controls, quit from the tray and remove the Deep Dive installation directory and the Deep Dive Start menu shortcut. Keep the profile if you want your saved tasks later. Removing the profile erases local settings and tasks. Leave shared voice assets in place if you still use BUADive.
 

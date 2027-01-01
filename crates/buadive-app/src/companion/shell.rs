@@ -137,6 +137,7 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
             .on_press(move |s: &mut CompanionState| {
                 { s.menu_open = false; }
                 if tab == ActiveTab::Tasks { s.open_tasks(); return; }
+                if tab == ActiveTab::Benchmark { s.open_benchmark(); return; }
                 if tab == ActiveTab::Timeline { s.fresh_session = false; }
                 s.tab = tab;
             })
@@ -173,6 +174,7 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
         .child(new_session.mb(6.))
         .child(nav_item("Timeline", &ICON_TIMELINE, ActiveTab::Timeline, "nav-timeline"))
         .child(nav_item("Saved tasks", &tasks::BOOKMARK, ActiveTab::Tasks, "nav-tasks"))
+        .child(nav_item("Benchmark", &benchmark::STOPWATCH, ActiveTab::Benchmark, "nav-benchmark"))
         .child(nav_item("Settings", &ICON_MODELS, ActiveTab::Models, "nav-models"));
 
     let mut runs_list = col().w_full().gap(4.);
@@ -258,7 +260,7 @@ pub(super) fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool, has_titl
 
     let mut footer = col().w_full().px(12.).pt(8.).pb(12.).gap(5.)
         .border_sides([1., 0., 0., 0.], text_primary().alpha(0.07));
-    if crate::updates::ready() {
+    if crate::updates::ready() || crate::updates::available().is_some() {
         footer = footer.child(Button::new(tr(lang, "Update ready"))
             .on_press(|s: &mut CompanionState| {
                 s.menu_open = false;

@@ -45,6 +45,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
                 s.settings_page = idx;
                 s.confirm_delete = None;
                 s.refresh_downloads();
+                if idx == 4 { s.check_updates_on_open(); }
                 #[cfg(target_os = "macos")]
                 if idx == 5 && s.deps.is_some() { s.permissions = super::permissions::Permissions::check(); }
             })
@@ -63,7 +64,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
             4 if cfg!(windows) => super::updates::update_settings(s, k),
             4 => {
                 let ready = crate::updates::ready();
-                let busy = s.live_status.running || s.voice_ui.listening || s.test_running || s.connecting.is_some() || s.installing.is_some() || s.onejev_installing.is_some() || s.reflex_installing.is_some() || s.ultra_fast_installing.is_some();
+                let busy = s.busy_for_update();
                 let status_line = if s.checking {
                     tr(lang, "Checking GitHub…").to_string()
                 } else {
