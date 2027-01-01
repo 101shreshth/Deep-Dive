@@ -2450,7 +2450,7 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str, lang: 
         state.cfg_snapshot.ui_language = lang;
     }
     match screen {
-        "benchmark" | "benchmark-empty" | "benchmark-running" => state.sample_benchmark(screen),
+        "benchmark" | "benchmark-empty" | "benchmark-running" | "benchmark-limit" => state.sample_benchmark(screen),
         "tasks" | "task-editor" => {
             state.live_status.running = false;
             state.voice_ui.listening = false;

@@ -1,6 +1,6 @@
 # Deep Dive benchmark archive
 
-Since v6.3.0 the app has a **Benchmark** page that times the whole loop on your own PC and splits it into stages. Use it for current results. Each run starts when the task is given to the app and ends when the agent reports it done. The test window must then hold exactly the requested text, counter and toggle. Models take turns, and the table ranks their median passed run.
+Since v6.3.0 the app has a **Benchmark** page that times the whole loop on your own PC and splits it into stages. Use it for current results. Each run starts when the task is given to the app and ends when the agent reports it done. The test window must then hold exactly the requested text, counter and toggle. Models take turns, and the table ranks their median passed run. If a plan reaches its limit, its remaining runs are skipped and not counted, and the page says when it resets.
 
 The measurements below come from the Hell Dive v5.0.0 build before the Deep Dive rename.
 

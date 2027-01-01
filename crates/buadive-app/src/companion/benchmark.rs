@@ -1,7 +1,8 @@
 //! Times the whole loop, from the end of a request until the task is done, and compares models on it.
 use super::*;
 use buadive_agent::loop_time::{self, Comparison, LoopTiming};
-use buadive_agent::sandbox::run_benchmark;
+use buadive_agent::sandbox::{run_benchmark, BenchmarkRun};
+use buadive_core::{LimitReset, PlanLimit};
 use std::time::Instant;
 
 pub(super) static STOPWATCH: Icon = Icon {
@@ -34,6 +35,31 @@ impl Pick {
             max_steps: 12,
             ..base.clone()
         }
+    }
+}
+
+/// A plan that ran out during the benchmark, and the runs it took with it.
+struct Limited {
+    pick: Pick,
+    limit: PlanLimit,
+    skipped: usize,
+}
+
+impl Limited {
+    /// Trying again would only be refused.
+    fn covers(&self, pick: &Pick) -> bool {
+        self.pick.provider == pick.provider && (self.limit.whole_plan || self.pick.model == pick.model)
+    }
+
+    fn note(&self, lang: UiLanguage, model: &str) -> String {
+        let name = if self.limit.whole_plan { self.pick.provider.short_name() } else { model };
+        let why = match (&self.limit.resets, self.limit.needs_credits) {
+            (_, true) => i18n::needs_credits(lang, name),
+            (Some(LimitReset::At(time)), _) => i18n::limit_until(lang, name, time),
+            (Some(LimitReset::In(delay)), _) => i18n::limit_for(lang, name, delay),
+            (None, _) => i18n::limit_reached(lang, name),
+        };
+        format!("{why} {}", i18n::runs_not_counted(lang, self.skipped))
     }
 }
 
@@ -181,9 +207,14 @@ impl CompanionState {
             let epoch = deps.hub.cancel_epoch();
             let stopped = || stop.load(Ordering::Relaxed) || deps.hub.cancel_epoch() != epoch;
             let (mut ready, mut broken, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+            let mut limited: Vec<Limited> = Vec::new();
             for (i, pick) in plan.into_iter().enumerate() {
                 if stopped() { break; }
                 if broken.contains(&pick) { continue; }
+                if let Some(limit) = limited.iter_mut().find(|l| l.covers(&pick)) {
+                    limit.skipped += 1;
+                    continue;
+                }
                 let cfg = pick.settings(&base);
                 let shown = pick.clone();
                 handle.update(move |s, _| s.bench.progress = Some(Progress { pick: shown, run: i + 1, total, elapsed_ms: None }));
@@ -207,7 +238,8 @@ impl CompanionState {
                     handle.update(move |s, _| if let Some(p) = &mut s.bench.progress { p.elapsed_ms = elapsed; });
                 };
                 match result {
-                    Ok(timing) => {
+                    Ok(BenchmarkRun::Limited(limit)) => limited.push(Limited { pick, limit, skipped: 1 }),
+                    Ok(BenchmarkRun::Timed(timing)) => {
                         if let Err(e) = loop_time::append(&loop_time::path(), timing.clone()) {
                             problems.push(e.to_string());
                         }
@@ -225,6 +257,7 @@ impl CompanionState {
             let _ = std::fs::remove_dir_all(folder);
             handle.update(move |s, _| {
                 s.bench.progress = None;
+                problems.extend(limited.iter().map(|l| l.note(lang, sidebar_model_name(s, &l.pick.model).as_str())));
                 s.bench.note = problems.join("\n");
                 s.sync_from_live();
             });
@@ -245,6 +278,14 @@ impl CompanionState {
         self.voice_ui.listening = false;
         self.bench.picks = self.benchmark_choices().into_iter().take(3).filter_map(|(_, picks)| picks.into_iter().next()).collect();
         if screen == "benchmark-empty" { return; }
+        if screen == "benchmark-limit" {
+            let limit = |text: &str, pick: Pick, skipped| buadive_core::plan_limit(text).map(|limit| Limited { pick, limit, skipped });
+            let pick = |model: &str| Pick { provider: ProviderKind::Claude, model: model.into(), effort: ReasoningEffort::Low };
+            let lang = self.lang();
+            self.bench.note = [limit("You've hit your 5-hour limit · resets 11:50pm", pick("claude-sonnet-5-6"), 24),
+                limit("Fable 5.2 requires usage credits.", pick("claude-fable-5-2"), 3)].into_iter().flatten()
+                .map(|l| l.note(lang, &sidebar_model_name(self, &l.pick.model))).collect::<Vec<_>>().join("\n");
+        }
         if screen == "benchmark-running" {
             let pick = self.bench.picks.first().cloned().unwrap_or_else(|| self.current_pick());
             self.bench.progress = Some(Progress { pick, run: 2, total: 9, elapsed_ms: Some(3400) });
@@ -475,6 +516,20 @@ mod tests {
         let run = pick("a").settings(&base);
         assert_eq!((run.model.as_str(), run.auto_effort, run.reasoning_effort), ("a", false, ReasoningEffort::Low));
         assert_eq!(run.confirm_dialog_enabled, base.confirm_dialog_enabled);
+    }
+
+    #[test]
+    fn a_limit_skips_only_the_models_it_covers() {
+        let limited = |text: &str, model: &str| Limited { pick: pick(model), limit: buadive_core::plan_limit(text).unwrap(), skipped: 4 };
+        let plan = limited("You've hit your 5-hour limit · resets 11:50pm (Asia/Kolkata)", "a");
+        assert!(plan.covers(&pick("a")) && plan.covers(&pick("b")));
+        assert!(!plan.covers(&Pick { provider: ProviderKind::Codex, ..pick("a") }));
+        assert_eq!(plan.note(UiLanguage::English, "Model A"), "Claude has reached its limit. It resets at 11:50pm. Runs skipped and not counted: 4.");
+        let credits = limited("Model A requires usage credits.", "a");
+        assert!(credits.covers(&Pick { effort: ReasoningEffort::High, ..pick("a") }) && !credits.covers(&pick("b")));
+        assert_eq!(credits.note(UiLanguage::English, "Model A"), "Model A needs paid usage credits. Runs skipped and not counted: 4.");
+        let quota = limited("Individual quota reached. Resets in 1h13m56s.", "a");
+        assert_eq!(quota.note(UiLanguage::English, "Model A"), "Model A has reached its limit. It resets in 1h13m56s. Runs skipped and not counted: 4.");
     }
 
     #[test]

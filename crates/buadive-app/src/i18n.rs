@@ -263,6 +263,26 @@ pub fn passed_of(lang: UiLanguage, passed: usize, runs: usize) -> String {
     t(lang, "Passed {passed} of {runs}", &[("passed", &passed.to_string()), ("runs", &runs.to_string())])
 }
 
+pub fn limit_until(lang: UiLanguage, name: &str, time: &str) -> String {
+    t(lang, "{name} has reached its limit. It resets at {time}.", &[("name", name), ("time", time)])
+}
+
+pub fn limit_for(lang: UiLanguage, name: &str, delay: &str) -> String {
+    t(lang, "{name} has reached its limit. It resets in {delay}.", &[("name", name), ("delay", delay)])
+}
+
+pub fn limit_reached(lang: UiLanguage, name: &str) -> String {
+    t(lang, "{name} has reached its limit.", &[("name", name)])
+}
+
+pub fn needs_credits(lang: UiLanguage, name: &str) -> String {
+    t(lang, "{name} needs paid usage credits.", &[("name", name)])
+}
+
+pub fn runs_not_counted(lang: UiLanguage, count: usize) -> String {
+    t(lang, "Runs skipped and not counted: {count}.", &[("count", &count.to_string())])
+}
+
 pub fn first_action_after(lang: UiLanguage, ms: u64) -> String {
     t(lang, "first action after {secs} s", &[("secs", &format!("{:.1}", ms as f64 / 1000.0))])
 }

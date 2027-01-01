@@ -295,11 +295,46 @@ pub fn diagnose_provider_error(
     )
 }
 
-pub fn detect_quota_or_rate_limit(raw: &str, provider: &str) -> Option<String> {
+/// When a plan that has run out works again, in the provider's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LimitReset {
+    /// "11:50pm" or "Jan 5, 3pm"
+    At(String),
+    /// "1h13m56s"
+    In(String),
+}
+
+/// A provider refused because the plan or its credits ran out. It says nothing about the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanLimit {
+    label: String,
+    pub resets: Option<LimitReset>,
+    /// The model is only sold for separate credits.
+    pub needs_credits: bool,
+    /// Every model on the plan shares this limit.
+    pub whole_plan: bool,
+}
+
+impl PlanLimit {
+    pub fn notice(&self, provider: &str) -> String {
+        let reset = match &self.resets {
+            Some(LimitReset::At(time)) => format!(" Resets {time}."),
+            Some(LimitReset::In(delay)) => format!(" Resets in {delay}."),
+            None => String::new(),
+        };
+        let advice = if self.needs_credits { "Choose another model in Settings." } else { "Switch providers or retry later." };
+        format!("{provider} {}.{reset} {advice}", self.label)
+    }
+}
+
+/// Recognises a provider's notice that the plan, its credits or its rate limit ran out.
+pub fn plan_limit(raw: &str) -> Option<PlanLimit> {
     let lower = raw.to_ascii_lowercase();
+    let has = |phrases: &[&str]| phrases.iter().any(|p| lower.contains(p));
+    let (mut needs_credits, mut whole_plan) = (false, false);
     let label = if lower.contains("daily limit") {
-        "daily limit reached"
-    } else if [
+        "daily limit reached".into()
+    } else if has(&[
         "quota reached",
         "quota exceeded",
         "quota exhausted",
@@ -311,42 +346,62 @@ pub fn detect_quota_or_rate_limit(raw: &str, provider: &str) -> Option<String> {
         "insufficient credits",
         "out of credits",
         "billing hard limit",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
-    {
-        "quota reached"
-    } else if [
+    ]) {
+        whole_plan = has(&["usage limit reached", "hit your usage limit"]) && !lower.contains("usage limit for ");
+        "quota reached".into()
+    } else if has(&["hit its temporary free limit"]) {
+        "free limit reached".into()
+    } else if has(&["requires usage credits"]) {
+        needs_credits = true;
+        "needs usage credits for this model".into()
+    } else if let Some(name) = named_limit(&lower) {
+        // "5-hour" and "weekly" cover the plan. "Opus" covers one model.
+        whole_plan = matches!(name, "" | "session" | "weekly") || name.starts_with(|c: char| c.is_ascii_digit());
+        format!("{name} limit reached").trim_start().to_owned()
+    } else if has(&[
         "rate limit reached",
         "rate limit exceeded",
         "rate_limit_exceeded",
         "too many requests",
         "http 429",
         "resource_exhausted",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
-    {
-        "rate limited"
+    ]) {
+        "rate limited".into()
     } else {
         return None;
     };
-    let reset = lower
-        .split_once("resets in ")
-        .and_then(|(_, s)| s.split_whitespace().next())
-        .map(|s| s.trim_end_matches(['.', ',', '"']))
-        .filter(|s| {
-            s.len() <= 24
-                && s.starts_with(|c: char| c.is_ascii_digit())
-                && s.ends_with(['s', 'm', 'h', 'd'])
-                && s.chars().all(|c| c.is_ascii_digit() || "smhd".contains(c))
-        });
-    Some(match reset {
-        Some(delay) => {
-            format!("{provider} {label}. Resets in {delay}. Switch providers or retry later.")
-        }
-        None => format!("{provider} {label}. Switch providers or retry later."),
-    })
+    Some(PlanLimit { label, resets: limit_reset(raw, &lower), needs_credits, whole_plan })
+}
+
+/// "5-hour" from "You've hit your 5-hour limit". Empty for "You've hit your limit".
+fn named_limit(lower: &str) -> Option<&str> {
+    let (_, rest) = lower.split_once("hit your ")?;
+    let name = if rest.starts_with("limit") { "" } else { rest.split_once(" limit")?.0 };
+    (name.split_whitespace().count() <= 3 && name.chars().all(|c| c.is_ascii_alphanumeric() || " -.".contains(c))).then_some(name)
+}
+
+fn limit_reset(raw: &str, lower: &str) -> Option<LimitReset> {
+    if let Some((_, rest)) = lower.split_once("resets in ") {
+        return rest.split_whitespace().next().map(|s| s.trim_end_matches(['.', ',', '"']))
+            .filter(|s| {
+                s.len() <= 24
+                    && s.starts_with(|c: char| c.is_ascii_digit())
+                    && s.ends_with(['s', 'm', 'h', 'd'])
+                    && s.chars().all(|c| c.is_ascii_digit() || "smhd".contains(c))
+            })
+            .map(|s| LimitReset::In(s.into()));
+    }
+    // ASCII lower case keeps every byte in place, so the original spelling can be read back.
+    let start = ["resets at ", "resets ", "try again at "].iter().find_map(|p| lower.find(p).map(|i| i + p.len()))?;
+    let time = raw[start..].split(['(', ')', '.', '\n', '"', '|', '·']).next()?.trim();
+    (time.len() <= 32
+        && time.contains(|c: char| c.is_ascii_digit())
+        && time.chars().all(|c| c.is_ascii_alphanumeric() || " :,".contains(c)))
+        .then(|| LimitReset::At(time.into()))
+}
+
+pub fn detect_quota_or_rate_limit(raw: &str, provider: &str) -> Option<String> {
+    plan_limit(raw).map(|limit| limit.notice(provider))
 }
 
 /// Low-overhead pure-Rust network health monitor.
@@ -602,6 +657,37 @@ mod tests {
         assert!(offline.is_offline());
         assert_eq!(offline.notch_badge().as_deref(), Some("No internet"));
         assert!(offline.user_prompt().unwrap().contains("local controls"));
+    }
+
+    #[test]
+    fn plan_limits_keep_their_name_and_reset_time() {
+        let claude = "Claude error: You've hit your 5-hour limit · resets 11:50pm (Asia/Kolkata)";
+        let limit = plan_limit(claude).unwrap();
+        assert_eq!(limit.resets, Some(LimitReset::At("11:50pm".into())));
+        assert!(limit.whole_plan && !limit.needs_credits);
+        let (kind, msg) = diagnose_provider_error(claude, "Sonnet 5.6", "Claude Code", &NetworkSnapshot::default());
+        assert_eq!(kind, FailureDiagnosis::QuotaExceeded);
+        assert_eq!(msg, "Claude Code 5-hour limit reached. Resets 11:50pm. Switch providers or retry later.");
+
+        let credits = plan_limit("Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at https://example.com, to continue.").unwrap();
+        assert!(credits.needs_credits && !credits.whole_plan);
+        assert_eq!(credits.notice("Claude Code"), "Claude Code needs usage credits for this model. Choose another model in Settings.");
+
+        for (raw, whole_plan, notice) in [
+            ("You've hit your limit · resets 3pm", true, "X limit reached. Resets 3pm. Switch providers or retry later."),
+            ("You've hit your weekly limit · resets Jan 5, 3pm (Asia/Kolkata)", true, "X weekly limit reached. Resets Jan 5, 3pm. Switch providers or retry later."),
+            ("You've hit your Opus limit · resets 3pm", false, "X opus limit reached. Resets 3pm. Switch providers or retry later."),
+            ("You've hit your usage limit. Try again at 5:14 PM.", true, "X quota reached. Resets 5:14 PM. Switch providers or retry later."),
+            ("You've hit your usage limit for Spark.", false, "X quota reached. Switch providers or retry later."),
+            ("OpenCode free-tier model 'a' hit its temporary free limit.", false, "X free limit reached. Switch providers or retry later."),
+            ("Individual quota reached. Resets in 1h13m56s.", false, "X quota reached. Resets in 1h13m56s. Switch providers or retry later."),
+        ] {
+            let limit = plan_limit(raw).unwrap();
+            assert_eq!((limit.whole_plan, limit.notice("X").as_str()), (whole_plan, notice), "{raw}");
+        }
+        for raw in ["connection reset", "You hit your head on the upper limit of the door frame", "The speed limit is 50", "invalid JSON"] {
+            assert_eq!(plan_limit(raw), None, "{raw}");
+        }
     }
 
     #[test]

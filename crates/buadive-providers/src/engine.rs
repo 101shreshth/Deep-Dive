@@ -605,6 +605,8 @@ impl ProviderEngine {
             if let Ok(client) = self.get_or_create_claude().await {
                 match client.send_turn(req, delta_tx.clone()).await {
                     Ok(resp) => return Ok(resp),
+                    // The one-shot command would only be refused again, a few seconds later.
+                    Err(err) if buadive_core::plan_limit(&format!("{err:#}")).is_some() => return Err(err),
                     Err(err) => {
                         tracing::warn!(
                             "Warm Claude stream-json failed ({err:#}); falling back to one-shot claude -p"

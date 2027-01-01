@@ -1,6 +1,6 @@
 use crate::harness::AgentHarness;
 use anyhow::{anyhow, Result};
-use buadive_core::AppConfig;
+use buadive_core::{AppConfig, PlanLimit};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::{Child, Command};
@@ -320,18 +320,27 @@ pub async fn run_sandbox_deterministic_tests(
 
 const BENCHMARK_GOAL: &str = "In the BUADive Sandbox Target window, type 'BUADive' into the edit box, click Submit Query, toggle Enable Turbo, and click Increment Counter, then call done.";
 
+pub enum BenchmarkRun {
+    Timed(crate::loop_time::LoopTiming),
+    /// The plan ran out. The run says nothing about the model, so it has no time and no result.
+    Limited(PlanLimit),
+}
+
 /// One timed benchmark run in a fresh test window. Opening the window is not part of the time.
 /// It passes only if the window ends in exactly the state the task asked for.
-pub async fn run_benchmark(harness: &AgentHarness, cfg: &AppConfig) -> Result<crate::loop_time::LoopTiming> {
+pub async fn run_benchmark(harness: &AgentHarness, cfg: &AppConfig) -> Result<BenchmarkRun> {
     let sandbox = tokio::task::spawn_blocking(SandboxHandle::spawn).await??;
     let outcome = harness.run_task(BENCHMARK_GOAL, cfg.clone(), Some(sandbox.hwnd)).await;
     tokio::time::sleep(Duration::from_millis(120)).await;
     let state = sandbox.state();
     sandbox.close();
     let outcome = outcome?;
+    if let Some(limit) = outcome.limit {
+        return Ok(BenchmarkRun::Limited(limit));
+    }
     let done = state.submitted_text.trim() == "BUADive" && state.turbo_enabled && state.counter == 1;
     let timing = outcome.timing.ok_or_else(|| anyhow!("Stopped"))?;
-    Ok(crate::loop_time::LoopTiming { benchmark: true, success: outcome.success && done, ..timing })
+    Ok(BenchmarkRun::Timed(crate::loop_time::LoopTiming { benchmark: true, success: outcome.success && done, ..timing }))
 }
 
 /// Runs an end-to-end LLM-driven test case in either Sandbox or Live Desktop mode.
