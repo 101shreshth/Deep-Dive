@@ -120,6 +120,9 @@ pub async fn run_cli_turn_with_opts(
                 "--effort".into(),
                 crate::claude_stream::claude_effort_arg(req.effort).into(),
             ]);
+            if let Some(settings) = crate::claude_stream::claude_settings_file(req.effort) {
+                args.extend(["--settings".into(), settings.to_string_lossy().into_owned()]);
+            }
             if !req.model.is_empty() && req.model != "default" {
                 args.push("--model".into());
                 args.push(req.model.clone());
