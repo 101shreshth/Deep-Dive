@@ -35,22 +35,22 @@ use std::time::Duration;
 static ICON_NEW: Icon = Icon {
     name: "dive-add",
     view: 16.,
-    body: r#"<path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>"#,
+    body: r#"<path d="M7 2h2v5h5v2H9v5H7V9H2V7h5z" fill="currentColor"/>"#,
 };
 static ICON_TIMELINE: Icon = Icon {
     name: "dive-history",
     view: 16.,
-    body: r#"<path d="M2 6a6 6 0 1 1 .55 5M2 2.5V6h3.5M8 4.8V8l2.25 1.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M5 1h6v1h2v2h2v8h-2v2h-2v1H5v-1H3v-2H2v-2h2v2h2v1h4v-1h2v-2h1V6h-1V4h-2V3H6v1H4v2h2v2H1V3h2v1h1V2h1z M7 5h2v3h2v2H7z" fill="currentColor"/>"#,
 };
 static ICON_MODELS: Icon = Icon {
     name: "dive-settings",
     view: 16.,
-    body: r#"<path d="M2 5h2m4 0h6M2 11h6m4 0h2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><g stroke="currentColor" stroke-width="1.3" fill="none"><circle cx="6" cy="5" r="2"/><circle cx="10" cy="11" r="2"/></g>"#,
+    body: r#"<path d="M2 3h6V1h4v2h2v2h-2v1H8V5H2z M2 7h2V6h4v4H4V9H2z M9 7h5v2H9z M2 11h7v-1h4v1h1v2h-1v2H9v-2H2z" fill="currentColor"/>"#,
 };
 static ICON_NEXT: Icon = Icon {
     name: "dive-next",
     view: 16.,
-    body: r#"<path d="m6.5 4 4 4-4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M5 2h2v2h2v2h2v4H9v2H7v2H5v-2h2v-2h2V6H7V4H5z" fill="currentColor"/>"#,
 };
 static ICON_TERMINAL: Icon = Icon {
     name: "dive-terminal",
@@ -60,7 +60,7 @@ static ICON_TERMINAL: Icon = Icon {
 static ICON_BOLT: Icon = Icon {
     name: "dive-bolt",
     view: 16.,
-    body: r#"<path d="M9.3 1.7 3.6 9.1h4.1L6.7 14.3l5.7-7.4H8.3l1.0-5.2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" stroke-linecap="round" fill="none"/>"#,
+    body: r#"<path d="M8 1h4v2h-2v2H9v2h4v2h-2v2H9v2H7v2H5v-3h1V9H3V7h2V5h1V3h2z" fill="currentColor"/>"#,
 };
 #[allow(dead_code)]
 static ICON_TESTS: Icon = Icon {
@@ -71,7 +71,7 @@ static ICON_TESTS: Icon = Icon {
 static ICON_MIC: Icon = Icon {
     name: "buadive-mic",
     view: 16.0,
-    body: r#"<rect x="6" y="2.2" width="4" height="6.8" rx="2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M3.8 7.6A4.2 4.2 0 0 0 12.2 7.6M8 11.8V14M5.8 14H10.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+    body: r#"<path d="M6 1h4v1h1v6h-1v1H6V8H5V2h1z M2 6h2v3h1v1h6V9h1V6h2v4h-1v1h-2v1H9v2h2v1H5v-1h2v-2H5v-1H3v-1H2z" fill="currentColor"/>"#,
 };
 static ICON_COPY: Icon = Icon {
     name: "buadive-copy",
@@ -81,7 +81,7 @@ static ICON_COPY: Icon = Icon {
 static ICON_RUN: Icon = Icon {
     name: "dive-run",
     view: 16.,
-    body: r#"<path d="M8 13.5V2.5M2.75 7.75 8 2.5l5.25 5.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M7 2h2v1h1v1h1v1h1v1h1v1h1v2h-2V8h-1V7h-1V6H9v8H7V6H6v1H5v1H4v1H2V7h1V6h1V5h1V4h1V3h1z" fill="currentColor"/>"#,
 };
 static ICON_STOP: Icon = Icon {
     name: "buadive-stop",
@@ -104,7 +104,7 @@ static ICON_WIN_CLOSE: Icon = Icon {
     body: r#"<path d="M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>"#,
 };
 
-const FEEDBACK_FORM_URL: &str = "https://forms.gle/5bHhbgA2NSRwJCUM9";
+const FEEDBACK_FORM_URL: &str = "https://github.com/101shreshth/Deep-Dive/issues/new";
 const APP_SHORT_VERSION: &str = concat!(
     "v",
     env!("CARGO_PKG_VERSION_MAJOR"),
@@ -120,24 +120,24 @@ static ICON_FEEDBACK: Icon = Icon {
 static ICON_EXTERNAL: Icon = Icon {
     name: "buadive-external",
     view: 16.0,
-    body: r#"<path d="M9.5 3h3.5v3.5M13 3l-5.5 5.5M6.5 4.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h6.6a1.2 1.2 0 0 0 1.2-1.2V9.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M8 2h6v6h-2V5h-1v1h-1v1H9v1H8v1H7v1H5V8h1V7h1V6h1V5h1V4H8z M2 3h4v2H4v7h7V9h2v5H2z" fill="currentColor"/>"#,
 };
 
 // Companion palette. The overlay owns its own colours and text metrics.
-fn bg_void() -> Color { Color::srgb(0x0C0C10) }
-fn bg_sidebar() -> Color { Color::srgb(0x121116) }
-fn bg_surface() -> Color { Color::srgb(0x16151B) }
-fn bg_elevated() -> Color { Color::srgb(0x201E25) }
-fn bg_hover() -> Color { Color::srgb(0x2C2931) }
-fn bg_code() -> Color { Color::srgb(0x100F14) }
-fn border_subtle() -> Color { Color::srgb(0x2A282F) }
-fn border_strong() -> Color { Color::srgb(0x413C44) }
-fn text_primary() -> Color { Color::srgb(0xFFF8F3) }
-fn text_muted() -> Color { Color::srgb(0xC8C1C6) }
-fn text_dim() -> Color { Color::srgb(0xA9A2AA) }
-fn accent() -> Color { Color::srgb(0xFF9264) }
-fn success_color() -> Color { Color::srgb(0x71DDB7) }
-fn warning_color() -> Color { Color::srgb(0xFF8584) }
+fn bg_void() -> Color { Color::srgb(0x06121D) }
+fn bg_sidebar() -> Color { Color::srgb(0x081B2A) }
+fn bg_surface() -> Color { Color::srgb(0x0C2233) }
+fn bg_elevated() -> Color { Color::srgb(0x112E42) }
+fn bg_hover() -> Color { Color::srgb(0x193F54) }
+fn bg_code() -> Color { Color::srgb(0x071928) }
+fn border_subtle() -> Color { Color::srgb(0x18394C) }
+fn border_strong() -> Color { Color::srgb(0x31546A) }
+fn text_primary() -> Color { Color::srgb(0xEFFBFF) }
+fn text_muted() -> Color { Color::srgb(0xBCD7E2) }
+fn text_dim() -> Color { Color::srgb(0x8FB1C4) }
+fn accent() -> Color { Color::srgb(0x5DE7D9) }
+fn success_color() -> Color { Color::srgb(0x7EE4BE) }
+fn warning_color() -> Color { Color::srgb(0xFF917E) }
 
 fn run_color(success: Option<bool>) -> Color {
     match success {
@@ -1094,6 +1094,14 @@ impl CompanionState {
     }
 
     fn toggle_voice(&mut self) {
+        if let Some(deps) = &self.deps {
+            if deps.voice.is_listening() {
+                deps.voice.stop_listening();
+                self.voice_ui = deps.companion_voice();
+                crate::notch::wake();
+                return;
+            }
+        }
         if !self.voice_ui.ready {
             self.tab = ActiveTab::Models;
             self.settings_page = 1;
@@ -1362,11 +1370,11 @@ fn companion_kit() -> Kit {
     k.c.layer_01 = bg_surface();
     k.c.layer_02 = bg_elevated();
     k.c.layer_03 = bg_hover();
-    k.c.layer_04 = Color::srgb(0x35313B);
+    k.c.layer_04 = Color::srgb(0x234B60);
     k.c.bg_button_neutral = bg_elevated();
     k.c.bg_contrast = accent();
-    k.c.text_contrast = Color::srgb(0x25100C);
-    k.c.icon_contrast = Color::srgb(0x25100C);
+    k.c.text_contrast = Color::srgb(0x04202A);
+    k.c.icon_contrast = Color::srgb(0x04202A);
     k.c.border_muted = border_subtle();
     k.c.border_base = border_subtle();
     k.c.border_strong = border_strong();
@@ -1437,7 +1445,7 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
             let fade = ((t - 0.84) / 0.52).clamp(0., 1.);
             center = center.child(crate::art::light(content_width.min(600.), light))
                 .child(crate::art::signature(write))
-                .child(text("Hell Dive").font(inter_style(if small { 42. } else { 54. }, 610.).lh(62.)).color(text_primary()).opacity(fade))
+                .child(text("Deep Dive").font(inter_style(if small { 42. } else { 54. }, 610.).lh(62.)).color(text_primary()).opacity(fade))
                 .child(note("Speak or type a task. You can step in at any time.").opacity(fade))
                 .child(el().h(16.))
                 .child(next("Get started", "intro-go", 1));
@@ -1480,7 +1488,7 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
                 .child(row().w_full().flex_wrap().gap(12.).center()
                     .child(Button::new("Choose model").variant(ButtonVariant::Neutral).control_size(ControlSize::Large)
                         .on_press(|s: &mut CompanionState| s.finish_setup(true)).build(k).key("choose-model"))
-                    .child(Button::new("Open Hell Dive").variant(ButtonVariant::Contrast).control_size(ControlSize::Large)
+                    .child(Button::new("Open Deep Dive").variant(ButtonVariant::Contrast).control_size(ControlSize::Large)
                         .on_press(|s: &mut CompanionState| s.finish_setup(false)).build(k).key("finish")));
         }
     }
@@ -1785,11 +1793,11 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     let brand = row().key("sidebar-brand").w_full().h(72.).px(20.).gap(9.)
         .window_drag().items_center()
         .child(crate::art::sidebar_mark(30.))
-        .child(text("Hell Dive").font(inter_style(20., 680.).lh(24.)).color(text_primary()))
+        .child(text("Deep Dive").font(inter_style(20., 680.).lh(24.)).color(text_primary()))
         .child(pill_badge(APP_SHORT_VERSION, text_dim()));
 
     let model = row().key("sidebar-model").w_full().h(56.).px(11.).gap(8.)
-        .items_center().radius(12.).fill(bg_elevated()).border(1., border_subtle()).hover(bg_hover()).role("button").label("Change model")
+        .items_center().radius(7.).fill(bg_elevated()).border(1., border_subtle()).hover(bg_hover()).role("button").label("Change model")
         .on_press(|s: &mut CompanionState| {
             s.menu_open = false;
             s.tab = ActiveTab::Models;
@@ -1824,8 +1832,8 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     };
 
     let new_session = row().key("new-session-btn").role("button").label("New session")
-        .w_full().h(38.).px(12.).gap(10.).radius(10.).items_center()
-        .gradient(Color::srgb(0xFFAA70), Color::srgb(0xFF8157)).hover(Color::srgb(0xFFB081))
+        .w_full().h(38.).px(12.).gap(10.).radius(5.).items_center()
+        .gradient(Color::srgb(0x77F3DF), Color::srgb(0x36C6DA)).hover(Color::srgb(0xA2FFF0))
         .on_press(|s: &mut CompanionState| {
             s.menu_open = false;
             s.tab = ActiveTab::Timeline;
@@ -1886,15 +1894,19 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     } else {
         s.cfg_snapshot.hotkeys.toggle_notch.replace('+', " + ")
     };
-    let shortcut_button = row().key("footer-hotkey-recorder").w_full()
-        .h(40.).px(10.).gap(10.).radius(9.).items_center().hover(bg_hover())
-        .role("button").label("Change microphone shortcut")
-        .help("Record a new shortcut. Press Esc to cancel.")
-        .on_press(|s: &mut CompanionState| s.start_recording_hotkey())
-        .child(icon(&ICON_MIC, 17.).color(if s.voice_ui.listening { accent() } else { text_muted() }))
-        .child(text("Voice").font(inter_style(13., 500.)).color(text_muted()))
-        .child(el().grow(1.))
-        .child(row().px(7.).py(4.).radius(6.).shrink().min_w(0.)
+    let mic_action = if s.voice_ui.listening { "Mute" } else { "Voice" };
+    let shortcut_button = row().key("footer-voice").w_full()
+        .h(40.).pr(6.).gap(4.).items_center()
+        .child(row().key("footer-mic").h(36.).grow(1.).gap(8.).px(9.).radius(6.)
+            .items_center().hover(bg_hover()).role("button").label(mic_action)
+            .help(if s.voice_ui.listening { "Mute microphone" } else { "Start listening" })
+            .on_press(|s: &mut CompanionState| s.toggle_voice())
+            .child(icon(&ICON_MIC, 17.).color(if s.voice_ui.listening { accent() } else { text_muted() }))
+            .child(text(mic_action).font(inter_style(13., 500.)).color(text_muted())))
+        .child(row().key("footer-hotkey-recorder").px(7.).py(6.).radius(6.).shrink().min_w(0.)
+            .role("button").label("Change microphone shortcut").hover(bg_hover())
+            .help("Record a new shortcut. Press Esc to cancel.")
+            .on_press(|s: &mut CompanionState| s.start_recording_hotkey())
             .fill(text_primary().alpha(0.055)).border(1., text_primary().alpha(0.08))
             .child(text(shortcut).font(inter_style(11.5, 500.).lh(14.)).truncate()
                 .color(if s.recording_hotkey { accent() } else { text_muted() })));
@@ -1904,7 +1916,7 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     let feedback_button = row().key("sidebar-feedback").w_full()
         .h(36.).px(10.).gap(9.).radius(9.).items_center().hover(bg_hover())
         .role("button").label("Feedback / Complaints")
-        .help("Open the BUA Dive feedback & complaints form in your default browser.")
+        .help("Report an issue on the Deep Dive GitHub page.")
         .on_press(|s: &mut CompanionState| {
             s.menu_open = false;
             if s.deps.is_some() {
@@ -1972,7 +1984,7 @@ fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let input = TextInput::new(&s.goal_edit)
         .width(None)
         .height(38.).plain().text_style(inter_style(15., 440.).lh(22.))
-        .placeholder(if s.live_status.running { "Add a correction…" } else { "Tell Hell Dive what to do…" })
+        .placeholder(if s.live_status.running { "Add a correction…" } else { "Tell Deep Dive what to do…" })
         .on_edit(|s: &mut CompanionState| &mut s.goal_edit)
         .on_change(|s: &mut CompanionState, _| s.handle_goal_changed())
         .on_submit(|s: &mut CompanionState, _| s.submit_goal())
@@ -1988,10 +2000,10 @@ fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         .help(action)
         .on_press(|s: &mut CompanionState| s.submit_goal())
         .build(k)
-        .radius(19.)
+        .radius(9.)
         .key("btn-run");
 
-    let voice = if s.voice_ui.listening { "Listening" } else { "Voice" };
+    let voice = if s.voice_ui.listening { "Mute" } else { "Voice" };
     let mic_btn = if stack {
         IconButton::new(&ICON_MIC)
             .control_size(ControlSize::ExtraLarge)
@@ -2001,7 +2013,7 @@ fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
             .help(voice)
             .on_press(|s: &mut CompanionState| s.toggle_voice())
             .build(k)
-            .radius(19.)
+            .radius(9.)
     } else {
         Button::new(voice)
             .icon(&ICON_MIC)
@@ -2009,7 +2021,7 @@ fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
             .skin(mic_skin)
             .on_press(|s: &mut CompanionState| s.toggle_voice())
             .build(k)
-            .radius(14.)
+            .radius(8.)
     }.key("btn-voice");
 
     let (run_btn, mic_btn) = (run_btn.press_scale(0.96), mic_btn.press_scale(0.96));
@@ -2128,8 +2140,8 @@ fn composer(s: &CompanionState, k: &Kit, stack: bool) -> El {
         top_row = col().w_full().gap(8.).child(input).child(top_row);
     }
     let frame = top_row.key("composer-frame").pl(16.).pr(9.).py(9.)
-        .fill(bg_elevated()).radius(19.).shadow(6., 18., Color::srgb(0x050407).alpha(0.25))
-        .border(1., if s.goal_edit.focused || s.voice_ui.listening { accent() } else { Color::srgb(0x504046) });
+        .fill(bg_elevated()).radius(9.).shadow(6., 18., Color::srgb(0x020D19).alpha(0.25))
+        .border(1., if s.goal_edit.focused || s.voice_ui.listening { accent() } else { Color::srgb(0x2A546A) });
     panel.child(frame)
 }
 
@@ -2216,7 +2228,7 @@ fn build_timeline_pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .child(el().w(1.).grow(1.).fill(border_strong()));
             feed = feed.child(row().key(format!("event-{}", ev.id)).w_full()
                 .gap(12.).items_stretch().child(marker)
-                .child(col().grow(1.).shrink().min_w(0.).gap(6.).mb(12.).px(16.).py(13.).radius(12.)
+                .child(col().grow(1.).shrink().min_w(0.).gap(6.).mb(12.).px(16.).py(13.).radius(7.)
                     .fill(if idx + 1 == run.events.len() { tone.alpha(0.085) } else { bg_surface() })
                     .border(1., if idx + 1 == run.events.len() { tone.alpha(0.24) } else { border_subtle() })
                     .child(title)
@@ -2497,7 +2509,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     .build(k).key("review-setup")),
             2 => control_settings(s, k, stack),
             3 => provider_settings(s, k, stack),
-            4 if cfg!(windows) => section_card("Hell Dive updates", col().w_full().gap(12.)
+            4 if cfg!(windows) => section_card("Deep Dive updates", col().w_full().gap(12.)
                 .child(field_label("This personal build uses reviewed BUADive source updates."))
                 .child(field_label("The original installer is disabled to protect your custom features and settings."))),
             4 => {
@@ -2506,7 +2518,7 @@ fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 section_card("App updates", col().w_full().gap(16.)
                     .child(row().w_full().items_center().gap(12.)
                         .child(crate::art::sidebar_mark(30.))
-                        .child(text("Hell Dive").font(inter_style(16., 560.)).color(text_primary()))
+                        .child(text("Deep Dive").font(inter_style(16., 560.)).color(text_primary()))
                         .child(pill_badge(concat!("Version ", env!("CARGO_PKG_VERSION")), text_muted())))
                     .child(field_label(if s.checking { "Checking GitHub…" } else { &s.update_status }))
                     .child(field_label(if ready && busy { "Finish your task and turn off the microphone to restart." }
@@ -3033,7 +3045,7 @@ fn ultra_fast_card(
         .child(text("Ultra-fast mode").font(inter_style(16., 570.).lh(22.)).color(text_primary()))
         .child(text(description).w_full().wrap().font(inter_style(13., 430.).lh(18.)).color(text_muted()));
     let mut card = col().key("ultra-fast-settings").w_full().gap(14.)
-        .px(19.).py(18.).radius(14.).fill(bg_surface()).border(1., border_subtle())
+        .px(19.).py(18.).radius(8.).fill(bg_surface()).border(1., border_subtle())
         .child(row().w_full().gap(18.).items_center()
             .child(heading)
             .child(ultra_fast_switch(s, k, "sw-ultra-fast")));
@@ -3148,6 +3160,10 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
                 .on_press(|s: &mut CompanionState| s.refresh_microphones())
                 .build(k).key("btn-refresh-mics")))
         .child(row().w_full().gap(10.).items_center()
+            .child(IconButton::new(&ICON_MIC).side(32.)
+                .label(if listening { "Mute microphone" } else { "Start listening" })
+                .on_press(|s: &mut CompanionState| s.toggle_voice())
+                .build(k).key("voice-settings-mic"))
             .child(pill_badge(if listening { "Listening" } else { "Muted" },
                 if listening { success_color() } else { text_muted() }))
             .child(text(name.to_owned()).grow(1.).min_w(0.).shrink().truncate()
@@ -3426,7 +3442,7 @@ fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
             ))
             .child(toggle_row(
                 "Answers on screen",
-                "Hell Dive finds a clear spot for each reply. Esc dismisses it. Read longer answers in Timeline.",
+                "Deep Dive finds a clear spot for each reply. Esc dismisses it. Read longer answers in Timeline.",
                 s.cfg_snapshot.answers_on_screen,
                 "sw-answers-on-screen",
                 |s: &mut CompanionState| {
@@ -3922,10 +3938,10 @@ fn build_tests_pane(s: &CompanionState, k: &Kit) -> El {
 }
 
 fn section_card(title: &str, content: El) -> El {
-    col().w_full().gap(13.).px(19.).py(18.).radius(14.)
+    col().w_full().gap(13.).px(19.).py(18.).radius(8.)
         .fill(bg_surface()).border(1., border_subtle())
         .child(row().w_full().items_center().gap(9.)
-            .child(el().size(3., 15.).radius(1.5).fill(accent()))
+            .child(col().gap(2.).child(el().size(6., 6.).fill(accent())).child(el().size(6., 4.).fill(Color::srgb(0x268CA9))))
             .child(text(title.to_owned()).font(inter_style(16., 600.).lh(22.)).color(text_primary())))
         .child(content)
 }
@@ -4250,7 +4266,7 @@ fn handle_close_request(s: &mut CompanionState, _tx: &mut Tx) -> CloseResponse {
     }
 }
 
-/// Use the embedded multi-resolution Hell Dive icon for the taskbar and Alt-Tab.
+/// Use the embedded multi-resolution Deep Dive icon for the taskbar and Alt-Tab.
 #[cfg(windows)]
 fn apply_window_icon_from_exe() {
     use windows::core::{w, PCWSTR};
@@ -4261,7 +4277,7 @@ fn apply_window_icon_from_exe() {
         WM_SETICON,
     };
     unsafe {
-        let hwnd = FindWindowW(PCWSTR::null(), w!("Hell Dive")).unwrap_or_default();
+        let hwnd = FindWindowW(PCWSTR::null(), w!("Deep Dive")).unwrap_or_default();
         if hwnd.0.is_null() {
             return;
         }
@@ -4289,7 +4305,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         fonts: FONTS,
         families: FAMILIES,
         ..AppSpec::new(
-            if cfg!(windows) { "Hell Dive" } else { "BUA Dive" },
+            if cfg!(windows) { "Deep Dive" } else { "BUA Dive" },
             (1140.0, 720.0),
             CompanionState::preview_demo,
             view,
@@ -5048,8 +5064,8 @@ mod tests {
 
     #[test]
     fn sidebar_shows_v5_brand_and_feedback_button_below_model_selection() {
-        assert_eq!(APP_SHORT_VERSION, "v5.0");
-        assert_eq!(FEEDBACK_FORM_URL, "https://forms.gle/5bHhbgA2NSRwJCUM9");
+        assert_eq!(APP_SHORT_VERSION, format!("v{}.{}", env!("CARGO_PKG_VERSION_MAJOR"), env!("CARGO_PKG_VERSION_MINOR")));
+        assert_eq!(FEEDBACK_FORM_URL, "https://github.com/101shreshth/Deep-Dive/issues/new");
         let mut rt = preview_runtime(CompanionState::preview_demo(), (1140., 720.), 1.);
         rt.frame(0.);
         let elements = rt.elements();

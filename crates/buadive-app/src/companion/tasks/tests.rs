@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn local_saves_are_lazy_persistent_and_preserve_duplicates() {
-    let path = std::env::temp_dir().join(format!("hell-dive-{}-{}.json", std::process::id(),
+    let path = std::env::temp_dir().join(format!("deep-dive-{}-{}.json", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let mut s = CompanionState::preview_demo();
     s.tasks.path = Some(path.clone());
@@ -69,7 +69,7 @@ fn voice_routes_locally_without_agent_or_history() {
     let mut commands = hub.saved_commands();
     let mut agent = hub.subscribe();
     assert!(!hub.route_saved_command("Open Claude"));
-    assert!(hub.route_saved_command("Hell Dive, show my saved tasks"));
+    assert!(hub.route_saved_command("Deep Dive, show my saved tasks"));
     assert_eq!(commands.try_recv().unwrap(), Command::Show);
     assert!(hub.route_saved_command("Run saved task Morning review"));
     assert_eq!(commands.try_recv().unwrap(), Command::Run("Morning review".into()));
@@ -79,7 +79,7 @@ fn voice_routes_locally_without_agent_or_history() {
 #[test]
 fn saved_task_requests_do_not_emit_partial_goals() {
     for command in ["Remember task Morning prep to open the calendar", "Run task Morning prep",
-        "Hell Dive, I want you to remember this as Editing setup", "Show my saved tasks"] {
+        "Deep Dive, I want you to remember this as Editing setup", "Show my saved tasks"] {
         let mut voice = IncrementalWordSteerer::new(3);
         let mut typed = IncrementalWordSteerer::new(3);
         let mut prefix = String::new();

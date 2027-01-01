@@ -282,7 +282,7 @@ impl MemoryStore {
         let proc_low = process_name.trim().to_ascii_lowercase();
         let win_trim = window_title.trim();
         let tab_trim = tab_title.trim();
-        if matches!(proc_low.as_str(), "buadive.exe" | "buadive" | "bua dive" | "hell dive.exe" | "hell dive")
+        if matches!(proc_low.as_str(), "buadive.exe" | "buadive" | "bua dive" | "deep dive.exe" | "deep dive")
             || win_trim.eq_ignore_ascii_case("bua dive")
             || (tab_trim.is_empty() && win_trim.is_empty() && url.is_none())
         {

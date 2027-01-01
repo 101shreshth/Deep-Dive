@@ -138,7 +138,7 @@ fn start_drag(hwnd: HWND, click: (i32, i32)) {
         if GetWindowRect(hwnd, &mut r).is_err() || GetCursorPos(&mut p).is_err() { return; }
         let reply = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
         let button = state_slot().lock().as_ref().is_some_and(|st| st.expanded
-            && matches!(hit_test_expanded(st, click.0, click.1), NotchHit::Stop | NotchHit::HideOutput));
+            && matches!(hit_test_expanded(st, click.0, click.1), NotchHit::Mic | NotchHit::Stop | NotchHit::HideOutput));
         if button {
             handle_notch_click(hwnd, click.0, click.1);
             return;
@@ -281,7 +281,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class_name,
-            w!("Hell Dive Pill"),
+            w!("Deep Dive Pill"),
             WS_POPUP,
             init_x,
             top,
@@ -372,7 +372,7 @@ fn add_tray_icon(hwnd: HWND) {
             .unwrap_or_default(),
             ..Default::default()
         };
-        let tip = "Hell Dive · Click to toggle the mic · Right-click to open or quit";
+        let tip = "Deep Dive · Click to toggle the mic · Right-click to open or quit";
         for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
             *dst = src;
         }
@@ -393,9 +393,9 @@ fn pick_tray_command(hwnd: HWND) -> Option<TrayCommand> {
         let Ok(menu) = CreatePopupMenu() else {
             return Some(TrayCommand::Open);
         };
-        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Open.id(), w!("Open Hell Dive"));
+        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Open.id(), w!("Open Deep Dive"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Quit.id(), w!("Quit Hell Dive"));
+        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Quit.id(), w!("Quit Deep Dive"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Windows only dismisses a tray menu on an outside click if its owner is in the foreground.

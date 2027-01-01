@@ -1,4 +1,4 @@
-name: Publish Hell Dive for Windows
+name: Publish Deep Dive for Windows
 on:
   workflow_dispatch:
 
@@ -13,13 +13,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Require a new version for every release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'Expected a stable workspace version' }
+          $next = [version]$Matches[1]
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name'
+          if ($LASTEXITCODE) { throw 'Could not verify existing releases' }
+          foreach ($tag in $tags) {
+            if ($tag -match '^v(\d+\.\d+\.\d+)$' -and $next -le [version]$Matches[1]) {
+              throw "Increase the workspace version before publishing. Found $tag."
+            }
+          }
       - name: Test workspace
         run: cargo test --locked --workspace
       - name: Build and smoke-test the Windows setup executable
         shell: pwsh
         run: |
           ./scripts/package.ps1
-          $version = (./target/release/Hell-Dive-Setup.exe --version).Split(' ')[1]
+          $version = (./target/release/Deep-Dive-Setup.exe --version).Split(' ')[1]
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a stable version' }
           Set-Content -LiteralPath target/release/tag.txt -Value "v$version"
       - uses: actions/upload-artifact@v4
@@ -27,8 +42,8 @@ jobs:
           name: windows-setup
           if-no-files-found: error
           path: |
-            target/release/Hell-Dive-Setup.exe
-            target/release/Hell-Dive-Setup.exe.sha256
+            target/release/Deep-Dive-Setup.exe
+            target/release/Deep-Dive-Setup.exe.sha256
             target/release/tag.txt
 
   publish:
@@ -48,4 +63,4 @@ jobs:
           $tag = Get-Content -LiteralPath tag.txt -Raw
           $tag = $tag.Trim()
           if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid tag' }
-          gh release create "hell-dive-$tag" ./Hell-Dive-Setup.exe ./Hell-Dive-Setup.exe.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Hell Dive $tag for Windows" --generate-notes
+          gh release create "$tag" ./Deep-Dive-Setup.exe ./Deep-Dive-Setup.exe.sha256 --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Deep Dive $tag for Windows" --generate-notes

@@ -27,7 +27,7 @@ const REPO: &str = "AliSharjeell/BUADive";
 const LIMIT: u64 = 128 * 1024 * 1024;
 const SIG_LIMIT: u64 = 4096;
 #[cfg(windows)]
-const SIG_ASSET: &str = "Hell-Dive-Setup.exe.sig";
+const SIG_ASSET: &str = "Deep-Dive-Setup.exe.sig";
 #[cfg(target_os = "macos")]
 const SIG_ASSET: &str = "BUA-Dive-macOS-arm64.zip.sig";
 
@@ -326,7 +326,7 @@ fn cleanup_previous_exes(install_dir: &Path) {
 
 pub async fn check() -> Result<String> {
     if cfg!(windows) {
-        return Ok("Download Hell Dive updates from github.com/101shreshth/Hell-Dive/releases.".into());
+        return Ok("Download Deep Dive updates from github.com/101shreshth/Deep-Dive/releases.".into());
     }
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;

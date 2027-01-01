@@ -10,7 +10,7 @@ use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use tiny_skia::Pixmap;
 
-const TITLE: &str = "Hell Dive Answer";
+const TITLE: &str = "Deep Dive Answer";
 const SIZE: f32 = 18.;
 const LINE: f32 = 25.;
 /// Column widths to try. Narrow ones fit beside a page.
@@ -229,7 +229,7 @@ fn pinned_spot((x, y): (i32, i32), room: usize) -> Spot {
 pub fn preview_reply(point: Option<(i32, i32)>) {
     PREVIEW.with_borrow_mut(|slot| {
         let Some((x, y)) = point else { *slot = None; return };
-        if slot.is_none() { *slot = Panel::new("HellDiveReplyPreview", "Hell Dive placement").ok(); }
+        if slot.is_none() { *slot = Panel::new("DeepDiveReplyPreview", "Deep Dive placement").ok(); }
         let Some(panel) = slot else { return };
         DISPLAY.with(|d| *d.borrow_mut() = crate::MonitorBinding::from_physical_point(x, y));
         let spot = pinned_spot((x, y), 1);
@@ -393,7 +393,7 @@ fn place(text: &str, arriving: bool, current: Option<(Spot, usize)>) -> Option<(
         let mut map = map;
         let mut r = windows::Win32::Foundation::RECT::default();
         unsafe {
-            if let Ok(hwnd) = FindWindowW(w!("BUADiveDynamicNotchClass"), w!("Hell Dive Pill"))
+            if let Ok(hwnd) = FindWindowW(w!("BUADiveDynamicNotchClass"), w!("Deep Dive Pill"))
                 && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
                 let cell = |v: i32| (v as f32 / main_scale() / CELL as f32).round() as i32;
                 map.avoid = Some((cell(r.left - bounds.0), cell(r.top - bounds.1),
@@ -590,7 +590,7 @@ fn live_windows_reply_lifecycle() {
     };
     use windows::core::w;
     let visible = || unsafe {
-        let h = FindWindowW(w!("BUADiveAnswerOverlay"), w!("Hell Dive Answer")).ok()?;
+        let h = FindWindowW(w!("BUADiveAnswerOverlay"), w!("Deep Dive Answer")).ok()?;
         IsWindowVisible(h).as_bool().then_some(h)
     };
     let wait_for = |wanted: bool| {
@@ -600,12 +600,12 @@ fn live_windows_reply_lifecycle() {
         }
         assert_eq!(visible().is_some(), wanted);
     };
-    stream_caption("Hell Dive is ");
+    stream_caption("Deep Dive is ");
     wait_for(true);
     let style = unsafe { GetWindowLongW(visible().unwrap(), GWL_EXSTYLE) } as u32;
     assert_ne!(style & WS_EX_TRANSPARENT.0, 0);
     assert_ne!(style & WS_EX_NOACTIVATE.0, 0);
-    show_caption("Hell Dive is ready. This is a display test.", Duration::from_secs(2));
+    show_caption("Deep Dive is ready. This is a display test.", Duration::from_secs(2));
     wait_for(false);
     let display = crate::MonitorBinding::from_physical_point(0, 0);
     let (left, top, _, _) = work_area(&display);

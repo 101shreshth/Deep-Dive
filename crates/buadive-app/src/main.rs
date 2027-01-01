@@ -38,7 +38,7 @@ use std::time::Duration;
 #[command(
     name = "buadive",
     version,
-    about = "Hell Dive: Ultra-fast pure-Rust computer-use agent"
+    about = "Deep Dive: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
     /// Install without opening the app (Windows setup executable only).
@@ -185,7 +185,7 @@ enum Commands {
         #[arg(long)]
         out: String,
     },
-    /// Sign a built Windows installer offline with your Ed25519 key to produce `Hell-Dive-Setup.exe.sig`
+    /// Sign a built Windows installer offline with your Ed25519 key to produce `Deep-Dive-Setup.exe.sig`
     SignRelease {
         /// Path to the offline PKCS#8 Ed25519 private key file
         #[arg(long)]
@@ -193,7 +193,7 @@ enum Commands {
         /// Exact GitHub release tag (e.g. `v3.0.0`)
         #[arg(long)]
         tag: String,
-        /// Path to the built installer (`target/release/Hell-Dive-Setup.exe`)
+        /// Path to the built installer (`target/release/Deep-Dive-Setup.exe`)
         #[arg(long)]
         file: String,
         /// Optional output path for the `.sig` file (defaults to `<file>.sig`)
@@ -861,7 +861,7 @@ async fn run_cli_task(
     };
 
     println!(
-        "=== Hell Dive Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
+        "=== Deep Dive Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
         cfg.provider.display_name(),
         cfg.model,
         cfg.reasoning_effort.label(),
@@ -1152,7 +1152,7 @@ async fn run_test_suite(
         );
     }
 
-    println!("\n=== Hell Dive Test Suite Report ({}) ===", cfg.model);
+    println!("\n=== Deep Dive Test Suite Report ({}) ===", cfg.model);
     let mut all_ok = true;
     for r in &results {
         if !r.passed {

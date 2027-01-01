@@ -99,6 +99,31 @@ pub struct VoiceEngine {
     speech_guard: SpeechFeedbackGuard,
 }
 
+#[test]
+fn mute_discards_speech_and_stops_the_worker_without_microphone_access() {
+    let (tx, rx) = mpsc::channel();
+    let engine = VoiceEngine {
+        tx,
+        ui_state: Arc::new(RwLock::new(VoiceUiState {
+            listening: true, partial_transcript: "unfinished command".into(),
+            rms_level: 0.5, waveform: [0.7; 16], ..Default::default()
+        })),
+        listening_flag: Arc::new(AtomicBool::new(true)),
+        confirm_intercept: Arc::new(AtomicBool::new(false)),
+        confirm_transcript: Arc::new(RwLock::new(String::new())),
+        corrector: ContextSpeechCorrector::new(),
+        speech_guard: SpeechFeedbackGuard::new(VoiceConfig::default().feedback_mode),
+    };
+    assert!(!engine.toggle_listening());
+    assert!(matches!(rx.try_recv(), Ok(VoiceCmd::StopListening)));
+    assert!(!engine.is_listening());
+    let state = engine.ui_state();
+    assert!(!state.listening && state.partial_transcript.is_empty());
+    assert_eq!(state.waveform, [0.; 16]);
+    assert!(engine.toggle_listening());
+    assert!(matches!(rx.try_recv(), Ok(VoiceCmd::StartListening)));
+}
+
 impl VoiceEngine {
     pub fn start(cfg: VoiceConfig, hub: SteeringHub) -> Self {
         let (tx, rx) = mpsc::channel::<VoiceCmd>();
@@ -177,6 +202,11 @@ impl VoiceEngine {
     pub fn stop_listening(&self) {
         self.listening_flag.store(false, Ordering::SeqCst);
         let _ = self.tx.send(VoiceCmd::StopListening);
+        let mut state = self.ui_state.write();
+        state.listening = false;
+        state.partial_transcript.clear();
+        state.rms_level = 0.0;
+        state.waveform.fill(0.0);
     }
 
     /// Preserve the current listening state when selecting an input device.
@@ -489,10 +519,11 @@ fn run_with_config(
                 }
             }
             Ok(VoiceCmd::StartListening) => {
+                // A newer mute may already have overtaken this queued start.
+                if !listening_flag.load(Ordering::SeqCst) { continue; }
                 if engine.is_some() || (unloaded_for_idle && cfg.enabled) {
                     #[cfg(target_os = "linux")]
                     { *user_activated = true; }
-                    listening_flag.store(true, Ordering::SeqCst);
                 } else {
                     listening_flag.store(false, Ordering::SeqCst);
                 }
@@ -504,7 +535,7 @@ fn run_with_config(
                 #[cfg(target_os = "linux")]
                 { *user_activated = false; }
                 idle_since = Instant::now();
-                listening_flag.store(false, Ordering::SeqCst);
+                // The caller already changed the flag. Preserve a newer StartListening.
                 let mut st = ui.write();
                 st.listening = false;
                 st.rms_level = 0.0;
@@ -736,8 +767,8 @@ fn run_continuous_listening(
                     listening_flag.store(false, Ordering::SeqCst);
                 }
                 VoiceCmd::StopListening => {
-                    exit_reason = ListenExit::Muted;
-                    listening_flag.store(false, Ordering::SeqCst);
+                    // Reset this utterance even when an unmute is already queued.
+                    return Ok(ListenExit::Muted);
                 }
                 VoiceCmd::SetDevice(dev) => {
                     *selected_device = dev;
@@ -854,6 +885,8 @@ fn run_continuous_listening(
             // Feed clean un-distorted 16kHz PCM directly to local STT (Moonshine's CMVN frontend
             // and Nemotron's log-mel frontend handle low-RMS mics cleanly without pumping AGC).
             if let Ok(text) = stt.feed_voiced(&frame, voiced) {
+                // A click can arrive while the GPU is decoding a partial.
+                if !listening_flag.load(Ordering::SeqCst) { return Ok(ListenExit::Muted); }
                 // D4.1 §2: Preserve trailing decoder boundary information BEFORE trimming!
                 let had_trailing_ws = text.ends_with(char::is_whitespace);
                 let trimmed = text.trim();
@@ -1029,6 +1062,7 @@ fn run_continuous_listening(
             let max_len = speech_frames >= 900;
             if vad_done || max_len {
                 let final_text = stt.finalize().unwrap_or_else(|_| last_partial.clone());
+                if !listening_flag.load(Ordering::SeqCst) { return Ok(ListenExit::Muted); }
                 let chosen_raw = if final_text.trim().is_empty() {
                     last_partial.trim().to_string()
                 } else {

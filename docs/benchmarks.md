@@ -1,4 +1,6 @@
-# Hell Dive benchmark results
+# Deep Dive benchmark archive
+
+The measurements below come from the Hell Dive v5.0.0 build before the Deep Dive rename.
 
 **[See the 17-model comparison, effort switching, speech checks and head-to-head results](model-guide.md)**. The earlier six-model run below includes full desktop timings and supplies the first 36 planning trials of the expanded comparison.
 

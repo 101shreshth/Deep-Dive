@@ -16,7 +16,7 @@ use windows::Win32::System::Registry::{
 #[cfg(windows)]
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
-const VALUE_NAME: &str = "Hell Dive";
+const VALUE_NAME: &str = "Deep Dive";
 
 #[cfg(windows)]
 fn wide_null(s: &str) -> Vec<u16> {

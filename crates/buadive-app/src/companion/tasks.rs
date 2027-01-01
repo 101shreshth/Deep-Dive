@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) static BOOKMARK: Icon = Icon {
     name: "saved-task", view: 16.,
-    body: r#"<path d="M3.5 2.5Q3.5 1.5 4.5 1.5H11.5Q12.5 1.5 12.5 2.5V14L8 11L3.5 14Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" fill="none"/>"#,
+    body: r#"<path d="M3 1h10v14h-2v-1H9v-2H7v2H5v1H3z M5 3v9h1v-2h4v2h1V3z" fill="currentColor"/>"#,
 };
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -217,7 +217,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .build(k).key("task-name"))
             .child(field_label("Instructions"))
             .child(rune_kit::TextArea::new(&edit.instructions).width(None).auto_grow(4, 10).wrap_anywhere()
-                .placeholder("Describe exactly what Hell Dive should do each time.").label("Instructions")
+                .placeholder("Describe exactly what Deep Dive should do each time.").label("Instructions")
                 .on_edit(|s: &mut CompanionState| &mut s.tasks.editor.as_mut().unwrap().instructions)
                 .build(k).key("task-instructions"))
             .child(row().gap(8.).child(Button::new("Save task").variant(ButtonVariant::Contrast)
@@ -226,7 +226,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .on_press(|s: &mut CompanionState| { s.tasks.editor = None; s.tasks.note.clear(); }).build(k).key("task-cancel")));
         page = page.child(section_card(if edit.index.is_some() {"Edit task"} else {"New task"}, form));
     } else if lib.items.is_some() {
-        page = page.child(col().w_full().gap(7.).px(18.).py(18.).radius(14.).fill(accent().alpha(0.075))
+        page = page.child(col().w_full().gap(7.).px(18.).py(18.).radius(7.).fill(accent().alpha(0.075))
             .child(text("Try saying").font(inter_style(13., 570.)).color(accent()))
             .child(text("“Remember this as Morning review”").font(inter_style(16., 550.)).color(text_primary()))
             .child(field_label("This saves your last request. Say “Run saved task Morning review” to repeat it.")));
@@ -255,7 +255,7 @@ pub(super) fn pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 .child(text(t.name.clone()).font(inter_style(17., 570.)).color(text_primary()))
                 .child(text(t.instructions.clone()).wrap().font(inter_style(14., 430.).lh(21.)).color(text_muted()));
             let card = if stack {col().gap(14.).child(copy.w_full()).child(actions)} else {row().items_center().gap(18.).child(copy).child(actions)};
-            page = page.child(card.w_full().px(18.).py(18.).radius(14.).fill(bg_surface()).border(1., border_subtle()));
+            page = page.child(card.w_full().px(18.).py(18.).radius(7.).fill(bg_surface()).border(1., border_subtle()));
         }
     }
     col().key("saved-tasks").w_full().grow(1.).shrink().min_h(0.).scroll(ScrollSpec::default())

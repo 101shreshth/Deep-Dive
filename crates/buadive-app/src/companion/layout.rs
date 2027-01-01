@@ -81,9 +81,9 @@ impl Layout {
                         };
                         meter = meter.child(
                             el().size(4., 4.)
-                                .radius(2.)
+                                .radius(0.)
                                 .fill(Color::srgb(
-                                    [0xFF655C, 0xFF804E, 0xFFAF61, 0xFF9954, 0xFF7951][i],
+                                    [0x309EF8, 0x46D6DE, 0xA2FCEE, 0x46D6DE, 0x309EF8][i],
                                 ))
                                 .scale(0.65 + 0.65 * amplitude)
                                 .scale_motion(rune::Spring::new(0.16, 0.)),
@@ -106,7 +106,7 @@ impl Layout {
                 examples = examples.child(row().key(key).role("button").label(label)
                     .help("Put this example in the command box. Press Run to start.")
                     .px(if small { 9. } else { 13. }).h(34.).gap(7.).items_center()
-                    .radius(17.).border(1., border_subtle()).fill(bg_surface()).hover(bg_hover())
+                    .radius(6.).border(1., border_subtle()).fill(bg_surface()).hover(bg_hover())
                     .on_press(move |s: &mut CompanionState| {
                         if !s.goal_edit.text.trim().is_empty() && !EXAMPLES.iter().any(|e| e.3 == s.goal_edit.text) {
                             s.toast = Some("Clear the current draft to try an example.".into());

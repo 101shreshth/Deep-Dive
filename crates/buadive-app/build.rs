@@ -7,7 +7,7 @@ fn main() {
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let logo = identity::emblem(true);
     let mark = identity::emblem(false);
-    identity::scaled(&logo, 256).save(out.join("hell-dive.png")).unwrap();
+    identity::scaled(&logo, 256).save(out.join("deep-dive.png")).unwrap();
     let mark = identity::scaled(&mark, 256);
     std::fs::write(out.join("logo.rgba"), mark.as_raw()).unwrap();
     mark.save(out.join("mark.png")).unwrap();
@@ -26,7 +26,7 @@ fn windows_resources(logo: &image::RgbaImage, out: &std::path::Path) {
     IcoEncoder::new(std::fs::File::create(&ico).unwrap()).encode_images(&frames).unwrap();
     winresource::WindowsResource::new()
         .set_icon(ico.to_str().unwrap())
-        .set("ProductName", "Hell Dive")
-        .set("FileDescription", "Hell Dive")
+        .set("ProductName", "Deep Dive")
+        .set("FileDescription", "Deep Dive")
         .compile().unwrap();
 }

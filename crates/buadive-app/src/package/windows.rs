@@ -13,14 +13,14 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
-pub const ASSET: &str = "Hell-Dive-Setup.exe";
+pub const ASSET: &str = "Deep-Dive-Setup.exe";
 
 pub fn installed_path() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
             .join("Programs")
-            .join("Hell Dive")
-            .join("Hell Dive.exe"),
+            .join("Deep Dive")
+            .join("Deep Dive.exe"),
     )
 }
 
@@ -53,14 +53,14 @@ fn copy_app(source: &Path, target: &Path, shortcut: &Path) -> Result<()> {
     fs::create_dir_all(folder).context("Could not create the installation directory")?;
     fs::create_dir_all(shortcut.parent().context("Missing Start menu")?).context("Could not create the Start menu directory")?;
     fs::write(folder.join("LICENSE.txt"), include_bytes!("../../../../LICENSE"))
-        .context("Could not install the Hell Dive licence")?;
+        .context("Could not install the Deep Dive licence")?;
     fs::write(folder.join("Inter-LICENSE.txt"), include_bytes!("../../../../assets/fonts/Inter-LICENSE.txt"))
         .context("Could not install the font licence")?;
     let temp = target.with_extension(format!("{}.tmp", std::process::id()));
     fs::copy(source, &temp).context("Could not copy the application into the installation directory")?;
     if let Err(err) = rename_with_retry(&temp, target) {
         let _ = fs::remove_file(&temp);
-        return Err(err).context("Close Hell Dive and try setup again");
+        return Err(err).context("Close Deep Dive and try setup again");
     }
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().context("Could not initialize Windows shortcuts")?;
@@ -94,7 +94,7 @@ pub fn launch_app(target: &Path) -> Result<()> {
 pub fn setup(source: &Path, launch: bool) -> Result<()> {
     let target = installed_path()?;
     let shortcut = PathBuf::from(std::env::var_os("APPDATA").context("Missing AppData")?)
-        .join(r"Microsoft\Windows\Start Menu\Programs\Hell Dive.lnk");
+        .join(r"Microsoft\Windows\Start Menu\Programs\Deep Dive.lnk");
     copy_app(source, &target, &shortcut)?;
     if launch {
         launch_app(&target)?;
@@ -106,7 +106,7 @@ pub fn is_setup(path: &Path) -> bool {
     path.file_name().and_then(|f| f.to_str()).is_some_and(|s| {
         // A second download in a browser commonly gets a numbered suffix.
         let lower = s.to_ascii_lowercase();
-        ["hell-dive-setup", "bua-dive-setup"].iter().any(|stem| {
+        ["deep-dive-setup", "bua-dive-setup"].iter().any(|stem| {
             let Some(suffix) = lower.strip_prefix(stem).and_then(|v| v.strip_suffix(".exe")) else {
                 return false;
             };
@@ -122,7 +122,7 @@ pub fn report_error(error: &anyhow::Error) {
         MessageBoxW(
             None,
             &HSTRING::from(format!("{error:#}")),
-            windows::core::w!("Hell Dive setup"),
+            windows::core::w!("Deep Dive setup"),
             MB_ICONERROR,
         );
     }
@@ -130,10 +130,10 @@ pub fn report_error(error: &anyhow::Error) {
 
 #[test]
 fn recognises_setup_downloads_only() {
-    for name in [ASSET, "Hell-Dive-Setup (1).exe", "hell-dive-setup (42).EXE", "BUA-Dive-Setup.exe"] {
+    for name in [ASSET, "Deep-Dive-Setup (1).exe", "deep-dive-setup (42).EXE", "BUA-Dive-Setup.exe"] {
         assert!(is_setup(Path::new(name)), "{name}");
     }
-    for name in ["Hell Dive.exe", "buadive.exe", "Hell-Dive-Setup ().exe", "Hell-Dive-Setup (2).exe.bak"] {
+    for name in ["Deep Dive.exe", "buadive.exe", "Deep-Dive-Setup ().exe", "Deep-Dive-Setup (2).exe.bak"] {
         assert!(!is_setup(Path::new(name)), "{name}");
     }
 }
@@ -143,8 +143,8 @@ fn install_and_replace_in_isolated_profile() -> Result<()> {
     let folder = std::env::temp_dir().join(format!("bua-package-{}", std::process::id()));
     fs::create_dir(&folder)?;
     let source = folder.join(ASSET);
-    let target = folder.join("app").join("Hell Dive.exe");
-    let link = folder.join("Start Menu").join("Hell Dive.lnk");
+    let target = folder.join("app").join("Deep Dive.exe");
+    let link = folder.join("Start Menu").join("Deep Dive.lnk");
     for data in [b"old", b"new"] {
         fs::write(&source, data)?;
         copy_app(&source, &target, &link)?;

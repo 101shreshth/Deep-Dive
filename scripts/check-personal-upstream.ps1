@@ -16,7 +16,7 @@ try {
     }
     $tag = & $GitHubCli api repos/AliSharjeell/BUADive/releases/latest --jq '.tag_name'
     if ($LASTEXITCODE -ne 0 -or $tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Could not verify a stable upstream release' }
-    $ref = "refs/hell-dive/releases/$tag"
+    $ref = "refs/deep-dive/releases/$tag"
     Invoke-CheckedGit fetch --no-tags --no-recurse-submodules upstream "refs/tags/$($tag):$ref"
     $release = Invoke-CheckedGit rev-parse --verify "$ref^{commit}"
     $main = Invoke-CheckedGit rev-parse --verify refs/heads/main

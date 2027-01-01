@@ -1,21 +1,29 @@
-# Hell Dive on Windows
+# Deep Dive on Windows
 
 [Overview and voice commands](../README.md) · [Benchmarks](benchmarks.md) · [Upstream project](https://github.com/AliSharjeell/BUADive)
 
 ## Install the Windows release
 
-Download [Hell-Dive-Setup.exe](https://github.com/101shreshth/Hell-Dive/releases/latest/download/Hell-Dive-Setup.exe) and keep its filename. Quit Hell Dive from the tray before updating. Double-click the file to install and launch it for your account. You can reopen it from Start. You will need your own AI provider account. Voice models are installed separately in Settings.
+Download [Deep-Dive-Setup.exe](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe) and keep its filename. Quit Deep Dive from the tray before updating. Double-click the file to install and launch it for your account. You can reopen it from Start. You will need your own AI provider account. Voice models are installed separately in Settings.
 
-The installer is unsigned. To check it against the [published SHA-256 file](https://github.com/101shreshth/Hell-Dive/releases/latest/download/Hell-Dive-Setup.exe.sha256), download both files from the same release and run this in their folder in PowerShell.
+The installer is unsigned. To check it against the [published SHA-256 file](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe.sha256), download both files from the same release and run this in their folder in PowerShell.
 
 ```powershell
-$expected = (Get-Content -LiteralPath .\Hell-Dive-Setup.exe.sha256 -Raw).Split(' ')[0]
-$actual = (Get-FileHash -LiteralPath .\Hell-Dive-Setup.exe -Algorithm SHA256).Hash
+$expected = (Get-Content -LiteralPath .\Deep-Dive-Setup.exe.sha256 -Raw).Split(' ')[0]
+$actual = (Get-FileHash -LiteralPath .\Deep-Dive-Setup.exe -Algorithm SHA256).Hash
 if ($expected -notmatch '^[0-9a-f]{64}$' -or $actual -ne $expected) { throw 'Checksum mismatch. Do not run the file.' }
 "Checksum matches"
 ```
 
-This checks file integrity. It does not establish a verified Windows publisher. To install without opening Hell Dive, use `.\Hell-Dive-Setup.exe --no-launch`.
+This checks file integrity. It does not establish a verified Windows publisher. To install without opening Deep Dive, use `.\Deep-Dive-Setup.exe --no-launch`.
+
+## Moving from Hell Dive
+
+Quit Hell Dive and disable its launch at sign-in before migrating. Deep Dive uses the existing `%APPDATA%\BUADive-Personal` profile and local speech model files. The program has a new installation folder and shortcut. Use only one app at a time because they share shortcuts and settings.
+
+## Versioned releases
+
+Each published update needs a higher workspace version in `Cargo.toml`, refreshed workspace entries in `Cargo.lock` and a [changelog entry](../CHANGELOG.md). Use a patch increment for fixes, a minor increment for features and a major increment for incompatible changes. Run the Windows checks, then publish the verified installer and its checksum under a new `vMAJOR.MINOR.PATCH` tag matching the executable. Keep previous releases intact. The manual Windows workflow checks the version against published releases before packaging. Publish from `main` only.
 
 ## Build from source
 
@@ -24,23 +32,23 @@ Use a Windows x64 desktop session. Install [Git](https://git-scm.com/downloads/w
 Run in PowerShell from a folder where you keep projects.
 
 ```powershell
-git clone https://github.com/101shreshth/Hell-Dive.git
-Set-Location Hell-Dive
+git clone https://github.com/101shreshth/Deep-Dive.git
+Set-Location Deep-Dive
 cargo build --locked --release -p buadive-app
 if ($LASTEXITCODE) { throw "Build failed" }
 .\target\release\buadive.exe gui
 ```
 
-If you set `CARGO_TARGET_DIR`, substitute that directory for `target` throughout. To add a local spoken name, set `$env:HELL_DIVE_NAMES = 'My Assistant|MyAssistant'` before building. This optional prefix applies to saved-task commands. It is compiled into that executable and does not activate the microphone. Omit it when distributing a build.
+If you set `CARGO_TARGET_DIR`, substitute that directory for `target` throughout. To add a local spoken name, set `$env:DEEP_DIVE_NAMES = 'My Assistant|MyAssistant'` before building. This optional prefix applies to saved-task commands. It is compiled into that executable and does not activate the microphone. Omit it when distributing a build.
 
 To install for your Windows account, quit all copies from the notification area first. Run these commands in the same checkout. Only use the executable you just built.
 
 ```powershell
-Copy-Item -LiteralPath .\target\release\buadive.exe -Destination .\target\release\Hell-Dive-Setup.exe
-& .\target\release\Hell-Dive-Setup.exe
+Copy-Item -LiteralPath .\target\release\buadive.exe -Destination .\target\release\Deep-Dive-Setup.exe
+& .\target\release\Deep-Dive-Setup.exe
 ```
 
-This installs `%LOCALAPPDATA%\Programs\Hell Dive\Hell Dive.exe`, adds a Start menu shortcut and launches Hell Dive. The original app uses a separate directory. Avoid running both copies at once. macOS and Linux remain upstream reference platforms for this fork.
+This installs `%LOCALAPPDATA%\Programs\Deep Dive\Deep Dive.exe`, adds a Start menu shortcut and launches Deep Dive. The original app uses a separate directory. Avoid running both copies at once. macOS and Linux remain upstream reference platforms for this fork.
 
 ## Privacy and troubleshooting
 
@@ -49,17 +57,17 @@ This installs `%LOCALAPPDATA%\Programs\Hell Dive\Hell Dive.exe`, adds a Start me
 - **Saved tasks** — Use a specific instruction that makes sense outside the conversation. “Remember this” stores the latest request and derives a name from the first few words. “Remember this as Morning review” sets a name. To reuse an older request, open that timeline entry and click **Save task**. This captures the request, excluding screenshots and the action log. If a name was misheard, open **Saved tasks** and edit it. If loading fails, the app keeps the unreadable file intact. Restore a known-good backup.
 - **Voice** — Enable Windows microphone access, choose the correct device, and install a local speech model. If GPU initialisation fails, disable acceleration and retry on CPU. English and Vietnamese are explicit Cohere language options. Use Auto for multilingual recognition.
 - **Pill or replies off screen** — Use **Settings → Controls → Reset positions**. If a shortcut fails, quit duplicate apps and check the configured hotkey. If a desktop assistant is missing, install its Windows app or ask for the browser explicitly.
-- **Trouble reports** — Open an issue on [this fork](https://github.com/101shreshth/Hell-Dive/issues). Include the commit, Windows version, model and minimal steps with invented data. Remove API keys, local filenames, account information, screen contents and conversation history.
+- **Trouble reports** — Open an issue on [this fork](https://github.com/101shreshth/Deep-Dive/issues). Include the commit, Windows version, model and minimal steps with invented data. Remove API keys, local filenames, account information, screen contents and conversation history.
 
-## Updating and removing Hell Dive
+## Updating and removing Deep Dive
 
-Back up the installed executable and profile, close Hell Dive and run the [latest installer](https://github.com/101shreshth/Hell-Dive/releases/latest/download/Hell-Dive-Setup.exe). Setup preserves your profile. For source builds, from a clean checkout, run `git switch main` and `git pull --ff-only origin main`, repeat the build and checks below, quit Hell Dive, then repeat setup. To roll back, quit the app and restore the previous executable. Windows automatic installation of the original BUADive release is disabled.
+Back up the installed executable and profile, close Deep Dive and run the [latest installer](https://github.com/101shreshth/Deep-Dive/releases/latest/download/Deep-Dive-Setup.exe). Setup preserves your profile. For source builds, from a clean checkout, run `git switch main` and `git pull --ff-only origin main`, repeat the build and checks below, quit Deep Dive, then repeat setup. To roll back, quit the app and restore the previous executable. Windows automatic installation of the original BUADive release is disabled.
 
-To remove this build, disable launch at sign-in in Controls, quit from the tray and remove the Hell Dive installation directory and the Hell Dive Start menu shortcut. Keep the profile if you want your saved tasks later. Removing the profile erases local settings and tasks. Leave shared voice assets in place if you still use BUADive.
+To remove this build, disable launch at sign-in in Controls, quit from the tray and remove the Deep Dive installation directory and the Deep Dive Start menu shortcut. Keep the profile if you want your saved tasks later. Removing the profile erases local settings and tasks. Leave shared voice assets in place if you still use BUADive.
 
 ## Reviewing BUADive updates
 
-The `upstream` branch preserves the original v5.0.0 base. The `upstream` remote points to the original project. The optional script requires Git with `merge-tree --write-tree` support, PowerShell and a signed-in GitHub CLI. On a fresh clone, add the remote once.
+The history includes the original BUADive v5.0.0 base. The `upstream-snapshot` branch preserves the upstream tip at fork creation. The `upstream` remote points to the original project. The optional script requires Git with `merge-tree --write-tree` support, PowerShell and a signed-in GitHub CLI. On a fresh clone, add the remote once.
 
 ```powershell
 git remote add upstream https://github.com/AliSharjeell/BUADive.git

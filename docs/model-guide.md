@@ -1,4 +1,6 @@
-# Choosing a model and effort in Hell Dive
+# Choosing a model and effort in Deep Dive
+
+These measurements were taken on the preceding Hell Dive v5.0.0 build. Deep Dive v5.1.0 displays those reference measurements. The microphone and visual update has separate tests. The timing tables retain the app name used in the original experiments.
 
 For quick commands, try **Haiku 5.5 Low**. For everyday work, **Sonnet 5.6 Medium** is a good starting point. If you already like your model, keep it. Selecting **Auto effort** only changes how much reasoning Hell Dive requests. It never changes your model.
 

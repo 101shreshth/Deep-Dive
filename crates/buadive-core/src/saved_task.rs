@@ -6,11 +6,11 @@ pub enum Command {
     Run(String),
 }
 
-const INTRO: &[&str] = &["hey", "please", "can you", "could you", "i want you to", "hell dive",
-    "helldive"];
+const INTRO: &[&str] = &["hey", "please", "can you", "could you", "i want you to", "deep dive",
+    "deepdive", "hell dive", "helldive"];
 // Optional local forms of address, separated by |. Never store personal names in source.
 fn introductions() -> impl Iterator<Item = &'static str> {
-    INTRO.iter().copied().chain(option_env!("HELL_DIVE_NAMES").into_iter()
+    INTRO.iter().copied().chain(option_env!("DEEP_DIVE_NAMES").into_iter()
         .flat_map(|s| s.split('|')).map(str::trim).filter(|s| !s.is_empty()))
 }
 const SHOW: &[&str] = &["show my tasks", "show my saved tasks", "show saved tasks", "list my saved tasks",
@@ -69,15 +69,15 @@ mod tests {
     use super::*;
     #[test]
     fn named_commands_preserve_case_and_accept_voice_punctuation() {
-        assert_eq!(parse("Hell Dive, I want you to remember this as Morning prep."),
+        assert_eq!(parse("Deep Dive, I want you to remember this as Morning prep."),
             Some(Command::Remember { name: "Morning prep".into(), instructions: None }));
         assert_eq!(parse("Remember task Morning prep to Open Claude and review notes."),
             Some(Command::Remember { name: "Morning prep".into(), instructions: Some("Open Claude and review notes".into()) }));
         assert_eq!(parse("Save task Inbox: Read the list."), Some(Command::Remember {
             name: "Inbox".into(), instructions: Some("Read the list".into()) }));
-        assert_eq!(parse("Hell Dive, run task Morning prep."), Some(Command::Run("Morning prep".into())));
+        assert_eq!(parse("Deep Dive, run task Morning prep."), Some(Command::Run("Morning prep".into())));
         assert_eq!(parse("Run Save Task Morning Review."), Some(Command::Run("Morning Review".into())));
-        if let Some(names) = option_env!("HELL_DIVE_NAMES") {
+        if let Some(names) = option_env!("DEEP_DIVE_NAMES") {
             for name in names.split('|') {
                 assert_eq!(parse(&format!("{name}, I want you to remember this as morning review.")),
                     Some(Command::Remember {name: "morning review".into(), instructions: None}));
@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn ordinary_prefix_check() {
         assert!(!pending("Open the Downloads folder"));
-        for s in ["remember th", "Run task", "Show my saved", "Hell Dive, remember this as desk"] {
+        for s in ["remember th", "Run task", "Show my saved", "Deep Dive, remember this as desk"] {
             assert!(pending(s), "{s}");
         }
     }

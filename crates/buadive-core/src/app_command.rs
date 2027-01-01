@@ -79,7 +79,7 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(ShowNotch, &["buka"], &exact, "");
 
     add(OpenWindow, &["open", "show", "show me"],
-        &["hell dive", "helldive", "hell dive settings", "bua dive", "buadive", "your window", "your settings", "the app window", "bua dive settings"], "");
+        &["deep dive", "deepdive", "deep dive settings", "bua dive", "buadive", "your window", "your settings", "the app window", "bua dive settings"], "");
     add(OpenWindow, &["buka", "tampilkan"],
         &["bua dive", "buadive", "aplikasi bua dive", "jendela bua dive", "jendela aplikasi", "pengaturan bua dive"], "");
 
@@ -101,7 +101,7 @@ const LEADING: &[&str] = &[
     "hey", "ok", "okay", "oh", "alright", "so", "now", "please", "just", "also", "and", "then",
     "can you", "could you", "would you", "will you", "you can", "you could", "go ahead and",
     "i want you to", "i need you to", "id like you to", "i would like you to", "i want the app to",
-    "ask the app to", "tell the app to", "have the app", "make the app", "buadive", "bua dive", "hell dive", "helldive",
+    "ask the app to", "tell the app to", "have the app", "make the app", "buadive", "bua dive", "deep dive", "deepdive",
     "oke", "eh", "tolong", "ayo", "coba", "dan", "lalu", "terus", "kemudian", "sekalian", "sekarang",
     "bisa", "bisakah", "kamu", "bisa kamu", "bisakah kamu", "kamu bisa", "saya mau kamu", "aku mau kamu",
     "minta aplikasinya", "suruh aplikasinya", "minta aplikasi", "suruh aplikasi",
@@ -201,8 +201,8 @@ mod tests {
             ("Bring the notch back", vec![ShowNotch]),
             ("Show the notch again.", vec![ShowNotch]),
             ("Open BUA Dive.", vec![OpenWindow]),
-            ("Open Hell Dive.", vec![OpenWindow]),
-            ("Hell Dive, show your settings.", vec![OpenWindow]),
+            ("Open Deep Dive.", vec![OpenWindow]),
+            ("Deep Dive, show your settings.", vec![OpenWindow]),
             ("Could you ask the app to stop listening and hide the notch?", vec![StopListening, HideNotch]),
             ("Stop listening and hide the note.", vec![StopListening, HideNotch]),
             ("Hide the notch, then stop listening", vec![HideNotch, StopListening]),

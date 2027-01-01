@@ -16,7 +16,7 @@ pub fn sidebar_mark(height: f32) -> El {
     static MARK: OnceLock<(Pixels, f32)> = OnceLock::new();
     let (mark, aspect) = MARK.get_or_init(|| {
         let image = Pixmap::decode_png(include_bytes!(concat!(env!("OUT_DIR"), "/mark.png")))
-            .expect("Hell Dive mark");
+            .expect("Deep Dive mark");
         let aspect = image.width() as f32 / image.height() as f32;
         (pixels(image), aspect)
     });
@@ -27,7 +27,7 @@ pub fn light(width: f32, reveal: f32) -> El {
     static LIGHT: OnceLock<Pixels> = OnceLock::new();
     let picture = LIGHT.get_or_init(|| pixels(Pixmap::decode_png(
         include_bytes!(concat!(env!("OUT_DIR"), "/horizon.png"))
-    ).expect("Hell Dive horizon")));
+    ).expect("Deep Dive horizon")));
     el().size(width * (0.6 + 0.4 * reveal), width * 0.225).pixels(picture).opacity(reveal)
 }
 

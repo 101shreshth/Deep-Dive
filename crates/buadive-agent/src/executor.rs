@@ -3195,7 +3195,7 @@ fn is_self_target_query(q: &str) -> bool {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    matches!(compact.as_str(), "buadive" | "buadiveexe" | "buadivecomputer" | "buadivepersonal" | "helldive" | "helldiveexe")
+    matches!(compact.as_str(), "buadive" | "buadiveexe" | "buadivecomputer" | "buadivepersonal" | "deepdive" | "deepdiveexe")
 }
 
 /// Returns a site-matching query when `open_url` targets a root app/site homepage that should
