@@ -21,6 +21,13 @@ use platform::Backend;
 pub use platform::enumerate_visible_windows;
 #[cfg(windows)]
 pub use platform::window_info_from_hwnd;
+
+/// The window the user is working in, even while Deep Dive's own pill holds the keyboard.
+#[cfg(windows)]
+pub fn user_window() -> Option<isize> {
+    let hwnd = platform::user_window().0 as isize;
+    (hwnd != 0).then_some(hwnd)
+}
 #[cfg(target_os = "macos")]
 pub use platform::{
     foreground_window, is_system_hud_at, is_system_hud_owner, is_verified_system_hud_owner,

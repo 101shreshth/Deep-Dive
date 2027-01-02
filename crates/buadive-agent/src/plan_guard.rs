@@ -68,16 +68,21 @@ pub fn has_browser_downloads_popup(snap: &UiSnapshot) -> bool {
     if !buadive_uia::is_browser_process(&snap.window.process_name) {
         return false;
     }
+    // "Keep" alone is also Google Keep, in the side panel of Drive, Docs and Gmail.
+    let risky_download = snap.nodes.iter().any(|n| {
+        let low = n.name.trim().to_ascii_lowercase();
+        low == "discard" || ["commonly downloaded", "harm your device", "dangerous", "download blocked"]
+            .iter().any(|sign| low.contains(sign))
+    });
     snap.nodes.iter().any(|n| {
         let low = n.name.trim().to_ascii_lowercase();
-        let is_popup_phrase = matches!(
+        let is_popup_phrase = (low == "keep" && risky_download) || matches!(
             low.as_str(),
             "recent download history"
                 | "downloads hub"
                 | "open file"
                 | "show in folder"
                 | "see more downloads"
-                | "keep"
                 | "keep file"
         ) || (low.starts_with("open ") && low.ends_with(".pdf"))
             || low.contains("downloads popup")
@@ -877,6 +882,13 @@ mod tests {
             verify_step_postcondition(&dl1, Some(&before), &after_dl, false),
             PlanStepVerdict::Halt { ref reason } if reason.contains("Downloads popup")
         ));
+
+        // Google's own pages have a Keep button that has nothing to do with a download.
+        let mut drive = before.clone();
+        drive.nodes.push(btn("e60", "Keep", None));
+        assert!(!has_browser_downloads_popup(&drive));
+        drive.nodes.push(btn("e61", "Discard", None));
+        assert!(has_browser_downloads_popup(&drive));
 
         // Opening a dropdown menu mid-batch also halts so the agent sees & scrolls live options
         let mut after_menu = before.clone();

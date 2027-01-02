@@ -105,6 +105,8 @@ pub struct ToolExecutor {
     pub uia_signal: Option<UiaChangeSignal>,
     pub numbers: Arc<crate::numbers::NumberOverlayStore>,
     pub(crate) last_shot: Arc<parking_lot::Mutex<Option<ShotTransform>>>,
+    /// When a page that was just opened had finished appearing.
+    page_ready: Arc<parking_lot::Mutex<Option<Instant>>>,
     #[cfg(target_os = "macos")]
     action_speech: Option<ActionSpeech>,
 }
@@ -256,6 +258,7 @@ impl ToolExecutor {
             uia_signal: None,
             numbers: Arc::new(crate::numbers::NumberOverlayStore::new()),
             last_shot: Arc::new(parking_lot::Mutex::new(None)),
+            page_ready: Default::default(),
             #[cfg(target_os = "macos")]
             action_speech: None,
         }
@@ -342,6 +345,7 @@ impl ToolExecutor {
         #[cfg(target_os = "macos")]
         let mut launched_app_q = None;
         let mut confirmed_site = None;
+        let mut opened_page = false;
         let mut need_dom_refresh = false;
         let mut settle_ms: u64 = 24;
         let mut refresh_budget = 0;
@@ -458,7 +462,6 @@ impl ToolExecutor {
                     .or_else(|| args.get("private"))
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
                 let reused_tab = if !incognito {
                     if let Some(site_key) = reusable_tab_query_for_url(url, args) {
                         self.try_activate_existing_tab(&site_key, Some(url), cancel_hub.as_ref()).await
@@ -484,29 +487,17 @@ impl ToolExecutor {
                     } else {
                         format!("Opening {}", short_label(url, 26))
                     };
+                    let before = self.uia.foreground_window_info().await.ok();
                     output = if incognito {
                         AppCatalog::open_url_incognito(url)?
                     } else {
                         AppCatalog::open_url(url)?
                     };
                     if observe_after {
-                        // Wait briefly until the browser opens/switches to the new window or tab
                         let wait_ms = if incognito { 2200 } else { 1200 };
-                        let deadline = Instant::now() + Duration::from_millis(wait_ms);
-                        while Instant::now() < deadline {
-                            if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_millis(160)).await;
-                            if let Ok(wins) = self.uia.list_windows().await {
-                                if let Some(fg) = wins.iter().find(|w| w.is_foreground) {
-                                    if !prev_title.is_empty() && fg.title != prev_title {
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                        self.wait_for_new_page(before.as_ref(), false, wait_ms, cancel_hub.as_ref()).await;
                     }
+                    opened_page = ["http://", "https://"].iter().any(|s| url.starts_with(s)) || !url.contains(':');
                     need_dom_refresh = true;
                     settle_ms = 85;
                 }
@@ -609,7 +600,7 @@ impl ToolExecutor {
                         { opened_fallback = true; }
                         // 3. No open tab/window found -> open fallback URL cleanly and wait for
                         // the browser to take foreground so subsequent Ctrl+V/hotkeys never hit the old app!
-                        let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
+                        let before = self.uia.foreground_window_info().await.ok();
                         summary = format!("Opening {}", short_label(raw_target, 22));
                         output = format!(
                             "No open '{}' tab found; {}",
@@ -617,23 +608,9 @@ impl ToolExecutor {
                             AppCatalog::open_url(url)?
                         );
                         if observe_after {
-                            let deadline = Instant::now() + Duration::from_millis(1600);
-                            while Instant::now() < deadline {
-                                if cancel_hub.as_ref().is_some_and(|h| h.is_cancelled()) {
-                                    break;
-                                }
-                                tokio::time::sleep(Duration::from_millis(140)).await;
-                                if let Ok(wins) = self.uia.list_windows().await {
-                                    if let Some(fg) = wins.iter().find(|w| w.is_foreground) {
-                                        if buadive_uia::is_browser_process(&fg.process_name)
-                                            && (prev_title.is_empty() || fg.title != prev_title)
-                                        {
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
+                            self.wait_for_new_page(before.as_ref(), true, 1600, cancel_hub.as_ref()).await;
                         }
+                        opened_page = true;
                         need_dom_refresh = true;
                         settle_ms = 100;
                     } else if let Some(app) = fallback_app {
@@ -728,7 +705,7 @@ impl ToolExecutor {
                         let front = self.uia.foreground_window_info().await;
                         #[cfg(target_os = "macos")]
                         let front = front.ok().filter(matches_app);
-                        let front = front.map(|w| w.hwnd).unwrap_or(0);
+                        let front = front.ok().filter(|w| !cfg!(windows) || w.is_foreground).map(|w| w.hwnd).unwrap_or(0);
                         if front == existing.hwnd {
                             break;
                         }
@@ -1266,6 +1243,14 @@ impl ToolExecutor {
                             {
                                 output = format!("{} (\"{}\")", res.message, node.name);
                             }
+                            // The mouse stays free, so this is the last way left to press it. The
+                            // check afterwards tells the model when nothing came of it.
+                            Ok(res) if independent && res.used_pattern => {
+                                output = format!("{} (\"{}\")", res.message, node.name);
+                            }
+                            _ if independent => {
+                                output = self.press_with_keyboard(node, window).await?;
+                            }
                             _ => {
                                 ensure_foreground_pointer_allowed(cfg.pointer_independent_mode, "click fallback")?;
                                 let (cx, cy) = element_click_point(window, node.rect, live_center, &node.name)?;
@@ -1521,6 +1506,12 @@ impl ToolExecutor {
                 cue((!node.rect.is_empty()).then(|| node.center()), &summary, true)?;
                 match self.uia.expand(&node.id, expand).await {
                     Ok(res) if res.used_pattern => output = res.message,
+                    _ if independent => {
+                        output = match self.uia.invoke(&node.id).await {
+                            Ok(res) if res.used_pattern => res.message,
+                            _ => self.press_with_keyboard(node, window).await?,
+                        };
+                    }
                     _ => {
                         let (cx, cy) = element_click_point(window, node.rect, node.center(), &node.name)?;
                         check_pointer_fallback()?;
@@ -1557,7 +1548,7 @@ impl ToolExecutor {
                     // Never steal focus to continue a rapid sequence after a
                     // switch. Revalidate each key against the live foreground.
                     let live = self.uia.foreground_window_info().await?;
-                    anyhow::ensure!(window != 0 && live.hwnd == window
+                    anyhow::ensure!(window != 0 && live.hwnd == window && (live.is_foreground || !cfg!(windows))
                         && !cfg.is_app_excluded(&live.process_name, &live.title)
                         && !buadive_uia::is_self_window(&live),
                         "Active window changed before keyboard input");
@@ -2547,6 +2538,14 @@ impl ToolExecutor {
                     .and_then(|v| v.as_u64())
                     .or_else(|| args.get("seconds").and_then(|v| v.as_u64()).map(|s| s * 1000))
                     .unwrap_or(default_ms);
+                // "Open the page, wait three seconds" in one plan: opening it has already waited.
+                let page_ready = self.page_ready.lock().take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+                let asked_ms = if page_ready && !has_watch && !wait_until_change {
+                    asked_ms.min(800)
+                } else {
+                    asked_ms
+                };
                 // A long wait with no condition means "until something happens". Watch the
                 // screen's text for that, instead of sleeping or asking the model to poll.
                 // Canvas apps and windows with next to no UIA tree keep the pixel watcher.
@@ -3035,8 +3034,14 @@ impl ToolExecutor {
                 _ => 0,
             };
             let mut tried_restore_existing = false;
-            while started.elapsed() < Duration::from_millis(budget) {
+            let mut was_blank = false;
+            loop {
                 let Some(now) = fresh.as_ref() else { break; };
+                let blank = opened_page && started.elapsed() < BLANK_PAGE_WAIT
+                    && !cancel_hub.as_ref().is_some_and(|h| h.is_cancelled())
+                    && (crate::settle::page_is_blank(now) || was_blank && !crate::settle::shows_a_page(now));
+                was_blank |= blank;
+                if !blank && started.elapsed() >= Duration::from_millis(budget) { break; }
                 let still_self = matches!(tool, "open_url" | "open_app" | "open_path")
                     && buadive_uia::is_self_process(&now.window.process_name);
                 #[cfg(target_os = "macos")]
@@ -3092,7 +3097,7 @@ impl ToolExecutor {
                     });
                 let yt_results_loading =
                     (is_youtube_results || is_youtube_search(now)) && first_video(now).is_none();
-                let pending = if still_self || doc_still_loading || yt_results_loading || !app_ready {
+                let pending = if blank || still_self || doc_still_loading || yt_results_loading || !app_ready {
                     true
                 } else if let Some(prev) = last_snap {
                     match tool {
@@ -3118,6 +3123,9 @@ impl ToolExecutor {
                 tokio::time::sleep(Duration::from_millis(65)).await;
                 uia_full_snapshots += 1;
                 fresh = self.uia.snapshot_foreground(VIEW_NODES).await.ok();
+            }
+            if opened_page && fresh.as_ref().is_some_and(crate::settle::shows_a_page) {
+                *self.page_ready.lock() = Some(Instant::now());
             }
             fresh
         } else {
@@ -3266,6 +3274,38 @@ impl ToolExecutor {
             }
         }
         watch
+    }
+
+    /// Returns as soon as the front window is a different one, or shows another title.
+    async fn wait_for_new_page(&self, before: Option<&WindowInfo>, browser_only: bool, ms: u64, hub: Option<&SteeringHub>) {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline && !hub.is_some_and(|h| h.is_cancelled()) {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            let Ok(now) = self.uia.foreground_window_info().await else { continue };
+            if now.hwnd != 0 && (!browser_only || buadive_uia::is_browser_process(&now.process_name))
+                && before.is_none_or(|b| (b.hwnd, &b.title) != (now.hwnd, &now.title))
+            {
+                return;
+            }
+        }
+    }
+
+    /// Presses a control with Enter, for when the mouse must be left alone. Only after the
+    /// control really has the keyboard, so Enter cannot land on something else.
+    async fn press_with_keyboard(&self, node: &UiNode, window: isize) -> Result<String> {
+        let pressable = matches!(node.role.as_str(), "btn" | "link" | "tab" | "menu" | "item" | "combo" | "custom" | "group");
+        if pressable && self.uia.focus(&node.id).await.is_ok() {
+            if window != 0 { let _ = focus_window_by_hwnd(window); }
+            let focused = self.uia.query_focused().await.ok().flatten();
+            if focused.is_some_and(|f| f.name == node.name && f.rect == node.rect && !f.is_protected) {
+                send_hotkey("enter")?;
+                return Ok(format!("Pressed Enter on \"{}\"", node.name));
+            }
+        }
+        Err(anyhow!(
+            "\"{}\" can only be pressed with the real mouse, and Keep my mouse free is on (Settings > Controls). Use another control or a keyboard shortcut.",
+            node.name
+        ))
     }
 
     pub fn focus_hwnd(&self, hwnd: isize) -> Result<()> {
@@ -4848,6 +4888,8 @@ fn text_matches_needle(haystack: &str, needle: &str) -> bool {
 /// A plain wait this long is waiting for something to happen, not for an
 /// animation to settle.
 const CHANGE_WATCH_MIN_MS: u64 = 3000;
+/// How long an opened page may stay empty before the model sees it anyway.
+const BLANK_PAGE_WAIT: Duration = Duration::from_millis(2500);
 /// Watches read further down a page than a planning snapshot does.
 const WATCH_NODES: usize = 300;
 

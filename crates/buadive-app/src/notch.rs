@@ -297,6 +297,7 @@ struct NotchWindowState {
     bubble: Option<Instant>,
     /// How much of an unfinished answer has been sent to the screen.
     drafted: usize,
+    was_running: bool,
 }
 
 static NOTCH_STATE: OnceLock<Arc<parking_lot::Mutex<Option<NotchWindowState>>>> = OnceLock::new();
@@ -352,6 +353,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         caption: None,
         bubble: None,
         drafted: 0,
+        was_running: false,
     });
 
     std::thread::Builder::new()
@@ -983,6 +985,7 @@ fn reveal(progress: f32, start: f32) -> f32 {
 }
 
 fn tick_notch_animation(hwnd: Window) {
+    let mut give_back_focus = false;
     {
         let mut guard = state_slot().lock();
         let Some(st) = guard.as_mut() else { return };
@@ -1003,6 +1006,12 @@ fn tick_notch_animation(hwnd: Window) {
             buadive_cursor::bubbles::clear();
         }
         let live = notch_status(st, raw);
+        // A task works on the user's window, so the keyboard goes back there when one starts.
+        let started = live.running && !std::mem::replace(&mut st.was_running, live.running);
+        if started && st.draft.is_empty() {
+            st.typing_active = false;
+            give_back_focus = true;
+        }
         if live.running
             && !buadive_cursor::is_synthetic_escape_active()
             && escape_down()
@@ -1109,6 +1118,10 @@ fn tick_notch_animation(hwnd: Window) {
                 ensure_timer(hwnd, st, false);
             }
         }
+    }
+    if cfg!(windows) && give_back_focus {
+        #[cfg(windows)]
+        platform::deactivate_focus(hwnd);
     }
     render_and_present(hwnd);
 }

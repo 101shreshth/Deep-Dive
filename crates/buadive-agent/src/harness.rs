@@ -10,7 +10,7 @@ use crate::verify::VerificationTracker;
 use anyhow::Result;
 use buadive_core::{
     diagnose_provider_error, diagnose_slow_turn, fnv1a_64, AppConfig, AttemptOutcome, AttemptSpan,
-    CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, NetworkMonitor, RunTrace, SteerEvent,
+    plan_limit, CorrelationIds, FailureDiagnosis, ImageSourceKind, ImageTelemetry, NetworkMonitor, PlanLimit, RunTrace, SteerEvent,
     SteerSource, SteeringHub, TraceEvent, TraceEventKind, TraceStore, VerificationState,
 };
 use buadive_cursor::{emergency_release_all_inputs, DiveLensStore};
@@ -200,6 +200,8 @@ pub struct AgentRunOutcome {
     pub total_ms: u64,
     /// The whole loop, unless it was stopped or nothing was asked.
     pub timing: Option<crate::loop_time::LoopTiming>,
+    /// The plan ran out, so the run ended without an answer from the model.
+    pub limit: Option<PlanLimit>,
     /// A model picked in settings took over during this run.
     pub switched_mid_task: bool,
     /// How full the live provider conversation is, when reported.
@@ -313,6 +315,7 @@ impl AgentHarness {
             task_record: None,
             total_ms: 0,
             timing: None,
+            limit: None,
             switched_mid_task: false,
             context: None,
             live: None,
@@ -828,7 +831,7 @@ impl AgentHarness {
         }
         let mut verification_frame = false;
         let mut parse_failures = 0;
-        let mut provider_blocked = false;
+        let mut limit: Option<PlanLimit> = None;
         let mut reminded_renderer = false;
         let mut reminded_desktop = false;
         let mut reminded_annotate = false;
@@ -4461,7 +4464,7 @@ impl AgentHarness {
                         round -= 1;
                         continue 'planning;
                     }
-                    provider_blocked = matches!(diag, FailureDiagnosis::QuotaExceeded);
+                    limit = plan_limit(&error).filter(|_| matches!(diag, FailureDiagnosis::QuotaExceeded));
                     {
                         let mut st = self.live_status.write();
                         st.network_badge = net.notch_badge();
@@ -4538,8 +4541,9 @@ impl AgentHarness {
                 }
                 Err(e) => {
                     // ACP can return a quota warning as a successful text completion.
-                    if let Some(msg) = provider_limit(&resp.raw_text, cfg.provider.display_name()) {
-                        provider_blocked = true;
+                    if let Some(reached) = provider_limit(&resp.raw_text) {
+                        let msg = reached.notice(cfg.provider.display_name());
+                        limit = Some(reached);
                         providers.invalidate_readiness(&cfg.provider);
                         self.traces.push_event(&run_id, TraceEvent::new(
                             step, TraceEventKind::Error, "Provider limit", &msg,
@@ -6692,7 +6696,7 @@ impl AgentHarness {
         self.traces.push_event(&run_id, TraceEvent::new(offset + steps_taken,
             TraceEventKind::StatusUpdate, "Ready", "").with_duration(total_ms));
 
-        if provider_blocked {
+        if limit.is_some() {
             used_provider = false;
         }
         // Preserve the active session between short commands (issue #25).
@@ -6783,6 +6787,7 @@ impl AgentHarness {
             task_record: if self.hub.is_cancelled() { None } else { Some(task_record) },
             total_ms,
             timing,
+            limit,
             switched_mid_task,
             context: context_fill,
             live,
@@ -8317,7 +8322,7 @@ fn ready_reply(raw: &str) -> bool {
 
 #[cfg(test)]
 fn model_error(raw: &str, model: &str) -> String {
-    if let Some(quota) = provider_limit(raw, model) { return quota; }
+    if let Some(quota) = provider_limit(raw) { return quota.notice(model); }
     let low = raw.to_ascii_lowercase();
     if ["network is unreachable","connection refused","connection reset","dns error",
         "failed to connect","error sending request","no such host","internet disconnected",
@@ -8333,27 +8338,9 @@ fn model_error(raw: &str, model: &str) -> String {
     format!("{model} unavailable. Choose a working model in Settings.")
 }
 
-fn provider_limit(raw: &str, provider: &str) -> Option<String> {
-    let lower = raw.to_ascii_lowercase();
-    let label = if ["quota reached", "quota exceeded", "quota exhausted", "insufficient_quota",
-        "usage limit reached", "hit your usage limit", "exceeded your current quota"]
-        .iter().any(|p| lower.contains(p)) {
-        "quota reached"
-    } else if ["rate limit reached", "rate limit exceeded", "rate_limit_exceeded",
-        "too many requests", "http 429"].iter().any(|p| lower.contains(p)) {
-        "rate limited"
-    } else {
-        return None;
-    };
-    let reset = lower.split_once("resets in ").and_then(|(_, s)| s.split_whitespace().next())
-        .map(|s| s.trim_end_matches(['.', ',', '"']))
-        .filter(|s| s.len() <= 24 && s.starts_with(|c: char| c.is_ascii_digit())
-            && s.ends_with(['s', 'm', 'h', 'd'])
-            && s.chars().all(|c| c.is_ascii_digit() || "smhd".contains(c)));
-    Some(match reset {
-        Some(delay) => format!("{provider} {label}. Resets in {delay}. Switch providers or retry later."),
-        None => format!("{provider} {label}. Switch providers or retry later."),
-    })
+/// A plan that ran out can arrive as an ordinary reply. Notices are short, unlike an answer that mentions one.
+fn provider_limit(raw: &str) -> Option<PlanLimit> {
+    (raw.trim().len() <= 400).then(|| plan_limit(raw)).flatten()
 }
 
 #[cfg(target_os = "linux")]
@@ -8901,10 +8888,14 @@ mod tests {
     #[test]
     fn quota_notices_keep_the_reset_time_and_drop_the_upsell() {
         let warning = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h13m56s.";
-        assert_eq!(super::provider_limit(warning, "Antigravity").unwrap(),
+        assert_eq!(super::provider_limit(warning).unwrap().notice("Antigravity"),
             "Antigravity quota reached. Resets in 1h13m56s. Switch providers or retry later.");
-        assert!(super::provider_limit("HTTP 429 Too Many Requests", "API").is_some());
-        assert!(super::provider_limit("invalid JSON", "API").is_none());
+        // Claude's notice as the one-shot command prints it.
+        assert!(super::provider_limit("You've hit your 5-hour limit · resets 11:50pm (Asia/Kolkata)").unwrap().whole_plan);
+        assert!(super::provider_limit("HTTP 429 Too Many Requests").is_some());
+        assert!(super::provider_limit("invalid JSON").is_none());
+        let answer = format!("The page explains what to do when you've hit your weekly limit. {}", "It has many parts. ".repeat(30));
+        assert!(super::provider_limit(&answer).is_none());
     }
 
     #[test]

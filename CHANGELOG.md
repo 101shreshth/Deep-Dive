@@ -1,5 +1,22 @@
 # Deep Dive release history
 
+## [v6.4.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.4.0) · 2 January 2027
+
+Faster tasks:
+
+- Deep Dive looks at your window even while its own pill holds the keyboard. Some tasks used to start by seeing only the pill, so the model planned blind. The pill also gives the keyboard back when a task starts.
+- Opening a page waits for the page itself instead of handing the model an empty tab, which cost a whole extra turn just to say "wait". Opening one also stops waiting as soon as the browser reacts.
+- With **Keep my mouse free** on, buttons that only offer a basic press are now pressed, or opened with Enter, instead of being refused.
+- Google Keep's button in Drive, Docs and Gmail is no longer taken for a Downloads popup that stops the plan.
+- Repeating a sentence that was misheard by one word, such as "Open my recipe list" and then "Open my receipt list", replaces the first task. The first used to be paused and resumed afterwards.
+
+Models and benchmarks:
+
+- The times beside each model and effort come from the whole-loop benchmark. Your own results are shown first, then the developer's. Settings with no result say "no time yet".
+- The effort picker offers Low, Medium and High. Model lists start at GPT 6 and Claude 5. A model or effort you already use stays available, and **Model identifier** still accepts any model.
+- The Benchmark page says when a plan has reached its limit and when it resets. Refused runs no longer count as the model's failures, and the rest of that plan's runs are skipped. A model that needs paid credits is skipped on its own.
+- Tasks now recognise Claude's "You've hit your 5-hour limit" and similar notices, and show the limit and its reset time. They used to end with "returned two unreadable plans" after a second, pointless try.
+
 ## [v6.3.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.3.0) · 1 January 2027
 
 - **Settings → Updates** now updates Deep Dive in one click. It downloads the new version from GitHub, checks it against GitHub's SHA-256 and restarts into it. Opening the page looks for a new version by itself. A running task is never cut off.

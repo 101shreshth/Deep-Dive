@@ -73,6 +73,20 @@ pub fn has_meaningful_ui_change(prev: &UiSnapshot, curr: &UiSnapshot) -> bool {
     prev_sigs != curr_sigs
 }
 
+/// The browser has opened a page whose name has not arrived, so there is nothing on it to read.
+/// Handing this to the model costs a whole turn that can only say "wait".
+pub fn page_is_blank(snap: &UiSnapshot) -> bool {
+    // Browsers put their own name, and sometimes a profile, after the page's.
+    let title = snap.window.title.to_ascii_lowercase();
+    let page = title.split(" - ").next().unwrap_or("").trim();
+    buadive_uia::is_browser_process(&snap.window.process_name)
+        && matches!(page, "" | "untitled" | "new tab" | "about:blank" | "google chrome" | "mozilla firefox")
+}
+
+pub fn shows_a_page(snap: &UiSnapshot) -> bool {
+    !page_is_blank(snap) && snap.nodes.iter().any(|n| n.role == "doc" && !n.name.trim().is_empty())
+}
+
 // No bare "m" or "h": they also mean metres and millions.
 const TIME_UNITS: [&str; 11] =
     ["s", "sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hr", "hours"];
@@ -299,6 +313,24 @@ fn changes_by(prev: &UiSnapshot, curr: &UiSnapshot, key_of: fn(&str) -> String) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_without_its_name_is_still_opening() {
+        let page = |process: &str, title: &str, doc: Option<&str>| UiSnapshot {
+            window: buadive_uia::WindowInfo { title: title.into(), process_name: process.into(), ..Default::default() },
+            nodes: doc.map(|name| UiNode { role: "doc".into(), name: name.into(), ..Default::default() }).into_iter().collect(),
+            ..Default::default()
+        };
+        let browser = if cfg!(target_os = "macos") { "Google Chrome" } else { "chrome.exe" };
+        for title in ["Untitled - Google Chrome", "about:blank - Google Chrome - Work", "New Tab - Google Chrome", ""] {
+            assert!(page_is_blank(&page(browser, title, None)), "{title}");
+        }
+        assert!(!page_is_blank(&page(browser, "Untitled document - Google Docs - Google Chrome", None)));
+        assert!(!page_is_blank(&page("notepad.exe", "Untitled - Notepad", None)));
+        // The name can arrive before the page does.
+        assert!(!shows_a_page(&page(browser, "My Drive - Google Chrome", None)));
+        assert!(shows_a_page(&page(browser, "My Drive - Google Chrome", Some("My Drive"))));
+    }
     use buadive_uia::{UiAction, WindowInfo};
 
     #[test]

@@ -407,7 +407,7 @@ fn main() -> Result<()> {
             let t = match tab.to_ascii_lowercase().as_str() {
                 "models" => companion::ActiveTab::Models,
                 "tests" => companion::ActiveTab::Tests,
-                "benchmark" | "benchmark-empty" | "benchmark-running" => companion::ActiveTab::Benchmark,
+                "benchmark" | "benchmark-empty" | "benchmark-running" | "benchmark-limit" => companion::ActiveTab::Benchmark,
                 _ => companion::ActiveTab::Timeline,
             };
             companion::render_headless_snap(&out, t, &tab, lang)?;

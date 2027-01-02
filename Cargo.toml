@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "6.3.0"
+version = "6.4.0"
 edition = "2024"
 authors = ["Ali Sharjeel"]
 license = "MIT"
@@ -60,6 +60,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_UI_HiDpi",
 ] }

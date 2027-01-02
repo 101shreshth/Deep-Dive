@@ -1,16 +1,14 @@
 //! Times the whole loop, from the end of a request until the task is done, and compares models on it.
 use super::*;
 use buadive_agent::loop_time::{self, Comparison, LoopTiming};
-use buadive_agent::sandbox::run_benchmark;
+use buadive_agent::sandbox::{run_benchmark, BenchmarkRun};
+use buadive_core::{LimitReset, PlanLimit};
 use std::time::Instant;
 
 pub(super) static STOPWATCH: Icon = Icon {
     name: "benchmark", view: 16.,
     body: r#"<path d="M6 0h4v2H9v1h2v1h2v2h1v6h-1v2h-2v1H5v-1H3v-2H2V6h1V4h2V3h2V2H6z M5 5v1H4v6h1v1h6v-1h1V6h-1V5z M7 6h2v3h2v2H7z" fill="currentColor"/>"#,
 };
-
-/// Single full runs of version 5.0.0, shown until this PC has results of its own.
-const EARLIER: &str = include_str!("../../../../docs/benchmarks.csv");
 
 /// The order of `LoopTiming::stages`. Checked for colour blindness in this order on the card's navy.
 const STAGES: [(&str, u32); 5] = [("Hearing you", 0x9A7BE8), ("Getting ready", 0xB8862F),
@@ -37,6 +35,31 @@ impl Pick {
     }
 }
 
+/// A plan that ran out during the benchmark, and the runs it took with it.
+struct Limited {
+    pick: Pick,
+    limit: PlanLimit,
+    skipped: usize,
+}
+
+impl Limited {
+    /// Trying again would only be refused.
+    fn covers(&self, pick: &Pick) -> bool {
+        self.pick.provider == pick.provider && (self.limit.whole_plan || self.pick.model == pick.model)
+    }
+
+    fn note(&self, lang: UiLanguage, model: &str) -> String {
+        let name = if self.limit.whole_plan { self.pick.provider.short_name() } else { model };
+        let why = match (&self.limit.resets, self.limit.needs_credits) {
+            (_, true) => i18n::needs_credits(lang, name),
+            (Some(LimitReset::At(time)), _) => i18n::limit_until(lang, name, time),
+            (Some(LimitReset::In(delay)), _) => i18n::limit_for(lang, name, delay),
+            (None, _) => i18n::limit_reached(lang, name),
+        };
+        format!("{why} {}", i18n::runs_not_counted(lang, self.skipped))
+    }
+}
+
 struct Progress {
     pick: Pick,
     run: usize,
@@ -46,7 +69,7 @@ struct Progress {
 }
 
 pub(super) struct Bench {
-    timings: Vec<LoopTiming>,
+    pub(super) timings: Vec<LoopTiming>,
     picks: Vec<Pick>,
     runs: usize,
     progress: Option<Progress>,
@@ -61,6 +84,11 @@ impl Default for Bench {
 }
 
 impl Bench {
+    /// With the times saved on this PC, which the model settings also show.
+    pub(super) fn load() -> Self {
+        Self { timings: loop_time::load(&loop_time::path()), ..Default::default() }
+    }
+
     pub(super) fn running(&self) -> bool {
         self.progress.is_some()
     }
@@ -95,13 +123,14 @@ fn csv(rows: &[Comparison]) -> String {
     out
 }
 
-/// Model, effort, whole task and steps from the published table, fastest first.
-fn earlier() -> Vec<(String, String, u64)> {
-    let mut rows: Vec<_> = EARLIER.lines().skip(1).filter_map(|line| {
-        let cells: Vec<_> = line.split(',').map(|c| c.trim_matches('"')).collect();
-        Some((cells.first()?.to_string(), cells.get(1)?.to_string(), cells.get(8)?.parse().ok()?))
-    }).collect();
-    rows.sort_by_key(|r| r.2);
+/// The developer's times for the models this page lists, fastest first. Shown until this PC has its own.
+fn earlier(listed: &[(String, Vec<Pick>)]) -> Vec<guidance::Measured> {
+    let listed: Vec<_> = listed.iter().flat_map(|(_, picks)| picks).collect();
+    let is_listed = |t: &guidance::Measured| listed.iter().any(|p| p.provider.id() == t.provider && p.model == t.model);
+    let mut rows = guidance::reference();
+    // Before signing in there is nothing to match, so the list shows what it can offer.
+    rows.retain(|t| if listed.is_empty() { guidance::is_recent(&t.model) == Some(true) } else { is_listed(t) });
+    rows.sort_by_key(|t| t.ms);
     rows
 }
 
@@ -138,12 +167,18 @@ impl CompanionState {
     /// Every model that can run now, with the efforts worth comparing.
     fn benchmark_choices(&self) -> Vec<(String, Vec<Pick>)> {
         let current = self.current_pick();
-        self.providers.iter()
+        let mut models: Vec<_> = self.providers.iter()
             .filter(|p| p.installed && p.outdated.is_none() && p.signed_in != Some(false))
             .flat_map(|p| {
                 let models = if p.models.is_empty() { fallback_models(&p.kind) } else { p.models.clone() };
                 models.into_iter().map(|m| (p.kind.clone(), m)).collect::<Vec<_>>()
-            })
+            }).collect();
+        // GPT 6 and Claude 5 onwards, and the model in use. Without either, whatever there is.
+        let recent = |id: &str| guidance::is_recent(id) == Some(true);
+        if models.iter().any(|(_, m)| recent(&m.id)) {
+            models.retain(|(provider, m)| recent(&m.id) || (provider, &m.id) == (&current.provider, &current.model));
+        }
+        models.into_iter()
             .map(|(provider, m)| {
                 let pick = |effort| Pick { provider: provider.clone(), model: m.id.clone(), effort };
                 let mut picks: Vec<_> = [ReasoningEffort::Low, ReasoningEffort::Medium, ReasoningEffort::High].into_iter()
@@ -181,9 +216,14 @@ impl CompanionState {
             let epoch = deps.hub.cancel_epoch();
             let stopped = || stop.load(Ordering::Relaxed) || deps.hub.cancel_epoch() != epoch;
             let (mut ready, mut broken, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+            let mut limited: Vec<Limited> = Vec::new();
             for (i, pick) in plan.into_iter().enumerate() {
                 if stopped() { break; }
                 if broken.contains(&pick) { continue; }
+                if let Some(limit) = limited.iter_mut().find(|l| l.covers(&pick)) {
+                    limit.skipped += 1;
+                    continue;
+                }
                 let cfg = pick.settings(&base);
                 let shown = pick.clone();
                 handle.update(move |s, _| s.bench.progress = Some(Progress { pick: shown, run: i + 1, total, elapsed_ms: None }));
@@ -207,7 +247,8 @@ impl CompanionState {
                     handle.update(move |s, _| if let Some(p) = &mut s.bench.progress { p.elapsed_ms = elapsed; });
                 };
                 match result {
-                    Ok(timing) => {
+                    Ok(BenchmarkRun::Limited(limit)) => limited.push(Limited { pick, limit, skipped: 1 }),
+                    Ok(BenchmarkRun::Timed(timing)) => {
                         if let Err(e) = loop_time::append(&loop_time::path(), timing.clone()) {
                             problems.push(e.to_string());
                         }
@@ -225,6 +266,7 @@ impl CompanionState {
             let _ = std::fs::remove_dir_all(folder);
             handle.update(move |s, _| {
                 s.bench.progress = None;
+                problems.extend(limited.iter().map(|l| l.note(lang, sidebar_model_name(s, &l.pick.model).as_str())));
                 s.bench.note = problems.join("\n");
                 s.sync_from_live();
             });
@@ -245,6 +287,14 @@ impl CompanionState {
         self.voice_ui.listening = false;
         self.bench.picks = self.benchmark_choices().into_iter().take(3).filter_map(|(_, picks)| picks.into_iter().next()).collect();
         if screen == "benchmark-empty" { return; }
+        if screen == "benchmark-limit" {
+            let limit = |text: &str, pick: Pick, skipped| buadive_core::plan_limit(text).map(|limit| Limited { pick, limit, skipped });
+            let pick = |model: &str| Pick { provider: ProviderKind::Claude, model: model.into(), effort: ReasoningEffort::Low };
+            let lang = self.lang();
+            self.bench.note = [limit("You've hit your 5-hour limit · resets 11:50pm", pick("claude-sonnet-5-6"), 24),
+                limit("Fable 5.2 requires usage credits.", pick("claude-fable-5-2"), 3)].into_iter().flatten()
+                .map(|l| l.note(lang, &sidebar_model_name(self, &l.pick.model))).collect::<Vec<_>>().join("\n");
+        }
         if screen == "benchmark-running" {
             let pick = self.bench.picks.first().cloned().unwrap_or_else(|| self.current_pick());
             self.bench.progress = Some(Progress { pick, run: 2, total: 9, elapsed_ms: Some(3400) });
@@ -402,11 +452,11 @@ fn results(s: &CompanionState, k: &Kit, rows: &[Comparison]) -> El {
 
 fn earlier_results(s: &CompanionState) -> El {
     let lang = s.lang();
-    let rows = earlier();
-    let longest = rows.last().map_or(1, |r| r.2);
+    let rows = earlier(&s.benchmark_choices());
+    let longest = rows.last().map_or(1, |r| r.ms);
     col().w_full().gap(6.)
-        .child(field_label(tr(lang, "Measured on the developer's PC with version 5.0.0, one full run each. Your own runs replace this list.")))
-        .children(rows.into_iter().map(|(model, effort, ms)| {
+        .child(field_label(tr(lang, "Measured on the developer's PC, up to five runs each. Your own runs replace this list.")))
+        .children(rows.into_iter().map(|guidance::Measured { model, effort, ms, .. }| {
             let name = format!("{} · {}", sidebar_model_name(s, &model), effort_name(lang, &effort));
             result_row(lang, format!("earlier-{model}-{effort}"), &name, &i18n::duration_secs_1(lang, ms), bar(lang, &[(ms, 0x3D69A6)], ms, longest), "")
         }))
@@ -478,11 +528,27 @@ mod tests {
     }
 
     #[test]
-    fn earlier_results_are_read_fastest_first() {
-        let rows = earlier();
-        assert_eq!(rows.len(), 12);
-        assert_eq!(rows[0], ("claude-sonnet-5-6".into(), "low".into(), 4655));
-        assert_eq!(rows[11].2, 14557);
+    fn a_limit_skips_only_the_models_it_covers() {
+        let limited = |text: &str, model: &str| Limited { pick: pick(model), limit: buadive_core::plan_limit(text).unwrap(), skipped: 4 };
+        let plan = limited("You've hit your 5-hour limit · resets 11:50pm (Asia/Kolkata)", "a");
+        assert!(plan.covers(&pick("a")) && plan.covers(&pick("b")));
+        assert!(!plan.covers(&Pick { provider: ProviderKind::Codex, ..pick("a") }));
+        assert_eq!(plan.note(UiLanguage::English, "Model A"), "Claude has reached its limit. It resets at 11:50pm. Runs skipped and not counted: 4.");
+        let credits = limited("Model A requires usage credits.", "a");
+        assert!(credits.covers(&Pick { effort: ReasoningEffort::High, ..pick("a") }) && !credits.covers(&pick("b")));
+        assert_eq!(credits.note(UiLanguage::English, "Model A"), "Model A needs paid usage credits. Runs skipped and not counted: 4.");
+        let quota = limited("Individual quota reached. Resets in 1h13m56s.", "a");
+        assert_eq!(quota.note(UiLanguage::English, "Model A"), "Model A has reached its limit. It resets in 1h13m56s. Runs skipped and not counted: 4.");
+    }
+
+    #[test]
+    fn earlier_results_are_the_listed_models_fastest_first() {
+        let rows = earlier(&[]);
+        assert!(rows.is_sorted_by_key(|t| t.ms) && !rows.is_empty());
+        assert!(rows.iter().all(|t| !t.model.starts_with("gemini")));
+        let only = Pick { provider: ProviderKind::Codex, ..pick("gpt-6.3-astra") };
+        let rows = earlier(&[("Astra".into(), vec![only])]);
+        assert_eq!(rows.iter().map(|t| (t.effort.as_str(), t.ms)).collect::<Vec<_>>(), [("high", 5380), ("low", 6384), ("medium", 6636)]);
     }
 
     #[test]

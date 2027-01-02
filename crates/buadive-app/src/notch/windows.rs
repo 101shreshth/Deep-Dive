@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsWindowVisible, KillTimer,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsWindow, IsWindowVisible, KillTimer,
     LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
@@ -429,7 +429,11 @@ fn pick_tray_command(hwnd: HWND) -> Option<TrayCommand> {
         );
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        TrayCommand::from_id(picked.0 as usize)
+        let command = TrayCommand::from_id(picked.0 as usize);
+        if command.is_none() {
+            deactivate_focus(hwnd);
+        }
+        command
     }
 }
 
@@ -768,11 +772,21 @@ pub(super) fn activate_focus(hwnd: HWND) {
     }
 }
 
+/// Gives the keyboard back to the window the user came from, or to the one below the pill.
+/// Do not hold the state lock here: Windows tells the pill at once that it lost the focus.
 pub(super) fn deactivate_focus(hwnd: HWND) {
-    let previous = PREVIOUS_WINDOW.swap(0, Ordering::Relaxed);
+    let previous = HWND(PREVIOUS_WINDOW.swap(0, Ordering::Relaxed) as *mut _);
     unsafe {
-        if previous != 0 && GetForegroundWindow() == hwnd {
-            let _ = SetForegroundWindow(HWND(previous as *mut _));
+        if GetForegroundWindow() != hwnd {
+            return;
+        }
+        let target = if IsWindow(previous).as_bool() {
+            previous
+        } else {
+            HWND(buadive_uia::user_window().unwrap_or(0) as *mut _)
+        };
+        if !target.0.is_null() && target != hwnd {
+            let _ = SetForegroundWindow(target);
         }
     }
 }
