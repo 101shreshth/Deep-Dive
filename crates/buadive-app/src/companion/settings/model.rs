@@ -45,6 +45,7 @@ pub(crate) fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El 
                 s.settings_page = idx;
                 s.confirm_delete = None;
                 s.refresh_downloads();
+                if idx == 2 { s.read_startup_entry(); }
                 if idx == 4 { s.check_updates_on_open(); }
                 #[cfg(target_os = "macos")]
                 if idx == 5 && s.deps.is_some() { s.permissions = super::permissions::Permissions::check(); }
@@ -531,7 +532,8 @@ pub(super) fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
         } else {
             col().w_full().gap(12.)
                 .child(reflex_row)
-                .child(onejev_row)
+                // Only the Linux features ask OneJev anything.
+                .children(cfg!(target_os = "linux").then_some(onejev_row))
         };
         options = options.child(toggle_row(
                 tr(lang, "Real-time mode"),

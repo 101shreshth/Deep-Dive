@@ -129,7 +129,8 @@ where
     let took = first_asked.get().expect("the model was never asked").elapsed();
     speaker.abort();
     server.abort();
-    let trace = traces.get_run(&out.run_id).unwrap();
+    // A remark for someone else leaves no record.
+    let trace = traces.get_run(&out.run_id).unwrap_or_else(|| RunTrace::new("", "", "", ""));
     let requests = requests.lock().clone();
     eprintln!("[MUTE] {} request(s), {took:?}, goal {:?}, summary {:?}", requests.len(), trace.goal, out.summary);
     Ran { out, trace, requests, took }
@@ -311,4 +312,66 @@ async fn a_spoken_replacement_drops_the_old_task() {
     }).await;
     assert!(ran.out.success && ran.out.summary == "Found one", "{}", ran.out.summary);
     assert!(!ran.requests.last().unwrap().contains(&format!("GOAL: {GOAL}\\n")));
+}
+
+/// A finished sentence from a microphone that was left open.
+#[cfg(windows)]
+fn overheard(utterance: u64, words: &str) -> SteerEvent {
+    let mut event = heard(utterance, words);
+    event.overheard = true;
+    event
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remark_for_someone_else_gets_no_reply() {
+    let ran = run(overheard(1, "Are we still on for dinner?"), |_, body| {
+        (50, if body.contains("return exactly") { json!({"ignore": true}) } else { json!({"done": "I don't know"}) })
+    }, async |_hub: SteeringHub, _asks| {}).await;
+    assert!(ran.out.success && ran.out.summary.is_empty(), "{:?}", ran.out.summary);
+    assert_eq!(ran.requests.len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn only_overheard_words_are_questioned() {
+    // Held shortcut, "Hey Dive" and typed text. The model must not wonder whether they are meant for it.
+    let ran = run(heard(1, GOAL), |_, _| (50, json!({"done": "It has keys"})), async |_hub: SteeringHub, _asks| {}).await;
+    ran.finished_undisturbed("It has keys");
+    assert!(!ran.requests[0].contains("The microphone was left open"));
+    let ran = run(overheard(1, GOAL), |_, _| (50, json!({"done": "It has keys"})), async |_hub: SteeringHub, _asks| {}).await;
+    ran.finished_undisturbed("It has keys");
+    assert!(ran.requests[0].contains("The microphone was left open"));
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_right_after_a_remark_keeps_its_reply_and_record() {
+    let ran = run(overheard(1, "Are we still on for dinner?"), |_, body| {
+        if body.contains("return exactly") { (1500, json!({"ignore": true})) } else { (50, json!({"done": "It has keys"})) }
+    }, async |hub: SteeringHub, mut asks| {
+        asks.recv().await;
+        hub.send(heard(2, GOAL));
+    }).await;
+    assert!(ran.out.success && ran.out.summary == "It has keys", "{}", ran.out.summary);
+    assert!(ran.trace.goal.contains(GOAL), "{:?}", ran.trace.goal);
+    assert_eq!(ran.trace.summary.as_deref(), Some("It has keys"));
+    assert!(!ran.saw("Resuming task"), "a remark is no task to come back to");
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_overheard_can_silence_a_running_task() {
+    for words in ["The second one", "Actually, use bullet points", "Actually, find a recipe for dal"] {
+        let ran = run(heard(1, GOAL), |n, body| match n {
+            0 => (1500, json!({"done": "Too late"})),
+            _ if body.contains("return exactly") => (50, json!({"ignore": true})),
+            _ => (50, json!({"done": "It has keys"})),
+        }, async move |hub: SteeringHub, mut asks| {
+            asks.recv().await;
+            hub.send(overheard(2, words));
+        }).await;
+        assert!(ran.out.success && ran.out.summary == "It has keys", "{words}: {}", ran.out.summary);
+        assert_eq!(ran.trace.summary.as_deref(), Some("It has keys"), "{words}");
+    }
 }

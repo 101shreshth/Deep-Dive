@@ -55,6 +55,12 @@ impl AudioRingBuffer {
         }
     }
 
+    /// Forgets all but the newest `frames`, which can be replayed again.
+    pub fn keep_last(&mut self, frames: usize) {
+        self.frames.drain(..self.frames.len().saturating_sub(frames));
+        self.last_consumed_seq = self.next_seq - 1 - self.frames.len() as u64;
+    }
+
     pub fn last_consumed_seq(&self) -> u64 {
         self.last_consumed_seq
     }
@@ -154,4 +160,16 @@ mod tests {
         ring.push(160, 0.05, true, vec![0.1; 4]);
         assert!(ring.has_sustained_speech(6, 3, 0.015));
     }
+}
+
+#[test]
+fn only_the_moment_before_the_press_is_kept() {
+    let mut ring = AudioRingBuffer::new(48);
+    for i in 0..60u64 { ring.push(i * 32, 0.1, false, vec![i as f32]); }
+    ring.mark_consumed(60);
+    ring.keep_last(8);
+    assert_eq!((ring.len(), ring.last_consumed_seq()), (8, 52));
+    ring.keep_last(20);
+    assert_eq!((ring.len(), ring.last_consumed_seq()), (8, 52));
+    assert_eq!(ring.push(0, 0.1, true, vec![0.]), 61);
 }

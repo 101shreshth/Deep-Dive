@@ -6676,8 +6676,7 @@ async fn list_apps_tool_reports_truncation_and_filters_with_query() {
             source: "app".to_string(),
         }])
         .collect();
-    let uia = UiaEngine::start().unwrap();
-    let executor = ToolExecutor::new(uia, None, AppCatalog::from_apps(apps));
+    let executor = ToolExecutor::new(crate::test_uia(), None, AppCatalog::from_apps(apps));
     let cfg = AppConfig::default();
 
     let all = executor

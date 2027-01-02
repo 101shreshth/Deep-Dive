@@ -1,5 +1,35 @@
 # Deep Dive release history
 
+## [v6.5.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.5.0) · 2 January 2027
+
+Shortcut and **Hold to talk**:
+
+- The first word is no longer lost when you start speaking just before you press the shortcut, and the last word is kept when you let go early.
+- Pressing again right after letting go works. The second press used to be dropped while the first sentence was still being worked out.
+- Letting go of Alt or Shift first no longer ends the recording. Only the main key counts.
+- A quick tap now keeps listening until you tap again. It used to open and close the microphone before you could speak.
+- If another app has the shortcut when Deep Dive starts, Deep Dive keeps trying and says so in the pill. It used to give up silently.
+
+Knowing when you are talking to it:
+
+- "Hey Dive" listens for one request and then waits for "Hey Dive" again. It no longer stays open and answers whatever is said next. On its own, it waits ten seconds for the request.
+- While the microphone is left open, the model checks whether a remark was meant for it and stays quiet if not. The pill says "Ignored: not meant for me", and the remark isn't kept in Recent. Plain commands such as "Open my calendar" start as quickly as before.
+- During a task, talk that isn't a request or a correction no longer disturbs the task.
+- Anything you say while holding the shortcut or after "Hey Dive" is always taken as meant for Deep Dive.
+- Short questions and answers such as "What is this?", "Yes" and "Do it" are no longer dropped as filler.
+
+Settings that did not do what they said:
+
+- **Bypass action permissions**: turning it off now also counts for the task that is running. That task used to carry on without asking.
+- "Bypass all" in the permission box and the view picked on the pill are no longer undone by the next change in Settings.
+- **Context speech correction** works at once. It used to need a restart.
+- Turning **Ultra-fast** off brings back your effort level, and turns off Codex Fast, which uses more credits. It used to leave the effort on Low and Codex Fast on.
+- **Clear memory** also deletes the log of the last task.
+- **Check network** works while **Track network health** is off, and turning tracking off clears its warning.
+- **Start with Windows** shows what Windows really has, even if the entry was removed somewhere else.
+- Removed **Mouse override**, which did nothing. Press Stop or Escape to cancel. The OneJev download is no longer offered on Windows, where nothing uses it.
+- Clearer texts for the notch views, **Listen on startup**, freeing memory and the agent cursor.
+
 ## [v6.4.1](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.4.1) · 2 January 2027
 
 - When **Filter other voices** ignores what you said, the pill now says "Ignored: didn't sound like you" and shows the words. They used to appear on screen and then vanish, as if Deep Dive had heard you and done nothing. "Hey Dive" says so too.

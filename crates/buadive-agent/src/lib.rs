@@ -54,3 +54,10 @@ pub use task_record::TaskRecord;
 
 mod session_chain;
 mod session_recall;
+
+/// One worker for all tests here: starting two at the same moment can fail.
+#[cfg(test)]
+pub(crate) fn test_uia() -> buadive_uia::UiaEngine {
+    static UIA: std::sync::OnceLock<buadive_uia::UiaEngine> = std::sync::OnceLock::new();
+    UIA.get_or_init(|| buadive_uia::UiaEngine::start().expect("UiaEngine::start")).clone()
+}

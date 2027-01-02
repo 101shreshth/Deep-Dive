@@ -162,7 +162,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
             ))
             .child(toggle_row(
                 tr(lang, "Listen on startup"),
-                tr(lang, "The shortcut toggles listening. Stop cancels the task."),
+                tr(lang, "Opens the microphone when Deep Dive starts and keeps it open until you mute it or press Stop."),
                 s.cfg_snapshot.voice.always_listening,
                 "sw-always-listen",
                 |s: &mut CompanionState| {
@@ -198,7 +198,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
                                     .color(text_primary()),
                             )
                             .child(
-                                text(tr(lang, "Free memory after a pause. The shortcut reloads the model."))
+                                text(tr(lang, "Free memory after a pause. Opening the microphone loads the model again. It stays loaded while waiting for “Hey Dive”."))
                                     .font(ui_style(lang, 11.5, 400.0).lh(15.0))
                                     .color(text_dim())
                                     .wrap(),
@@ -258,7 +258,7 @@ pub(super) fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays:
             ))
             .child(toggle_row(
                 tr(lang, "Wake with “Hey Dive”"),
-                tr(lang, "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before a task. Stop returns to standby."),
+                tr(lang, "Keeps the mic and local speech model on in standby. Say “Hey Dive” alone or before each request. It waits for “Hey Dive” again afterwards."),
                 s.cfg_snapshot.voice.wake_on_hey_dive,
                 "sw-wake",
                 |s: &mut CompanionState| {

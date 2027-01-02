@@ -58,6 +58,8 @@ const MAX_EXPAND_LINES: usize = 7;
 /// How long the pill says that the voice filter ignored someone.
 const FILTER_NOTICE: Duration = Duration::from_secs(8);
 const FILTER_NOTICE_H: f32 = 32.;
+/// How long the pill says that it left out something the open microphone heard.
+const ASIDE_NOTICE: Duration = Duration::from_millis(3500);
 
 
 static LENS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -115,6 +117,7 @@ struct NotchRows<'a> {
     partial: &'a str,
     /// The words that "Filter other voices" just ignored.
     filtered: Option<&'a str>,
+    hint: Option<Hint>,
     thinking: &'a str,
     tools: &'a str,
     tool_history: &'a [String],
@@ -132,6 +135,16 @@ struct NotchRows<'a> {
     listening: bool,
     typing_active: bool,
     draft: &'a str,
+}
+
+/// A short explanation in the compact pill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Hint {
+    /// Something the open microphone heard was for someone else.
+    NotForMe,
+    /// The shortcut was tapped, so the microphone stays open.
+    TapToStop,
+    ShortcutTaken,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -290,6 +303,8 @@ struct NotchWindowState {
     dismissed_output_at: Option<Instant>,
     animation_origin: Instant,
     mic_until: Option<Instant>,
+    /// Since when another app has had the microphone shortcut.
+    shortcut_missing: Option<Instant>,
     last_tick: Instant,
     scale: f32,
     wave: [f32; 16],
@@ -348,6 +363,7 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         dismissed_output_at: None,
         animation_origin: Instant::now(),
         mic_until: None,
+        shortcut_missing: None,
         last_tick: Instant::now(),
         scale: 1.0,
         wave: [0.0; 16],
@@ -544,6 +560,22 @@ fn reply_height(lines: &[String]) -> f32 {
 /// The words the voice filter ignored, while the pill still says so.
 fn filter_notice(voice: &buadive_voice::VoiceUiState) -> Option<&str> {
     voice.filtered.as_ref().filter(|(at, _)| at.elapsed() < FILTER_NOTICE).map(|(_, words)| words.as_str())
+}
+
+fn pill_hint(st: &NotchWindowState, voice: &buadive_voice::VoiceUiState, live: &buadive_agent::LiveStatus) -> Option<Hint> {
+    let recent = |at: &Option<(Instant, String)>| at.as_ref().is_some_and(|(at, _)| at.elapsed() < ASIDE_NOTICE);
+    if recent(&voice.aside) || recent(&live.passed_over) {
+        return Some(Hint::NotForMe);
+    }
+    // During an update the previous version can hold the shortcut for a moment.
+    if st.shortcut_missing.is_some_and(|at| (Duration::from_secs(4)..Duration::from_secs(14)).contains(&at.elapsed())) {
+        return Some(Hint::ShortcutTaken);
+    }
+    #[cfg(windows)]
+    if voice.listening && !platform::holding() && st.shared.config.read().hotkeys.hold_to_talk {
+        return Some(Hint::TapToStop);
+    }
+    None
 }
 
 fn filter_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
@@ -1098,7 +1130,8 @@ fn tick_notch_animation(hwnd: Window) {
                 || st.wave.iter().any(|&v| v > 0.18));
         let mic_feedback = st.mic_until.is_some_and(|end| Instant::now() < end);
         let typing = st.typing_active || !st.draft.is_empty();
-        st.expanded = typing || filtered.is_some() || mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
+        let hint = pill_hint(st, &voice, &live);
+        st.expanded = typing || filtered.is_some() || hint.is_some() || mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
         let speech_str = resolve_speech_text(&voice, &live, st.stop_flash_until, lang);
         let rows = NotchRows {
             lang,
@@ -1118,6 +1151,7 @@ fn tick_notch_animation(hwnd: Window) {
             show_compact_output: compact && compact_output_visible && filtered.is_none(),
             partial: voice.partial_transcript.trim(),
             filtered,
+            hint,
             network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
             cli_startup: cli_startup.as_deref(),
             speaking,
@@ -1285,6 +1319,7 @@ fn render_and_present(hwnd: Window) {
         show_compact_output: compact && compact_output_visible && filtered.is_none(),
         partial: voice.partial_transcript.trim(),
         filtered,
+        hint: pill_hint(st, &voice, &live),
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
         cli_startup: cli_startup.as_deref(),
         speaking,
@@ -1337,6 +1372,10 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, Cow<'a, 
     }
     if rows.filtered.is_some() {
         return (CompactPhase::NetworkAlert, Cow::Borrowed(tr(lang, "Ignored: didn't sound like you")), String::new());
+    }
+    if rows.hint == Some(Hint::NotForMe) && !rows.speaking {
+        let phase = if rows.listening { CompactPhase::Listening } else { CompactPhase::Standby };
+        return (phase, Cow::Borrowed(tr(lang, "Ignored: not meant for me")), String::new());
     }
     if rows.running {
         return match rows.activity {
@@ -1423,7 +1462,11 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, Cow<'a, 
         return (CompactPhase::NetworkAlert, Cow::Borrowed(net), String::new());
     }
     if rows.listening {
-        return (CompactPhase::Listening, Cow::Borrowed(tr(lang, "Listening")), String::new());
+        let sub = if rows.hint == Some(Hint::TapToStop) { tr(lang, "tap to stop") } else { "" };
+        return (CompactPhase::Listening, Cow::Borrowed(tr(lang, "Listening")), sub.into());
+    }
+    if rows.hint == Some(Hint::ShortcutTaken) {
+        return (CompactPhase::NetworkAlert, Cow::Borrowed(tr(lang, "Shortcut in use by another app")), String::new());
     }
     if !rows.output.trim().is_empty() {
         return (
@@ -2483,6 +2526,7 @@ fn sample_rows() -> NotchRows<'static> {
         show_compact_output: false,
         partial: "",
         filtered: None,
+        hint: None,
         network_badge: None,
         cli_startup: None,
         speaking: false,
@@ -2515,6 +2559,12 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
     };
     assert_eq!(resolve_compact_phase(&retry).1, "Offline - retrying 1/3");
 
+    let aside = NotchRows { hint: Some(Hint::NotForMe), ..base };
+    assert_eq!(resolve_compact_phase(&aside).1, "Ignored: not meant for me");
+    assert_eq!(resolve_compact_phase(&NotchRows { running: true, ..aside }).1, "Ignored: not meant for me");
+    assert_eq!(resolve_compact_phase(&NotchRows { speaking: true, ..aside }).1, "Speaking");
+    assert_eq!(resolve_compact_phase(&NotchRows { hint: Some(Hint::TapToStop), ..base }).2, "tap to stop");
+    assert_eq!(resolve_compact_phase(&NotchRows { listening: false, hint: Some(Hint::ShortcutTaken), ..base }).1, "Shortcut in use by another app");
     let speaking = NotchRows {
         speaking: true,
         #[cfg(not(target_os = "linux"))]
@@ -2856,6 +2906,7 @@ pub fn preview(path: &str) -> Result<()> {
         show_compact_output: false,
         partial: "",
         filtered: None,
+        hint: None,
         network_badge: None,
         cli_startup: None,
         speaking: false,
@@ -2963,6 +3014,9 @@ pub fn preview(path: &str) -> Result<()> {
         ),
         ("compact-filtered", NotchRows { compact: true, output: "", filtered: Some("Open my calendar."), ..rows }, FILTER_NOTICE_H),
         ("compact-filtered-standby", NotchRows { compact: true, listening: false, monitoring: true, output: "", filtered: Some(""), ..rows }, FILTER_NOTICE_H),
+        ("compact-aside", NotchRows { compact: true, output: "", hint: Some(Hint::NotForMe), ..rows }, 0.0),
+        ("compact-tap", NotchRows { compact: true, output: "", hint: Some(Hint::TapToStop), ..rows }, 0.0),
+        ("compact-shortcut-taken", NotchRows { compact: true, listening: false, monitoring: true, output: "", hint: Some(Hint::ShortcutTaken), ..rows }, 0.0),
         ("compact-muted", NotchRows { compact: true, listening: false, output: "", ..rows }, 0.0),
         ("compact-standby", NotchRows { compact: true, listening: false, monitoring: true, output: "", ..rows }, 0.0),
         (

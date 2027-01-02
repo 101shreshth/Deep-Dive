@@ -371,6 +371,37 @@ pub struct CompanionState {
     test_running: bool,
 }
 
+/// Settings that voice, the pill and the permission box can change while this window has its own
+/// copy. Without copying them over, the next save here would undo the change.
+#[derive(Clone, Copy, PartialEq)]
+struct OutsideSettings {
+    hide_notch: bool,
+    speech_only_notch: bool,
+    speaker_filter: bool,
+    notch_mode: NotchMode,
+    asks_first: bool,
+}
+
+impl OutsideSettings {
+    fn read(cfg: &AppConfig) -> Self {
+        Self {
+            hide_notch: cfg.hide_notch,
+            speech_only_notch: cfg.speech_only_notch,
+            speaker_filter: cfg.voice.speaker_filter_enabled,
+            notch_mode: cfg.notch_mode,
+            asks_first: cfg.confirm_dialog_enabled,
+        }
+    }
+
+    fn write(self, cfg: &mut AppConfig) {
+        cfg.hide_notch = self.hide_notch;
+        cfg.speech_only_notch = self.speech_only_notch;
+        cfg.voice.speaker_filter_enabled = self.speaker_filter;
+        cfg.notch_mode = self.notch_mode;
+        cfg.confirm_dialog_enabled = self.asks_first;
+    }
+}
+
 impl CompanionState {
     fn from_deps(deps: Arc<AppDeps>, handle: Option<AppHandle<CompanionState>>) -> Self {
         let cfg = deps.config.read().clone();
@@ -1527,6 +1558,23 @@ impl CompanionState {
         self.toast = Some(tr(self.lang(), "Cleared Dive Lens selection").into());
     }
 
+    /// Turning network tracking off clears its warning at once. Turning it on checks at once.
+    fn refresh_network_badge(&self) {
+        let Some(deps) = self.deps.clone() else { return };
+        let cfg = self.cfg_snapshot.clone();
+        deps.runtime.clone().spawn(async move {
+            deps.harness.refresh_network_status(&cfg, false).await;
+            crate::notch::wake();
+        });
+    }
+
+    /// The startup entry can also be removed outside Deep Dive, so show what Windows really has.
+    fn read_startup_entry(&mut self) {
+        if self.deps.is_some() && cfg!(not(target_os = "macos")) {
+            self.cfg_snapshot.launch_at_startup = crate::startup::is_launch_at_startup_enabled();
+        }
+    }
+
     fn check_network_now(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else {
             return;
@@ -2365,11 +2413,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                 let mut was_running = false;
                 let mut voice_state = None;
                 let mut last_meter = (0u8, String::new(), false, false);
-                let notch_visibility = || {
-                    let cfg = pulse_deps.config.read();
-                    (cfg.hide_notch, cfg.speech_only_notch, cfg.voice.speaker_filter_enabled)
-                };
-                let mut notch_hidden = notch_visibility();
+                let mut outside = OutsideSettings::read(&pulse_deps.config.read());
                 loop {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     if pulse_deps.quit_signal.load(Ordering::SeqCst) {
@@ -2393,14 +2437,9 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     let voice_changed = voice_state.as_ref() != Some(&next);
                     if voice_changed { crate::notch::wake(); }
                     voice_state = Some(next);
-                    // Voice and the pill can change these settings. Without this, the next save here would undo it.
-                    let hidden = notch_visibility();
-                    if std::mem::replace(&mut notch_hidden, hidden) != hidden {
-                        pulse_handle.update(move |s, _| {
-                            s.cfg_snapshot.hide_notch = hidden.0;
-                            s.cfg_snapshot.speech_only_notch = hidden.1;
-                            s.cfg_snapshot.voice.speaker_filter_enabled = hidden.2;
-                        });
+                    let now = OutsideSettings::read(&pulse_deps.config.read());
+                    if std::mem::replace(&mut outside, now) != now {
+                        pulse_handle.update(move |s, _| now.write(&mut s.cfg_snapshot));
                     }
                     let needs_pulse = {
                         // Don't rebuild the companion for silent microphone frames.
@@ -3205,6 +3244,145 @@ mod tests {
             rt.frame(0.1);
             assert!(rt.find("speech-model-banner").is_none());
         }
+    }
+
+    /// Every setting with its full name, such as `voice.use_vulkan`.
+    fn settings_of(cfg: &AppConfig) -> std::collections::BTreeMap<String, String> {
+        fn walk(name: &str, value: &serde_json::Value, out: &mut std::collections::BTreeMap<String, String>) {
+            match value.as_object() {
+                Some(fields) => for (key, value) in fields {
+                    walk(&if name.is_empty() { key.clone() } else { format!("{name}.{key}") }, value, out);
+                },
+                None => { out.insert(name.into(), value.to_string()); }
+            }
+        }
+        let mut out = std::collections::BTreeMap::new();
+        walk("", &serde_json::to_value(cfg).unwrap(), &mut out);
+        out
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[test]
+    fn every_switch_changes_only_its_own_setting_and_is_saved() {
+        // These depend on what this PC has installed or write outside the settings file.
+        const ELSEWHERE: &[&str] = &["sw-launch-startup", "sw-local-reflex", "sw-dive-vision"];
+        let pages: [(usize, &[(&str, &[&str])]); 3] = [
+            (0, &[
+                ("sw-ultra-fast", &["cli_isolation", "codex_fast", "default_models.codex", "effort_before_ultra_fast", "local_reflex_enabled", "onejev_enabled",
+                    "realtime_mode", "reasoning_effort", "speculative_thought_nav", "ultra_fast_mode"]),
+                ("sw-codex-fast", &["codex_fast"]),
+                ("sw-auto-effort", &["auto_effort"]),
+                ("sw-cli-isolation", &["cli_isolation"]),
+                ("sw-realtime-mode", &["realtime_mode"]),
+                ("sw-spec-thought-nav", &["speculative_thought_nav"]),
+            ]),
+            (1, &[
+                ("sw-pointer-context", &["pointer_context"]),
+                ("sw-wake", &["voice.wake_on_hey_dive"]),
+                ("sw-read-replies", &["voice.feedback_mode"]),
+                ("sw-voice-vulkan", &["voice.use_vulkan"]),
+                ("sw-always-listen", &["voice.always_listening"]),
+            ]),
+            (2, &[
+                ("sw-bottom-notch", &["bottom_notch"]),
+                ("sw-floating-notch", &["floating_notch"]),
+                ("sw-hide-notch", &["hide_notch"]),
+                ("sw-speech-notch", &["speech_only_notch"]),
+                ("sw-reply-bubbles", &["reply_bubbles"]),
+                ("sw-answers-on-screen", &["answers_on_screen"]),
+                ("sw-close-tray", &["close_to_tray"]),
+                ("sw-3word", &["live_word_steer"]),
+                ("sw-cursor", &["animate_cursor"]),
+                ("sw-dom", &["dom_event_steering"]),
+                ("sw-stream-exec", &["streaming_execution"]),
+                ("sw-ptr-indep", &["pointer_independent_mode"]),
+                ("sw-som", &["set_of_mark_enabled"]),
+                ("sw-confirm-dlg", &["confirm_dialog_enabled"]),
+                ("sw-net-health", &["network_health_monitoring"]),
+                ("sw-hold-to-talk", &["hotkeys.hold_to_talk"]),
+                ("sw-raw-mic", &["voice.raw_microphone"]),
+                ("sw-speaker-filter", &["voice.speaker_filter_enabled"]),
+                ("sw-ctx-corr", &["voice.contextual_correction"]),
+            ]),
+        ];
+        let open = |page| {
+            let mut state = CompanionState::preview_demo();
+            state.tab = ActiveTab::Models;
+            state.settings_page = page;
+            state.speech_pack = SpeechPack::Ready;
+            state.cfg_snapshot.provider = ProviderKind::Codex;
+            state.cfg_snapshot.reasoning_effort = ReasoningEffort::Medium;
+            // Turning the filter on needs a recorded voice, so start with it on.
+            state.cfg_snapshot.voice.speaker_filter_enabled = true;
+            // Only one of the two ways to show replies can be on.
+            state.cfg_snapshot.answers_on_screen = false;
+            state.commit_config(true);
+            let mut rt = preview_runtime(state, (1140., 4000.), 1.);
+            rt.frame(0.);
+            rt
+        };
+        for (page, switches) in pages {
+            let mut rt = open(page);
+            let shown: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key)
+                .filter(|key| key.starts_with("sw-")).collect();
+            for key in &shown {
+                assert!(ELSEWHERE.contains(&key.as_str()) || switches.iter().any(|(k, _)| k == key), "{key} isn't checked");
+            }
+            for (key, expected) in switches {
+                assert!(shown.iter().any(|k| k == key), "{key} isn't shown");
+                let before = settings_of(&rt.state.cfg_snapshot);
+                rt.click(key);
+                let after = settings_of(&rt.state.cfg_snapshot);
+                let changed: Vec<&str> = after.iter().filter(|(name, value)| before.get(*name) != Some(*value))
+                    .map(|(name, _)| name.as_str()).collect();
+                assert_eq!(&changed, expected, "{key}");
+                let saved = serde_json::to_string(&rt.state.cfg_snapshot).unwrap();
+                assert_eq!(settings_of(&serde_json::from_str(&saved).unwrap()), after, "{key} after a restart");
+                rt.frame(0.3);
+                if *key == "sw-ultra-fast" {
+                    rt.click(key);
+                    let cfg = &rt.state.cfg_snapshot;
+                    assert!(!cfg.ultra_fast_mode && !cfg.codex_fast && !cfg.realtime_mode);
+                    assert_eq!(cfg.reasoning_effort, ReasoningEffort::Medium);
+                    rt = open(page);
+                } else if *key == "sw-speaker-filter" {
+                    rt = open(page);
+                } else {
+                    rt.click(key);
+                    assert_eq!(settings_of(&rt.state.cfg_snapshot), before, "{key} switched back");
+                    rt.frame(0.3);
+                }
+            }
+        }
+        let mut rt = open(2);
+        rt.try_click_by_role_in("seg-notch-mode", "radio", i18n::notch_mode_labels(UiLanguage::English)[1]).unwrap();
+        assert_eq!(rt.state.cfg_snapshot.notch_mode, NotchMode::Detailed);
+        let mut rt = open(1);
+        for (label, secs) in i18n::idle_unload_labels(UiLanguage::English).into_iter().zip([0, 60, 300, 900, 1800]) {
+            rt.try_click_by_role_in("seg-voice-idle-unload", "radio", label).unwrap();
+            assert_eq!(rt.state.cfg_snapshot.voice.idle_unload_secs, secs, "{label}");
+            rt.frame(0.3);
+        }
+    }
+
+    #[test]
+    fn saving_settings_keeps_what_the_pill_voice_and_permission_box_changed() {
+        let mut live = AppConfig::default();
+        let mut state = CompanionState::preview_demo();
+        let before = OutsideSettings::read(&live);
+        assert!(before == OutsideSettings::read(&state.cfg_snapshot));
+        live.notch_mode = live.notch_mode.toggled();
+        live.confirm_dialog_enabled = false;
+        live.hide_notch = true;
+        live.speech_only_notch = true;
+        live.voice.speaker_filter_enabled = !live.voice.speaker_filter_enabled;
+        let now = OutsideSettings::read(&live);
+        assert!(now != before);
+        now.write(&mut state.cfg_snapshot);
+        state.commit_config(true);
+        assert_eq!(state.cfg_snapshot.notch_mode, live.notch_mode);
+        assert!(!state.cfg_snapshot.confirm_dialog_enabled);
+        assert!(OutsideSettings::read(&state.cfg_snapshot) == now);
     }
 
     #[test]

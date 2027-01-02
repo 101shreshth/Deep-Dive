@@ -834,6 +834,9 @@ pub struct AppConfig {
     /// Codex Fast, early navigation, and guarded local Dive-Reflex-0.6B + OneJev-0.8B models.
     #[serde(default)]
     pub ultra_fast_mode: bool,
+    /// The effort to return to when Ultra-fast is turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_before_ultra_fast: Option<ReasoningEffort>,
     /// Enable local sub-1B CPU reflex model (`Dive-Reflex-0.6B`) before cloud LLM calls when installed.
     #[serde(default)]
     pub local_reflex_enabled: bool,
@@ -946,6 +949,7 @@ impl Default for AppConfig {
             cli_isolation: false,
             spoken_names: String::new(),
             ultra_fast_mode: false,
+            effort_before_ultra_fast: None,
             local_reflex_enabled: false,
             onejev_enabled: false,
             realtime_mode: false,
@@ -1000,6 +1004,9 @@ impl AppConfig {
         self.ultra_fast_mode = enabled;
         if enabled { self.auto_effort = false; }
         if enabled {
+            if self.reasoning_effort != ReasoningEffort::None {
+                self.effort_before_ultra_fast = Some(self.reasoning_effort);
+            }
             self.reasoning_effort = ReasoningEffort::None;
             self.realtime_mode = true;
             self.cli_isolation = true;
@@ -1014,8 +1021,11 @@ impl AppConfig {
             self.speculative_thought_nav = false;
             self.local_reflex_enabled = false;
             self.onejev_enabled = false;
+            // It uses more credits, so it must not outlive the mode that turned it on.
+            self.codex_fast = false;
+            let before = self.effort_before_ultra_fast.take();
             if self.reasoning_effort == ReasoningEffort::None {
-                self.reasoning_effort = ReasoningEffort::Low;
+                self.reasoning_effort = before.unwrap_or(ReasoningEffort::Low);
             }
         }
     }

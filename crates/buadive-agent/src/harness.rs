@@ -46,6 +46,8 @@ pub struct LiveStatus {
     pub tool_caption: Option<(Activity, Instant, String)>,
     pub action_flash: Option<(Instant, Instant, String)>,
     pub running: bool,
+    /// When the model last said that something an open microphone heard was not meant for it, and the words.
+    pub passed_over: Option<(Instant, String)>,
     pub offline_retry: Option<String>,
     pub step: usize,
     pub goal: String,
@@ -104,7 +106,7 @@ impl LiveStatus {
     }
 
     fn publish_reply(&mut self, text: &str) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         if silent_voice_reply(text, false) {
             self.output_text.clear();
             self.draft_text.clear();
@@ -283,6 +285,12 @@ impl AgentHarness {
         self
     }
 
+    /// Whether risky actions need a yes. Read for every action, so a change in settings also
+    /// counts for the task that is running.
+    fn asks_first(&self, cfg: &AppConfig) -> bool {
+        self.live_settings.as_ref().map_or(cfg.confirm_dialog_enabled, |read| read().confirm_dialog_enabled)
+    }
+
     /// The session saved by an earlier launch, to pass to `run_with_events`.
     pub fn load_session(&self) -> Option<AgentRunOutcome> {
         let saved = SavedSession::load(&self.executor.memory.session_chain_path())?;
@@ -443,7 +451,7 @@ impl AgentHarness {
     ) -> buadive_core::NetworkSnapshot {
         let account = cfg.account_id(&cfg.provider);
         let providers = self.providers.for_account(account);
-        let snap = if cfg.network_health_monitoring {
+        let snap = if cfg.network_health_monitoring || force {
             providers.network_monitor().probe(force).await
         } else {
             providers.network_monitor().snapshot()
@@ -548,15 +556,17 @@ impl AgentHarness {
             let mut status = self.live_status.write();
             anyhow::ensure!(!status.running, "Another task is already active");
             self.hub.reset_for_run();
+            #[cfg(any(windows, target_os = "linux"))]
+            self.hub.set_task_active(true);
             #[cfg(target_os = "linux")]
             {
                 anyhow::ensure!(
                     input.queued_epoch.is_none_or(|epoch| epoch == self.hub.cancel_epoch()),
                     "Cancelled by user."
                 );
-                self.hub.set_task_active(true);
             }
             status.running = true;
+            status.passed_over = None;
             status.paused_tasks.clear();
             status.activity = Activity::Reading;
             status.output_text.clear();
@@ -570,7 +580,7 @@ impl AgentHarness {
         // D4.0 attempt span is closed explicitly as `Incomplete` on ANY early return, error,
         // cancel, or unwind — the Notch Stop button and trace span can NEVER get stuck!
         struct RunActiveGuard {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             hub: SteeringHub,
             live_status: Arc<RwLock<LiveStatus>>,
             dom_watch_flag: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -580,7 +590,7 @@ impl AgentHarness {
         }
         impl Drop for RunActiveGuard {
             fn drop(&mut self) {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 self.hub.set_task_active(false);
                 let mut st = self.live_status.write();
                 st.running = false;
@@ -603,7 +613,7 @@ impl AgentHarness {
         }
         let guard_run_id: Arc<RwLock<Option<String>>> = Arc::new(RwLock::new(None));
         let _run_guard = RunActiveGuard {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             hub: self.hub.clone(),
             live_status: Arc::clone(&self.live_status),
             dom_watch_flag: self.dom_watch_flag.clone(),
@@ -848,9 +858,9 @@ impl AgentHarness {
         const MAX_VISUAL_VERIFY_PASSES: usize = 2;
         let mut final_success = false;
         let mut final_quiet = false;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let mut silent = false;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let silent = false;
         let mut final_summary = String::new();
         let mut steps_taken = 0usize;
@@ -1045,7 +1055,17 @@ impl AgentHarness {
                     recovery_note = muted_note(&input.text);
                 }
             }
-            if let Some(change) = transition.take() {
+            if let Some(mut change) = transition.take() {
+                // Only a run of nothing but overheard remarks may end without a reply or a record.
+                if let Change::Interrupt(next) | Change::Replace(next) = &mut change {
+                    if input.overheard && recent_actions.is_empty() {
+                        // A remark is no task to come back to.
+                        change = Change::Replace(next.clone());
+                    } else {
+                        input.overheard = false;
+                        next.overheard = false;
+                    }
+                }
                 bot_game = None;
                 #[cfg(target_os = "linux")]
                 { cookie_opened = false; }
@@ -1299,11 +1319,10 @@ impl AgentHarness {
                 precompact_launched = false;
                 final_success = false;
                 final_summary.clear();
+                #[cfg(any(windows, target_os = "linux"))]
+                { silent = false; }
                 #[cfg(target_os = "linux")]
-                {
-                    silent = false;
-                    final_quiet = false;
-                }
+                { final_quiet = false; }
                 // A summary in flight belongs to the outgoing task.
                 precompact_slot = Arc::new(RwLock::new(None));
                 if let Some(old) = restore {
@@ -2984,11 +3003,17 @@ impl AgentHarness {
             {
                 turn_prompt.push_str("[FORM] Before cancelling or replacing an existing booking, retrieve and retain its deadline, exact requested interval, target records and eligibility from the referenced source, and every detail the new form needs from the old one (contact, place, service), so you fill it in one pass. If missing, inspect details before committing. Preserve valid fields. Verify the replacement matches every constraint, not just that a confirmation exists.\n");
             }
-            let spoken = cfg!(target_os = "linux")
-                && matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial);
-            #[cfg(target_os = "linux")]
+            // Windows already knows whether the user held the shortcut or said "Hey Dive".
+            let spoken = input.overheard || (cfg!(target_os = "linux")
+                && matches!(input.source, SteerSource::VoiceFinal | SteerSource::VoicePartial));
+            #[cfg(any(windows, target_os = "linux"))]
             let check_audience = spoken && input.is_final && round == 1
                 && !buadive_voice::audience::addressed(&input.text);
+            #[cfg(windows)]
+            if check_audience {
+                turn_prompt.push_str(r#"The microphone was left open and heard this without "Hey Dive". The user may be talking to someone in the room or on a call, reading aloud or thinking. Requests, questions you can help with, corrections, follow-ups to earlier tasks and answers to your last reply are for you, in any language and also when a word was misheard. If it is clearly meant for someone else or asks nothing of you, return exactly {"ignore":true} without a message or tools.
+"#);
+            }
             #[cfg(target_os = "linux")]
             if check_audience {
                 turn_prompt.push_str(r#"This is live microphone speech. Natural requests, corrections, extra details, and follow-ups to earlier tasks are for you even without a name. Only for clear background conversation or speech to someone else, return exactly {"ignore":true} without a message or tools.
@@ -3366,7 +3391,7 @@ impl AgentHarness {
                                                 let mut all_ok = true;
                                                 let mut last_out = String::new();
                                                 for sa in reflex_steps {
-                                                    if sa.is_consequential && cfg.confirm_dialog_enabled {
+                                                    if sa.is_consequential && self.asks_first(&cfg) {
                                                         let approved = self.confirm_handler.as_ref().is_some_and(|h| {
                                                             h(&sa.step.tool, &sa.step.args.to_string(), &input.text)
                                                         });
@@ -3443,7 +3468,7 @@ impl AgentHarness {
                                                 }
                                             }
                                             buadive_providers::ReflexDecision::Confirm(sa) => {
-                                                let approved = !cfg.confirm_dialog_enabled
+                                                let approved = !self.asks_first(&cfg)
                                                     || self.confirm_handler.as_ref().is_some_and(|h| {
                                                         h(&sa.step.tool, &sa.step.args.to_string(), &input.text)
                                                     });
@@ -3715,7 +3740,7 @@ impl AgentHarness {
             let stream_enabled = cfg.streaming_execution
                 && ProviderEngine::capabilities(&cfg.provider).supports_streaming_actions;
             // Do not dispatch speculative tools for ambiguous microphone speech.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             let stream_enabled = stream_enabled
                 && (!check_audience || buadive_voice::audience::direct_request(&input.text));
             let (delta_tx, mut delta_rx) = mpsc::unbounded_channel::<TurnDelta>();
@@ -4028,7 +4053,7 @@ impl AgentHarness {
                         };
                         #[cfg(target_os = "linux")]
                         let (ready, bound, current) = if is_mutating_desktop_tool(&s_act.step.tool) {
-                            if !model_ready || (cfg.confirm_dialog_enabled && self.executor
+                            if !model_ready || (self.asks_first(&cfg) && self.executor
                                 .approval_label(&s_act.step.tool, &s_act.step.args, last_snap.as_ref()).is_some()) {
                                 continue;
                             }
@@ -4637,7 +4662,7 @@ impl AgentHarness {
             }
             // Tool counts cover the entire run, including paused tasks. They
             // cannot determine whether this particular utterance needs a reply.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(windows, target_os = "linux"))]
             if matches!(decision, AgentDecision::Ignore)
                 || matches!(&decision, AgentDecision::Done { summary, .. }
                     if silent_voice_reply(summary, spoken))
@@ -4657,7 +4682,7 @@ impl AgentHarness {
                 break;
             }
             match decision {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(windows, target_os = "linux"))]
                 AgentDecision::Ignore => unreachable!("handled before dispatch"),
                 AgentDecision::Done { thought, summary, quiet } => {
                     if let Some(th) = thought {
@@ -5691,7 +5716,7 @@ impl AgentHarness {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("Completed.")
                                 .to_string();
-                            #[cfg(target_os = "linux")]
+                            #[cfg(any(windows, target_os = "linux"))]
                             if silent_voice_reply(&final_summary, spoken) {
                                 silent = true;
                                 final_summary.clear();
@@ -5917,7 +5942,7 @@ impl AgentHarness {
                                     && crate::linux_gameplay::cookie_origin(s, cookie_opened)
                                     && crate::executor::repeat_game_target(&planned.args, s)
                             });
-                        let approval = if cfg.confirm_dialog_enabled && pinned_hwnd.is_none() {
+                        let approval = if self.asks_first(&cfg) && pinned_hwnd.is_none() {
                             self.executor.approval_label(&planned.tool, &planned.args, last_snap.as_ref())
                         } else {
                             None
@@ -6659,6 +6684,9 @@ impl AgentHarness {
             m.verification_state = verification_state;
         });
         self.traces.finish_run(&run_id, final_success, &final_summary);
+        if silent {
+            self.traces.forget_last_command(&run_id, prior_history.last().map(|turn| (turn.goal.as_str(), turn.summary.as_str())));
+        }
         {
             let mut st = self.live_status.write();
             st.running = false;
@@ -6677,6 +6705,7 @@ impl AgentHarness {
             }
             let stopped = matches!(final_summary.as_str(), "Cancelled by user." | "Stopped by user.");
             st.output_quiet = stopped || (final_success && final_quiet && !mentions_problem(&final_summary));
+            if silent { st.passed_over = Some((Instant::now(), input.text.clone())); }
             st.status_text = if silent {
                 String::new()
             } else if final_success {
@@ -6966,7 +6995,9 @@ impl AgentHarness {
                     return;
                 }
                 committed_prefix.remember(input, ev);
+                let overheard = input.overheard && ev.overheard;
                 apply_cumulative_voice_update(input, &mut committed_prefix.text, ev);
+                input.overheard = overheard;
                 self.traces.update_goal(run_id, &input.text);
                 self.live_status.write().goal = input.text.clone();
                 let label = if ev.is_final {
@@ -8343,7 +8374,7 @@ fn provider_limit(raw: &str) -> Option<PlanLimit> {
     (raw.trim().len() <= 400).then(|| plan_limit(raw)).flatten()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 fn silent_voice_reply(summary: &str, spoken: bool) -> bool {
     let line = summary.trim().trim_matches(['.', '!', '`', '*']).to_ascii_lowercase();
     // Older turns may still be present in a warm provider thread.
@@ -8351,7 +8382,7 @@ fn silent_voice_reply(summary: &str, spoken: bool) -> bool {
         "no action taken" | "no action needed" | "nothing to do"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[test]
 fn silent_voice_replies_do_not_hide_action_failures() {
     assert!(silent_voice_reply("IGNORE_SPEECH", true));
@@ -8832,6 +8863,48 @@ fn is_clarification_or_incomplete(summary: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn harness(monitor: buadive_core::NetworkMonitor) -> super::AgentHarness {
+        super::AgentHarness::new(
+            buadive_providers::ProviderEngine::new().with_network_monitor(monitor),
+            super::ToolExecutor::new(crate::test_uia(), None, buadive_cursor::AppCatalog::new_indexed()),
+            super::TraceStore::new(),
+            super::SteeringHub::new(),
+        )
+    }
+
+    #[test]
+    fn turning_permissions_back_on_counts_for_the_running_task() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let started_with = super::AppConfig { confirm_dialog_enabled: false, ..Default::default() };
+        let plain = harness(buadive_core::NetworkMonitor::with_endpoints(vec![]));
+        assert!(!plain.asks_first(&started_with));
+        let asks = Arc::new(AtomicBool::new(false));
+        let live = Arc::clone(&asks);
+        let harness = plain.with_live_settings(move || super::AppConfig {
+            confirm_dialog_enabled: live.load(Ordering::SeqCst), ..Default::default()
+        });
+        assert!(!harness.asks_first(&started_with));
+        asks.store(true, Ordering::SeqCst);
+        assert!(harness.asks_first(&started_with));
+    }
+
+    #[tokio::test]
+    async fn check_network_works_with_tracking_off_and_shows_no_warning() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let off = super::AppConfig { network_health_monitoring: false, ..Default::default() };
+        let harness = harness(buadive_core::NetworkMonitor::with_endpoints(vec![addr]));
+        assert!(harness.refresh_network_status(&off, false).await.checked_at.is_none(), "nothing is checked unasked");
+        assert!(harness.refresh_network_status(&off, true).await.is_healthy());
+
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap() };
+        let harness = self::harness(buadive_core::NetworkMonitor::with_endpoints(vec![closed]));
+        harness.refresh_network_status(&super::AppConfig { network_health_monitoring: true, ..Default::default() }, true).await;
+        assert!(harness.status().network_badge.is_some());
+        harness.refresh_network_status(&off, false).await;
+        assert!(harness.status().network_badge.is_none(), "turning it off clears the warning");
+    }
+
     #[test]
     fn cancel_paused_task_targets_one_checkpoint_and_rejects_claimed_tasks() {
         let older = super::PausedTaskStatus::new("Same goal");
