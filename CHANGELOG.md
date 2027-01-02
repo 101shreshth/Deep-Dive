@@ -18,6 +18,18 @@ Knowing when you are talking to it:
 - Anything you say while holding the shortcut or after "Hey Dive" is always taken as meant for Deep Dive.
 - Short questions and answers such as "What is this?", "Yes" and "Do it" are no longer dropped as filler.
 
+Settings that did not do what they said:
+
+- **Bypass action permissions**: turning it off now also counts for the task that is running. That task used to carry on without asking.
+- "Bypass all" in the permission box and the view picked on the pill are no longer undone by the next change in Settings.
+- **Context speech correction** works at once. It used to need a restart.
+- Turning **Ultra-fast** off brings back your effort level, and turns off Codex Fast, which uses more credits. It used to leave the effort on Low and Codex Fast on.
+- **Clear memory** also deletes the log of the last task.
+- **Check network** works while **Track network health** is off, and turning tracking off clears its warning.
+- **Start with Windows** shows what Windows really has, even if the entry was removed somewhere else.
+- Removed **Mouse override**, which did nothing. Press Stop or Escape to cancel. The OneJev download is no longer offered on Windows, where nothing uses it.
+- Clearer texts for the notch views, **Listen on startup**, freeing memory and the agent cursor.
+
 ## [v6.4.1](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.4.1) · 2 January 2027
 
 - When **Filter other voices** ignores what you said, the pill now says "Ignored: didn't sound like you" and shows the words. They used to appear on screen and then vanish, as if Deep Dive had heard you and done nothing. "Hey Dive" says so too.

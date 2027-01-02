@@ -452,7 +452,7 @@ pub fn vision_v25_install_desc(lang: UiLanguage, dl_mb: u64) -> String {
     let dl_mb = dl_mb.to_string();
     t(
         lang,
-        "Unified offline desktop reflex, 90.7% ScreenSpot vision, Live Eyes, and voice filter. Download size is {dl_mb} MB.",
+        "Unified offline desktop reflex, 90.7% ScreenSpot vision and Live Eyes. Download size is {dl_mb} MB.",
         &[("dl_mb", dl_mb.as_str())],
     )
 }

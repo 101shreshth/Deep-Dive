@@ -285,6 +285,12 @@ impl AgentHarness {
         self
     }
 
+    /// Whether risky actions need a yes. Read for every action, so a change in settings also
+    /// counts for the task that is running.
+    fn asks_first(&self, cfg: &AppConfig) -> bool {
+        self.live_settings.as_ref().map_or(cfg.confirm_dialog_enabled, |read| read().confirm_dialog_enabled)
+    }
+
     /// The session saved by an earlier launch, to pass to `run_with_events`.
     pub fn load_session(&self) -> Option<AgentRunOutcome> {
         let saved = SavedSession::load(&self.executor.memory.session_chain_path())?;
@@ -445,7 +451,7 @@ impl AgentHarness {
     ) -> buadive_core::NetworkSnapshot {
         let account = cfg.account_id(&cfg.provider);
         let providers = self.providers.for_account(account);
-        let snap = if cfg.network_health_monitoring {
+        let snap = if cfg.network_health_monitoring || force {
             providers.network_monitor().probe(force).await
         } else {
             providers.network_monitor().snapshot()
@@ -3385,7 +3391,7 @@ impl AgentHarness {
                                                 let mut all_ok = true;
                                                 let mut last_out = String::new();
                                                 for sa in reflex_steps {
-                                                    if sa.is_consequential && cfg.confirm_dialog_enabled {
+                                                    if sa.is_consequential && self.asks_first(&cfg) {
                                                         let approved = self.confirm_handler.as_ref().is_some_and(|h| {
                                                             h(&sa.step.tool, &sa.step.args.to_string(), &input.text)
                                                         });
@@ -3462,7 +3468,7 @@ impl AgentHarness {
                                                 }
                                             }
                                             buadive_providers::ReflexDecision::Confirm(sa) => {
-                                                let approved = !cfg.confirm_dialog_enabled
+                                                let approved = !self.asks_first(&cfg)
                                                     || self.confirm_handler.as_ref().is_some_and(|h| {
                                                         h(&sa.step.tool, &sa.step.args.to_string(), &input.text)
                                                     });
@@ -4047,7 +4053,7 @@ impl AgentHarness {
                         };
                         #[cfg(target_os = "linux")]
                         let (ready, bound, current) = if is_mutating_desktop_tool(&s_act.step.tool) {
-                            if !model_ready || (cfg.confirm_dialog_enabled && self.executor
+                            if !model_ready || (self.asks_first(&cfg) && self.executor
                                 .approval_label(&s_act.step.tool, &s_act.step.args, last_snap.as_ref()).is_some()) {
                                 continue;
                             }
@@ -5936,7 +5942,7 @@ impl AgentHarness {
                                     && crate::linux_gameplay::cookie_origin(s, cookie_opened)
                                     && crate::executor::repeat_game_target(&planned.args, s)
                             });
-                        let approval = if cfg.confirm_dialog_enabled && pinned_hwnd.is_none() {
+                        let approval = if self.asks_first(&cfg) && pinned_hwnd.is_none() {
                             self.executor.approval_label(&planned.tool, &planned.args, last_snap.as_ref())
                         } else {
                             None
@@ -8857,6 +8863,48 @@ fn is_clarification_or_incomplete(summary: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn harness(monitor: buadive_core::NetworkMonitor) -> super::AgentHarness {
+        super::AgentHarness::new(
+            buadive_providers::ProviderEngine::new().with_network_monitor(monitor),
+            super::ToolExecutor::new(crate::test_uia(), None, buadive_cursor::AppCatalog::new_indexed()),
+            super::TraceStore::new(),
+            super::SteeringHub::new(),
+        )
+    }
+
+    #[test]
+    fn turning_permissions_back_on_counts_for_the_running_task() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let started_with = super::AppConfig { confirm_dialog_enabled: false, ..Default::default() };
+        let plain = harness(buadive_core::NetworkMonitor::with_endpoints(vec![]));
+        assert!(!plain.asks_first(&started_with));
+        let asks = Arc::new(AtomicBool::new(false));
+        let live = Arc::clone(&asks);
+        let harness = plain.with_live_settings(move || super::AppConfig {
+            confirm_dialog_enabled: live.load(Ordering::SeqCst), ..Default::default()
+        });
+        assert!(!harness.asks_first(&started_with));
+        asks.store(true, Ordering::SeqCst);
+        assert!(harness.asks_first(&started_with));
+    }
+
+    #[tokio::test]
+    async fn check_network_works_with_tracking_off_and_shows_no_warning() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let off = super::AppConfig { network_health_monitoring: false, ..Default::default() };
+        let harness = harness(buadive_core::NetworkMonitor::with_endpoints(vec![addr]));
+        assert!(harness.refresh_network_status(&off, false).await.checked_at.is_none(), "nothing is checked unasked");
+        assert!(harness.refresh_network_status(&off, true).await.is_healthy());
+
+        let closed = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap() };
+        let harness = self::harness(buadive_core::NetworkMonitor::with_endpoints(vec![closed]));
+        harness.refresh_network_status(&super::AppConfig { network_health_monitoring: true, ..Default::default() }, true).await;
+        assert!(harness.status().network_badge.is_some());
+        harness.refresh_network_status(&off, false).await;
+        assert!(harness.status().network_badge.is_none(), "turning it off clears the warning");
+    }
+
     #[test]
     fn cancel_paused_task_targets_one_checkpoint_and_rejects_claimed_tasks() {
         let older = super::PausedTaskStatus::new("Same goal");

@@ -43,7 +43,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                                     .color(text_primary()),
                             )
                             .child(
-                                text(tr(lang, "Choose how much detail to show. Click the notch to switch views."))
+                                text(tr(lang, "Choose how much detail to show. Right-click the notch to switch views."))
                                     .font(ui_style(lang, 11.5, 400.0).lh(15.0))
                                     .color(text_dim())
                                     .wrap(),
@@ -194,7 +194,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 }, k))
             .child(toggle_row(
                 tr(lang, "Show agent cursor"),
-                tr(lang, "Follow clicks and gestures on screen. The notch shows what BUA is doing."),
+                tr(lang, "Follow clicks and gestures on screen. The notch shows what Deep Dive is doing."),
                 s.cfg_snapshot.animate_cursor,
                 "sw-cursor",
                 |s: &mut CompanionState| {
@@ -210,17 +210,6 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 "sw-dom",
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.dom_event_steering = !s.cfg_snapshot.dom_event_steering;
-                    s.commit_config(true);
-                },
-                k,
-            ))
-            .child(toggle_row(
-                tr(lang, "Mouse override"),
-                tr(lang, "Cancel when you move the mouse quickly during a glide."),
-                s.cfg_snapshot.human_override_enabled,
-                "sw-override",
-                |s: &mut CompanionState| {
-                    s.cfg_snapshot.human_override_enabled = !s.cfg_snapshot.human_override_enabled;
                     s.commit_config(true);
                 },
                 k,
@@ -279,6 +268,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 |s: &mut CompanionState| {
                     s.cfg_snapshot.network_health_monitoring = !s.cfg_snapshot.network_health_monitoring;
                     s.commit_config(true);
+                    s.refresh_network_badge();
                 },
                 k,
             ))
@@ -394,6 +384,7 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
                     s.cfg_snapshot.voice.contextual_correction =
                         !s.cfg_snapshot.voice.contextual_correction;
                     s.commit_config(true);
+                    if let Some(deps) = &s.deps { deps.voice.reload(s.cfg_snapshot.voice.clone()); }
                 },
                 k,
             ))

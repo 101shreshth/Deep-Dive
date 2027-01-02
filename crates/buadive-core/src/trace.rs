@@ -876,6 +876,10 @@ impl TraceStore {
         if let Some(ref path) = self.history_path {
             let _ = std::fs::remove_file(path);
         }
+        // The log of the last task holds the request and what was on screen.
+        if let Some(path) = self.trace_file() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<(String, TraceEvent)> {
@@ -962,16 +966,17 @@ impl TraceStore {
         log_dir.join("latest-trace.md")
     }
 
+    /// Tests never touch the real log.
+    fn trace_file(&self) -> Option<std::path::PathBuf> {
+        #[cfg(test)]
+        return self.test_log.as_ref().map(|log| log.dir.join("latest-trace.md"));
+        #[cfg(not(test))]
+        Some(Self::latest_trace_path())
+    }
+
     fn write_latest_trace(&self, chunk: &str, append: bool) -> std::io::Result<()> {
         use std::io::Write;
-        #[cfg(test)]
-        let Some(log) = &self.test_log else {
-            return Ok(());
-        };
-        #[cfg(test)]
-        let path = log.dir.join("latest-trace.md");
-        #[cfg(not(test))]
-        let path = Self::latest_trace_path();
+        let Some(path) = self.trace_file() else { return Ok(()) };
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
@@ -980,7 +985,7 @@ impl TraceStore {
             .open(path)?;
         file.write_all(chunk.as_bytes())?;
         #[cfg(test)]
-        log.bytes_written.fetch_add(chunk.len(), Ordering::Relaxed);
+        if let Some(log) = &self.test_log { log.bytes_written.fetch_add(chunk.len(), Ordering::Relaxed); }
         Ok(())
     }
 
@@ -1406,6 +1411,20 @@ fn a_remark_for_someone_else_leaves_no_record() {
     assert!(store.get_run(&alone).is_none());
     assert!(!std::fs::read_to_string(&path).unwrap().contains("dinner"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn clearing_history_also_removes_the_log_of_the_last_task() {
+    let dir = std::env::temp_dir().join(format!("buadive-trace-clear-{}", Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let log = Arc::new(TestTraceLog { dir: dir.clone(), bytes_written: AtomicUsize::new(0) });
+    let store = TraceStore { test_log: Some(log), ..TraceStore::new() };
+    let id = store.start_run(RunTrace::new("Open my bank statement", "codex", "gpt-6-luna", "low"));
+    store.push_event(&id, TraceEvent::new(0, TraceEventKind::RunStarted, "Started", "Open my bank statement"));
+    assert!(dir.join("latest-trace.md").is_file());
+    store.clear();
+    assert!(store.runs().is_empty() && !dir.join("latest-trace.md").exists());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
