@@ -2367,7 +2367,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                 let mut last_meter = (0u8, String::new(), false, false);
                 let notch_visibility = || {
                     let cfg = pulse_deps.config.read();
-                    (cfg.hide_notch, cfg.speech_only_notch)
+                    (cfg.hide_notch, cfg.speech_only_notch, cfg.voice.speaker_filter_enabled)
                 };
                 let mut notch_hidden = notch_visibility();
                 loop {
@@ -2389,16 +2389,17 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                     // The status text and load count too: a reload can end in the same state it started in,
                     // and leaving either out left the UI on "Checking speech files…" (#97).
                     let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.monitoring, pulse_voice.muted, pulse_voice.last_error.clone(),
-                        pulse_voice.backend_label.clone(), pulse_voice.revision);
+                        pulse_voice.backend_label.clone(), pulse_voice.revision, pulse_voice.filtered.as_ref().map(|(at, _)| *at));
                     let voice_changed = voice_state.as_ref() != Some(&next);
                     if voice_changed { crate::notch::wake(); }
                     voice_state = Some(next);
-                    // Voice can change this setting. Without this, the next save here would undo it.
+                    // Voice and the pill can change these settings. Without this, the next save here would undo it.
                     let hidden = notch_visibility();
                     if std::mem::replace(&mut notch_hidden, hidden) != hidden {
                         pulse_handle.update(move |s, _| {
                             s.cfg_snapshot.hide_notch = hidden.0;
                             s.cfg_snapshot.speech_only_notch = hidden.1;
+                            s.cfg_snapshot.voice.speaker_filter_enabled = hidden.2;
                         });
                     }
                     let needs_pulse = {

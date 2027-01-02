@@ -1,5 +1,10 @@
 # Deep Dive release history
 
+## [v6.4.1](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.4.1) · 2 January 2027
+
+- When **Filter other voices** ignores what you said, the pill now says "Ignored: didn't sound like you" and shows the words. They used to appear on screen and then vanish, as if Deep Dive had heard you and done nothing. "Hey Dive" says so too.
+- The message has a **Turn off filter** button. It works at once, without loading the speech model again.
+
 ## [v6.4.0](https://github.com/101shreshth/Deep-Dive/releases/tag/v6.4.0) · 2 January 2027
 
 Faster tasks:

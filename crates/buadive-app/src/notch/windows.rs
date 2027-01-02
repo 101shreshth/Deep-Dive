@@ -156,7 +156,7 @@ fn start_drag(hwnd: HWND, click: (i32, i32)) {
         if GetWindowRect(hwnd, &mut r).is_err() || GetCursorPos(&mut p).is_err() { return; }
         let reply = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
         let button = state_slot().lock().as_ref().is_some_and(|st| st.expanded
-            && matches!(hit_test_expanded(st, click.0, click.1), NotchHit::Mic | NotchHit::Stop | NotchHit::HideOutput));
+            && matches!(hit_test_expanded(st, click.0, click.1), NotchHit::Mic | NotchHit::Stop | NotchHit::HideOutput | NotchHit::TurnOffFilter));
         if button {
             handle_notch_click(hwnd, click.0, click.1);
             return;
