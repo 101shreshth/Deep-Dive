@@ -55,6 +55,9 @@ const EXPAND_PAD_TOP: f32 = 4.0;
 const EXPAND_LINE_H: f32 = 15.5;
 const EXPAND_PAD_BOT: f32 = 10.0;
 const MAX_EXPAND_LINES: usize = 7;
+/// How long the pill says that the voice filter ignored someone.
+const FILTER_NOTICE: Duration = Duration::from_secs(8);
+const FILTER_NOTICE_H: f32 = 32.;
 
 
 static LENS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -110,6 +113,8 @@ struct NotchRows<'a> {
     seconds: f32,
     speech: &'a str,
     partial: &'a str,
+    /// The words that "Filter other voices" just ignored.
+    filtered: Option<&'a str>,
     thinking: &'a str,
     tools: &'a str,
     tool_history: &'a [String],
@@ -157,6 +162,7 @@ enum NotchHit {
     Stop,
     TypeBox,
     HideOutput,
+    TurnOffFilter,
     ReplyPage(usize),
     ToggleMode,
 }
@@ -535,6 +541,21 @@ fn reply_height(lines: &[String]) -> f32 {
     (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT + nav).max(34.0)
 }
 
+/// The words the voice filter ignored, while the pill still says so.
+fn filter_notice(voice: &buadive_voice::VoiceUiState) -> Option<&str> {
+    voice.filtered.as_ref().filter(|(at, _)| at.elapsed() < FILTER_NOTICE).map(|(_, words)| words.as_str())
+}
+
+fn filter_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
+    let (_, y0, x1, y1) = compact_hide_button_bounds(lw);
+    (x1 - 96., y0, x1, y1)
+}
+
+fn hits_filter_button(lw: f32, x: f32, y: f32) -> bool {
+    let (x0, y0, x1, y1) = filter_button_bounds(lw);
+    (x0 - 4. ..=x1 + 4.).contains(&x) && (y0 - 3. ..=y1 + 4.).contains(&y)
+}
+
 fn compact_hide_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
     // Clean subtle monochrome "Hide" pill tucked on top-right of the compact output drawer
     let x1 = lw - 10.0;
@@ -661,7 +682,11 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
     if compact {
         let lw = st.motion.width();
         let total_h = st.motion.height();
-        if compact_out && st.motion.drawer.value > 12.0 {
+        if filter_notice(&st.shared.voice.ui_state()).is_some() {
+            if st.motion.drawer.value > 12. && hits_filter_button(lw, lx, ly) {
+                return NotchHit::TurnOffFilter;
+            }
+        } else if compact_out && st.motion.drawer.value > 12.0 {
             let (hx0, hy0, hx1, hy1) = compact_hide_button_bounds(lw);
             if lx >= hx0 - 4.0 && lx <= hx1 + 4.0 && ly >= hy0 - 3.0 && ly <= hy1 + 4.0 {
                 return NotchHit::HideOutput;
@@ -703,7 +728,7 @@ fn update_hover(st: &mut NotchWindowState, client_x: i32, client_y: i32) {
     }
     let hit = hit_test_expanded(st, client_x, client_y);
     st.hovered_stop = hit == NotchHit::Stop;
-    st.hovered_hide = hit == NotchHit::HideOutput;
+    st.hovered_hide = matches!(hit, NotchHit::HideOutput | NotchHit::TurnOffFilter);
     st.hovered_row = (hit == NotchHit::ToggleMode).then_some(0);
 }
 
@@ -795,6 +820,18 @@ fn notch_button(hwnd: Window, phase: ButtonPhase, x: i32, y: i32) {
         }
         NotchHit::ReplyPage(page) => {
             st.output_page = page;
+            drop(guard);
+            render_and_present(hwnd);
+        }
+        NotchHit::TurnOffFilter => {
+            {
+                let mut cfg = st.shared.config.write();
+                cfg.voice.speaker_filter_enabled = false;
+                let _ = cfg.save();
+            }
+            st.shared.voice.accept_everyone();
+            st.hovered_hide = false;
+            start_animation(hwnd, st);
             drop(guard);
             render_and_present(hwnd);
         }
@@ -910,7 +947,7 @@ pub(super) fn handle_notch_kill_focus(hwnd: Window) {
 #[test]
 fn release_requires_a_matching_press_and_controls_fire_once() {
     use ButtonPhase::*;
-    use NotchHit::{Idle, ToggleMode, Stop, HideOutput};
+    use NotchHit::{Idle, ToggleMode, Stop, HideOutput, TurnOffFilter};
     let mut origin = None;
     for target in [Idle, ToggleMode] {
         assert_eq!(press_action(&mut origin, Down, target), NotchHit::None);
@@ -925,7 +962,7 @@ fn release_requires_a_matching_press_and_controls_fire_once() {
         press_action(&mut origin, Cancel, target);
         assert_eq!(press_action(&mut origin, Up, target), NotchHit::None);
     }
-    for control in [Stop, HideOutput] {
+    for control in [Stop, HideOutput, TurnOffFilter] {
         assert_eq!(press_action(&mut origin, Down, control), control);
         assert_eq!(press_action(&mut origin, Up, control), NotchHit::None);
     }
@@ -1049,7 +1086,9 @@ fn tick_notch_animation(hwnd: Window) {
             st.output_page = st.output_page.min(st.reply_lines.len().div_ceil(REPLY_PAGE_LINES).saturating_sub(1));
         }
         let output_active = compact_output_visible;
-        let compact = is_effective_compact(st, live.running, listening, output_active, cli_booting);
+        let filtered = filter_notice(&voice);
+        // Only the compact pill has a drawer for the notice and its button.
+        let compact = filtered.is_some() || is_effective_compact(st, live.running, listening, output_active, cli_booting);
         #[cfg(target_os = "linux")]
         let speaking = listening && voice.last_voice_frame.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
         #[cfg(not(target_os = "linux"))]
@@ -1059,7 +1098,7 @@ fn tick_notch_animation(hwnd: Window) {
                 || st.wave.iter().any(|&v| v > 0.18));
         let mic_feedback = st.mic_until.is_some_and(|end| Instant::now() < end);
         let typing = st.typing_active || !st.draft.is_empty();
-        st.expanded = typing || mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
+        st.expanded = typing || filtered.is_some() || mic_feedback || listening || live.running || output_active || cli_booting || st.expanded_row.is_some();
         let speech_str = resolve_speech_text(&voice, &live, st.stop_flash_until, lang);
         let rows = NotchRows {
             lang,
@@ -1076,8 +1115,9 @@ fn tick_notch_animation(hwnd: Window) {
             output_page: st.output_page,
             reading_aloud: st.shared.voice.speech_guard().is_speaking(),
             monitoring: voice.monitoring,
-            show_compact_output: compact && compact_output_visible,
+            show_compact_output: compact && compact_output_visible && filtered.is_none(),
             partial: voice.partial_transcript.trim(),
+            filtered,
             network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
             cli_startup: cli_startup.as_deref(),
             speaking,
@@ -1089,6 +1129,8 @@ fn tick_notch_animation(hwnd: Window) {
         };
         let target_extra = if !st.expanded {
             0.0
+        } else if filtered.is_some() {
+            FILTER_NOTICE_H
         } else if compact {
             reply_height(&st.reply_lines)
         } else {
@@ -1110,7 +1152,7 @@ fn tick_notch_animation(hwnd: Window) {
         }
 
         if settled && lift_settled {
-            let keep_ticking = st.typing_active || mic_feedback || live.running
+            let keep_ticking = st.typing_active || filtered.is_some() || mic_feedback || live.running
                 || listening
                 || cli_booting
                 || st.stop_flash_until.is_some_and(|u| Instant::now() < u);
@@ -1157,8 +1199,9 @@ fn flash_strength(since_start: f32, since_last: f32) -> f32 {
 
 fn notch_hidden(st: &NotchWindowState) -> bool {
     let cfg = st.shared.config.read();
-    cfg.hide_notch || (cfg.speech_only_notch && !(st.shared.voice.is_listening()
-        && (cfg.hotkeys.hold_to_talk || st.shared.voice.ui_state().last_voice_frame
+    let voice = st.shared.voice.ui_state();
+    cfg.hide_notch || (cfg.speech_only_notch && filter_notice(&voice).is_none() && !(st.shared.voice.is_listening()
+        && (cfg.hotkeys.hold_to_talk || voice.last_voice_frame
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(900)))))
 }
 
@@ -1204,6 +1247,7 @@ fn render_and_present(hwnd: Window) {
         live.output_updated_at,
         st.dismissed_output_at,
     );
+    let filtered = filter_notice(&voice);
     let compact = st.motion.shows_compact();
     #[cfg(target_os = "linux")]
     let speaking = listening && voice.last_voice_frame.is_some_and(|t| t.elapsed() < Duration::from_millis(250));
@@ -1238,8 +1282,9 @@ fn render_and_present(hwnd: Window) {
         output_page: st.output_page,
         reading_aloud: st.shared.voice.speech_guard().is_speaking(),
         monitoring: voice.monitoring,
-        show_compact_output: compact && compact_output_visible,
+        show_compact_output: compact && compact_output_visible && filtered.is_none(),
         partial: voice.partial_transcript.trim(),
+        filtered,
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
         cli_startup: cli_startup.as_deref(),
         speaking,
@@ -1289,6 +1334,9 @@ fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, Cow<'a, 
     // over any background warm-up so the user sees live progress immediately.
     if let Some(net) = rows.network_badge.filter(|s| s.starts_with("Offline - retrying")) {
         return (CompactPhase::NetworkAlert, Cow::Borrowed(net), String::new());
+    }
+    if rows.filtered.is_some() {
+        return (CompactPhase::NetworkAlert, Cow::Borrowed(tr(lang, "Ignored: didn't sound like you")), String::new());
     }
     if rows.running {
         return match rows.activity {
@@ -1450,6 +1498,40 @@ fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, mic: Mic)
     if let Some(p) = path.finish() {
         let stroke = Stroke { width: 1.45, line_cap: LineCap::Round, ..Stroke::default() };
         frame.stroke_path(&p, &paint, &stroke, tr, None);
+    }
+}
+
+/// What the voice filter ignored, next to a button that turns the filter off.
+#[allow(clippy::too_many_arguments)]
+fn paint_filter_notice(
+    frame: &mut Pixmap, lw: f32, scale: f32, words: &str, lang: UiLanguage, hovered: bool, opacity: f32,
+    regular: Option<&Font>, bold: Option<&Font>,
+) {
+    let mut paint = Paint::default();
+    let transform = Transform::from_scale(scale, scale);
+    let (x0, y0, x1, y1) = filter_button_bounds(lw);
+    let baseline = (((y0 + y1) * 0.5 + 3.6) * scale) as i32;
+    paint.set_color(Color::from_rgba8(255, 255, 255, (24. * opacity) as u8));
+    if let Some(line) = rounded_rect(14., COMPACT_H as f32, lw - 28., 1., 0.5) {
+        frame.fill_path(&line, &paint, FillRule::Winding, transform, None);
+    }
+    let (r, g, b) = if hovered { (58, 58, 64) } else { (30, 30, 34) };
+    paint.set_color(Color::from_rgba8(r, g, b, (255. * opacity) as u8));
+    if let Some(button) = rounded_rect(x0, y0, x1 - x0, y1 - y0, 6.) {
+        frame.fill_path(&button, &paint, FillRule::Winding, transform, None);
+    }
+    if let Some(font) = bold.or(regular) {
+        let px = 10.2 * scale;
+        let label = truncate_head(tr(lang, "Turn off filter"), font, px, (x1 - x0 - 8.) * scale);
+        let width = buadive_cursor::typography::measure_text(&label, px, Some(font));
+        let colour = if hovered { (250, 250, 252) } else { (186, 186, 194) };
+        draw_text(frame, font, &label, px, ((x0 + x1) * 0.5 * scale - width * 0.5) as i32, baseline, scale_rgb(colour, opacity));
+    }
+    if let Some(font) = regular.or(bold) {
+        let px = 11.8 * scale;
+        let words = if words.is_empty() { tr(lang, "Voice filter is on") } else { words };
+        let shown = truncate_head(words, font, px, (x0 - 26.) * scale);
+        draw_text(frame, font, &shown, px, (16. * scale) as i32, baseline, scale_rgb((236, 236, 240), opacity));
     }
 }
 
@@ -1766,6 +1848,11 @@ fn paint_compact_notch(
                 );
             }
         }
+    }
+
+    if let Some(words) = rows.filtered.filter(|_| extra_h > 10.) {
+        paint_filter_notice(&mut frame, lw, scale, words, rows.lang, hovered_hide,
+            ((extra_h - 10.) / 18.).clamp(0., 1.) * alpha_f, regular, bold);
     }
 
     // Expandable & Hideable Agent Output Drawer right below the compact bar!
@@ -2395,6 +2482,7 @@ fn sample_rows() -> NotchRows<'static> {
         monitoring: false,
         show_compact_output: false,
         partial: "",
+        filtered: None,
         network_badge: None,
         cli_startup: None,
         speaking: false,
@@ -2474,6 +2562,38 @@ fn compact_notch_prioritizes_cli_startup_speaking_and_active_phases() {
     };
     let (p, lbl, sub) = resolve_compact_phase(&zh_cli);
     assert!(p == CompactPhase::StartingCli && lbl == "正在启动 agy acp…" && sub == "首次启动");
+}
+
+#[test]
+fn the_pill_says_when_the_voice_filter_ignored_someone() {
+    let mut voice = buadive_voice::VoiceUiState::default();
+    assert_eq!(filter_notice(&voice), None);
+    voice.filtered = Some((Instant::now(), "Open my list.".into()));
+    assert_eq!(filter_notice(&voice), Some("Open my list."));
+    voice.filtered = Instant::now().checked_sub(FILTER_NOTICE).map(|at| (at, "Open my list.".into()));
+    assert_eq!(filter_notice(&voice), None, "the notice goes away by itself");
+
+    let ignored = NotchRows { filtered: Some("Open my list."), ..sample_rows() };
+    for rows in [NotchRows { listening: true, ..ignored }, NotchRows { running: true, activity: Activity::Acting, ..ignored },
+        NotchRows { listening: false, monitoring: true, filtered: Some(""), ..ignored }] {
+        assert_eq!(resolve_compact_phase(&rows).1, "Ignored: didn't sound like you");
+    }
+    let offline = NotchRows { running: true, network_badge: Some("Offline - retrying 1/3"), ..ignored };
+    assert_eq!(resolve_compact_phase(&offline).1, "Offline - retrying 1/3");
+
+    // The button never covers the microphone or Stop above it, and fits the drawer.
+    let (x0, y0, x1, y1) = filter_button_bounds(COMPACT_W as f32);
+    assert!(y0 > COMPACT_H as f32 && y1 < COMPACT_H as f32 + FILTER_NOTICE_H && x0 > 100. && x1 < COMPACT_W as f32);
+    let lw = COMPACT_W as f32;
+    assert!(hits_filter_button(lw, (x0 + x1) * 0.5, (y0 + y1) * 0.5));
+    assert!(!hits_filter_button(lw, 60., (y0 + y1) * 0.5), "the words are not the button");
+    let (mx, my) = mic_centre(true, lw, COMPACT_H as f32 * 0.5);
+    assert!(!hits_filter_button(lw, mx, my) && !hits_filter_button(lw, lw - 20., my));
+    for lang in [UiLanguage::ChineseSimplified, UiLanguage::Bengali, UiLanguage::Turkish] {
+        for key in ["Ignored: didn't sound like you", "Turn off filter", "Voice filter is on"] {
+            assert_ne!(tr(lang, key), key, "{key}");
+        }
+    }
 }
 
 #[test]
@@ -2735,6 +2855,7 @@ pub fn preview(path: &str) -> Result<()> {
         monitoring: false,
         show_compact_output: false,
         partial: "",
+        filtered: None,
         network_badge: None,
         cli_startup: None,
         speaking: false,
@@ -2840,6 +2961,8 @@ pub fn preview(path: &str) -> Result<()> {
             },
             0.0,
         ),
+        ("compact-filtered", NotchRows { compact: true, output: "", filtered: Some("Open my calendar."), ..rows }, FILTER_NOTICE_H),
+        ("compact-filtered-standby", NotchRows { compact: true, listening: false, monitoring: true, output: "", filtered: Some(""), ..rows }, FILTER_NOTICE_H),
         ("compact-muted", NotchRows { compact: true, listening: false, output: "", ..rows }, 0.0),
         ("compact-standby", NotchRows { compact: true, listening: false, monitoring: true, output: "", ..rows }, 0.0),
         (

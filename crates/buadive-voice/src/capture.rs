@@ -37,6 +37,9 @@ pub struct VoiceUiState {
     pub backend_label: String,
     pub partial_transcript: String,
     pub last_heard: String,
+    /// When "Filter other voices" last ignored someone, and the words. Empty words came from standby,
+    /// which shows none. Newer speech clears it.
+    pub filtered: Option<(Instant, String)>,
     /// Only actual VAD frames refresh the indicator, never background RMS.
     pub last_voice_frame: Option<Instant>,
     pub rms_level: f32,
@@ -53,6 +56,7 @@ enum VoiceCmd {
     StopListening,
     FinishListening,
     SetDevice(Option<String>),
+    AcceptEveryone,
     Shutdown,
 }
 
@@ -386,7 +390,15 @@ impl VoiceEngine {
 
     pub fn reload(&self, config: VoiceConfig) {
         self.mute.set_wake_word(config.wake_on_hey_dive, self.is_listening());
+        self.ui_state.write().filtered = None;
         let _ = self.tx.send(VoiceCmd::Reload(config));
+    }
+
+    /// Turns the voice filter off at once. A reload would also load the speech model again and miss
+    /// what is said meanwhile. The caller saves the setting.
+    pub fn accept_everyone(&self) {
+        self.ui_state.write().filtered = None;
+        let _ = self.tx.send(VoiceCmd::AcceptEveryone);
     }
 
     /// Open the mic only for local interruption keywords while playing a reply.
@@ -850,6 +862,7 @@ fn run_with_config(
                 }
             }
             Ok(VoiceCmd::MonitorFeedback) => {}
+            Ok(VoiceCmd::AcceptEveryone) => speaker_verifier.set_enabled(false),
             Ok(VoiceCmd::StartListening) => {
                 // A newer mute may already have overtaken this queued start.
                 if !listening_flag.load(Ordering::SeqCst) { continue; }
@@ -1109,6 +1122,7 @@ fn run_continuous_listening(
             match c {
                 VoiceCmd::Reload(cfg) => return Ok(ListenExit::Reload(cfg)),
                 VoiceCmd::MonitorFeedback => {}
+                VoiceCmd::AcceptEveryone => speaker_verifier.set_enabled(false),
                 VoiceCmd::Shutdown => {
                     switch_now = true;
                     exit_reason = ListenExit::Shutdown;
@@ -1271,7 +1285,11 @@ fn run_continuous_listening(
                     let previous = std::mem::take(&mut last_partial);
                     last_partial = trimmed.to_string();
                     #[cfg(not(target_os = "linux"))]
-                    { ui.write().partial_transcript = last_partial.clone(); }
+                    {
+                        let mut state = ui.write();
+                        state.partial_transcript = last_partial.clone();
+                        state.filtered = None;
+                    }
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
@@ -1497,7 +1515,9 @@ fn run_continuous_listening(
                         MonitorAction::Silence
                     } else {
                         monitor_action(&chosen_raw, may_wake, || {
-                            speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture()
+                            let accepted = speaker_verifier.verify(&utterance_pcm, false).should_accept_for_capture();
+                            ui.write().filtered = (!accepted).then(|| (Instant::now(), String::new()));
+                            accepted
                         })
                     };
                     chosen_raw.clear();
@@ -1562,7 +1582,13 @@ fn run_continuous_listening(
                             echo
                         );
                         let mut st = ui.write();
-                        st.last_heard = chosen.clone();
+                        if echo || spk.should_accept_for_capture() {
+                            st.last_heard = chosen.clone();
+                            st.filtered = None;
+                        } else {
+                            // Say so. The words were already on screen, so silence looked like a fault.
+                            st.filtered = Some((Instant::now(), chosen.clone()));
+                        }
                         st.partial_transcript.clear();
                     }
                     if is_stop {

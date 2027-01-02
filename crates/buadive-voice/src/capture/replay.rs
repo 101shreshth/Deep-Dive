@@ -377,3 +377,48 @@ fn spoken_controls_loopback() -> Result<()> {
     }
     Ok(())
 }
+
+/// "Filter other voices" shows the words first, so it has to say when it then ignores them.
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn a_filtered_voice_is_reported_loopback() -> Result<()> {
+    let cfg = voice();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    // The opposite of this voice, so that nothing it says can match.
+    let mut verifier = SpeakerVerifier::new(true, 0.72, None);
+    verifier.enroll_sample("Someone else", &audio("Hello, this is my voice.")?)?;
+    let mut stranger = verifier.profile().unwrap().clone();
+    stranger.embedding.iter_mut().for_each(|x| *x = -*x);
+    let mut verifier = SpeakerVerifier::new(true, 0.72, Some(stranger));
+    let ui = Arc::new(RwLock::new(VoiceUiState::default()));
+    for (phrase, listening, turn_off, words) in [
+        ("Open the settings page.", true, false, Some("open the settings page")),
+        ("Hey Dive, what does this mean?", false, false, Some("")),
+        ("Open the settings page.", true, true, None),
+    ] {
+        let hub = SteeringHub::new();
+        let mut events = hub.subscribe();
+        let active = Arc::new(AtomicBool::new(listening));
+        let (sound, pcm) = mpsc::channel();
+        for block in audio(phrase)?.chunks(512) { sound.send(block.to_vec())?; }
+        drop(sound);
+        let (send, commands) = mpsc::channel();
+        if turn_off { send.send(VoiceCmd::AcceptEveryone)?; }
+        stt.reset();
+        vad.reset();
+        run_continuous_listening(
+            &mut stt, &mut IncrementalWordSteerer::new(3), &mut vad, &hub, &ui, &active, &MuteState::default(),
+            &Arc::new(AtomicBool::new(false)), &Arc::new(RwLock::new(String::new())), &commands, &mut None, true, &pcm,
+            false, &ContextSpeechCorrector::new(), &mut verifier, &SpeechFeedbackGuard::new(VoiceFeedbackMode::Silent),
+        )?;
+        let sent = std::iter::from_fn(|| events.try_recv().ok()).any(|e| e.is_user_intent());
+        let state = ui.read().clone();
+        println!("[FILTER] {phrase:?} listening={listening} filter off={turn_off}: sent {sent}, ignored {:?}", state.filtered);
+        assert_eq!(sent, words.is_none(), "{phrase}");
+        assert_eq!(state.filtered.map(|(_, t)| t.trim_end_matches('.').to_lowercase()).as_deref(), words, "{phrase}");
+        assert_eq!(active.load(Ordering::SeqCst), listening, "an ignored voice never opens the microphone");
+    }
+    assert_eq!(ui.read().last_heard.trim_end_matches('.').to_lowercase(), "open the settings page");
+    Ok(())
+}
