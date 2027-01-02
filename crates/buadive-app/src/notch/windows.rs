@@ -16,7 +16,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsWindow, IsWindowVisible, KillTimer,
+    DispatchMessageW, GetCursorPos, GetMessageTime, GetMessageW, GetSystemMetrics, IsWindow, IsWindowVisible, KillTimer,
     LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
     TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
@@ -39,23 +39,60 @@ const TIMER_POINTER_ID: usize = 3;
 const TIMER_DRAG: usize = 7;
 const RESET_POSITIONS: u32 = WM_APP + 21;
 const TIMER_HOLD_ID: usize = 4;
-static HELD_CHORD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-fn chord_down(chord: u32, down: impl Fn(i32) -> bool) -> bool {
-    let mods = chord & 0xffff;
-    down((chord >> 16) as i32)
-        && (mods & MOD_CONTROL.0 == 0 || down(0x11))
-        && (mods & MOD_SHIFT.0 == 0 || down(0x10))
-        && (mods & MOD_ALT.0 == 0 || down(0x12))
+/// A shorter press is a tap, which keeps the microphone open until the next one.
+const TAP_MS: u32 = 300;
+/// The key must stay up this long. People let go during their last word, and keys that Deep Dive
+/// presses for a task can lift the held one for a moment.
+const RELEASE_MS: u32 = 120;
+
+/// The held shortcut. Times are those of the window messages.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    key: i32,
+    pressed: u32,
+    /// The microphone was open before, so even a tap closes it.
+    was_open: bool,
+    up: Option<u32>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Released { KeepListening, Finish }
+
+impl Hold {
+    /// Only the main key counts. Alt and Shift often come up first.
+    fn poll(&mut self, now: u32, down: bool) -> Option<Released> {
+        if down {
+            self.up = None;
+            return None;
+        }
+        let up = *self.up.get_or_insert(now);
+        if now.wrapping_sub(up) < RELEASE_MS { return None; }
+        let tapped = up.wrapping_sub(self.pressed) < TAP_MS;
+        Some(if tapped && !self.was_open { Released::KeepListening } else { Released::Finish })
+    }
 }
 
 #[test]
-fn releasing_any_required_key_finishes_a_hold() {
-    let chord = (0x20 << 16) | MOD_ALT.0 | MOD_SHIFT.0;
-    for released in [0x20, 0x12, 0x10] {
-        assert!(!chord_down(chord, |vk| vk != released));
-    }
-    assert!(chord_down(chord, |vk| vk != 0x11));
+fn a_hold_ends_with_its_main_key_and_a_tap_stays_open() {
+    let press = |was_open| Hold { key: 0x20, pressed: u32::MAX - 100, was_open, up: None };
+    let at = |ms: u32| (u32::MAX - 100).wrapping_add(ms);
+    // Held for two seconds. A key that is up for only a moment changes nothing.
+    let mut hold = press(false);
+    assert_eq!(hold.poll(at(16), true), None);
+    assert_eq!(hold.poll(at(900), false), None);
+    assert_eq!(hold.poll(at(940), true), None);
+    assert_eq!(hold.poll(at(2000), false), None);
+    assert_eq!(hold.poll(at(2100), false), None);
+    assert_eq!(hold.poll(at(2120), false), Some(Released::Finish));
+    // Tapped, or Windows hides the key because an administrator's window is in front.
+    let mut tap = press(false);
+    assert_eq!(tap.poll(at(16), false), None);
+    assert_eq!(tap.poll(at(140), false), Some(Released::KeepListening));
+    // The next tap closes the microphone.
+    let mut again = press(true);
+    assert_eq!(again.poll(at(90), false), None);
+    assert_eq!(again.poll(at(220), false), Some(Released::Finish));
 }
 const TRAY_ICON_ID: u32 = 0xBD02;
 const WM_TRAY_ICON: u32 = WM_APP + 17;
@@ -101,6 +138,7 @@ pub fn wake() {
 thread_local! {
     static DISPLAY: std::cell::Cell<Option<(i32, i32, i32, i32)>> = const { std::cell::Cell::new(None) };
     static PINS: std::cell::Cell<Pins> = std::cell::Cell::new(Pins::default());
+    static HOLD: std::cell::Cell<Option<Hold>> = const { std::cell::Cell::new(None) };
     static DRAG: std::cell::Cell<Option<Drag>> = const { std::cell::Cell::new(None) };
 }
 
@@ -316,25 +354,9 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         // Exclude the Dynamic Notch from desktop screenshots sent to AI models.
         let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
-        let (hotkey_str, lens_hotkey_str) = {
-            let c = shared.config.read();
-            (c.hotkeys.toggle_notch.clone(), c.hotkeys.dive_lens.clone())
-        };
-        if let Ok((mods, vk)) = parse_hotkey(&hotkey_str) {
-            if RegisterHotKey(hwnd, HOTKEY_TOGGLE_ID, mods | MOD_NOREPEAT, vk).is_ok() {
-                ACTIVE_KEY.store(HOTKEY_TOGGLE_ID, Ordering::Release);
-            } else {
-                tracing::warn!(
-                    "Shortcut {hotkey_str} unavailable. Click the notch or change it in Controls."
-                );
-            }
-        }
-        if let Ok((mods, vk)) = parse_hotkey(&lens_hotkey_str) {
-            if RegisterHotKey(hwnd, HOTKEY_LENS_ID, mods | MOD_NOREPEAT, vk).is_ok() {
-                LENS_KEY_ACTIVE.store(true, Ordering::Release);
-            } else {
-                tracing::debug!("Dive Lens shortcut {lens_hotkey_str} unavailable.");
-            }
+        register_shortcuts(hwnd, &shared.config.read().hotkeys);
+        if !registered() {
+            tracing::warn!("The microphone shortcut is taken. Trying again until it is free.");
         }
 
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, init_x, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
@@ -494,17 +516,14 @@ unsafe extern "system" fn notch_wnd_proc(
                 let hold = state_slot().lock().as_ref()
                     .is_some_and(|st| st.shared.config.read().hotkeys.hold_to_talk);
                 if hold {
-                    // WM_HOTKEY carries the actual modifiers and VK. Only check
-                    // release while held, including when the notch is hidden.
-                    if HELD_CHORD.load(Ordering::Relaxed) == 0
-                        && unsafe { SetTimer(hwnd, TIMER_HOLD_ID, 16, None) } != 0
-                    {
-                        HELD_CHORD.store(lparam.0 as u32, Ordering::Relaxed);
+                    // Only check for the release while the key is held, including when the notch is hidden.
+                    if HOLD.get().is_none() && unsafe { SetTimer(hwnd, TIMER_HOLD_ID, 16, None) } != 0 {
                         if let Some(st) = state_slot().lock().as_mut() {
-                            if !st.shared.voice.is_listening() {
-                                st.shared.voice.hold_to_talk();
-                                st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
-                            }
+                            let was_open = st.shared.voice.hold_to_talk();
+                            HOLD.set(Some(Hold {
+                                key: (lparam.0 as u32 >> 16) as i32, pressed: unsafe { GetMessageTime() } as u32, was_open, up: None,
+                            }));
+                            st.shared.hub.send(buadive_core::SteerEvent::prepare_session(""));
                             start_animation(hwnd, st);
                         }
                     }
@@ -655,21 +674,28 @@ unsafe extern "system" fn notch_wnd_proc(
             if wparam.0 == TIMER_DRAG {
                 track_drag(hwnd, false, false);
             } else if wparam.0 == TIMER_HOLD_ID {
-                let chord = HELD_CHORD.load(Ordering::Relaxed);
-                if chord != 0 && !chord_down(chord, |vk| unsafe { GetAsyncKeyState(vk) < 0 }) {
-                    HELD_CHORD.store(0, Ordering::Relaxed);
-                    let _ = unsafe { KillTimer(hwnd, TIMER_HOLD_ID) };
-                    if let Some(st) = state_slot().lock().as_mut() {
+                let mut hold = HOLD.get();
+                let released = hold.as_mut().and_then(|h| {
+                    h.poll(unsafe { GetMessageTime() } as u32, unsafe { GetAsyncKeyState(h.key) } < 0)
+                });
+                HOLD.set(hold.filter(|_| released.is_none()));
+                if HOLD.get().is_none() { let _ = unsafe { KillTimer(hwnd, TIMER_HOLD_ID) }; }
+                if let (Some(released), Some(st)) = (released, state_slot().lock().as_mut()) {
+                    if released == Released::KeepListening {
+                        st.shared.voice.keep_listening();
+                        st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
+                    } else {
                         st.shared.voice.finish_listening();
                         st.mic_until = None;
-                        start_animation(hwnd, st);
                     }
+                    start_animation(hwnd, st);
                 }
             } else if wparam.0 == TIMER_ANIM_ID {
                 tick_notch_animation(hwnd);
             } else if wparam.0 == TIMER_POINTER_ID {
                 check_pointer(hwnd);
             } else if wparam.0 == TIMER_KEEPALIVE_ID {
+                retry_shortcuts(hwnd);
                 keep_notch_always_on_top(hwnd, false);
             }
             LRESULT(0)
@@ -688,6 +714,11 @@ unsafe extern "system" fn notch_wnd_proc(
 
 pub(super) fn hide(hwnd: Window) {
     sync_visibility(hwnd, true);
+}
+
+/// Whether the shortcut is being held right now.
+pub(super) fn holding() -> bool {
+    HOLD.get().is_some()
 }
 
 /// Shows or hides the notch window and returns whether that changed anything. The window itself
@@ -944,6 +975,34 @@ fn parse_hotkey(spec: &str) -> Result<(HOT_KEY_MODIFIERS, u32)> {
     Ok((mods, key.ok_or_else(|| anyhow!("Add a key such as Space"))?))
 }
 
+/// Takes the shortcuts that are still missing. Another app, or the previous Deep Dive while it closes
+/// during an update, may hold them for a while.
+fn register_shortcuts(hwnd: HWND, keys: &buadive_core::HotkeyConfig) {
+    let take = |id, shortcut: &str| parse_hotkey(shortcut)
+        .is_ok_and(|(mods, vk)| unsafe { RegisterHotKey(hwnd, id, mods | MOD_NOREPEAT, vk) }.is_ok());
+    if !registered() && take(HOTKEY_TOGGLE_ID, &keys.toggle_notch) {
+        ACTIVE_KEY.store(HOTKEY_TOGGLE_ID, Ordering::Release);
+    }
+    if !LENS_KEY_ACTIVE.load(Ordering::Acquire) && take(HOTKEY_LENS_ID, &keys.dive_lens) {
+        LENS_KEY_ACTIVE.store(true, Ordering::Release);
+    }
+}
+
+fn retry_shortcuts(hwnd: HWND) {
+    if registered() && LENS_KEY_ACTIVE.load(Ordering::Acquire) { return; }
+    let mut guard = state_slot().lock();
+    let Some(st) = guard.as_mut() else { return };
+    register_shortcuts(hwnd, &st.shared.config.read().hotkeys);
+    let was_missing = st.shortcut_missing.is_some();
+    if registered() {
+        if was_missing { tracing::info!("The microphone shortcut is free again."); }
+        st.shortcut_missing = None;
+    } else if !was_missing {
+        st.shortcut_missing = Some(Instant::now());
+    }
+    if was_missing == registered() { start_animation(hwnd, st); }
+}
+
 pub fn registered() -> bool {
     ACTIVE_KEY.load(Ordering::Acquire) != 0
 }
@@ -968,6 +1027,27 @@ pub fn rebind(previous: &str, requested: &str) -> Result<()> {
         "Shortcut unavailable. Try a different combination."
     );
     Ok(())
+}
+
+/// Nothing is pressed. The test only asks Windows for an unusual combination twice.
+#[test]
+fn a_shortcut_that_was_taken_is_registered_once_it_is_free() {
+    let keys: buadive_core::HotkeyConfig = buadive_core::HotkeyConfig {
+        toggle_notch: "Ctrl+Alt+Shift+F11".into(), dive_lens: "Ctrl+Alt+Shift+F10".into(), ..AppConfig::default().hotkeys
+    };
+    let (mods, vk) = parse_hotkey(&keys.toggle_notch).unwrap();
+    unsafe {
+        let hwnd = CreateWindowExW(Default::default(), w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, None, None).unwrap();
+        RegisterHotKey(HWND::default(), 77, mods, vk).unwrap();
+        register_shortcuts(hwnd, &keys);
+        assert!(!registered());
+        UnregisterHotKey(HWND::default(), 77).unwrap();
+        register_shortcuts(hwnd, &keys);
+        assert!(registered());
+        let _ = UnregisterHotKey(hwnd, ACTIVE_KEY.swap(0, Ordering::AcqRel));
+        if LENS_KEY_ACTIVE.swap(false, Ordering::AcqRel) { let _ = UnregisterHotKey(hwnd, HOTKEY_LENS_ID); }
+        DestroyWindow(hwnd).unwrap();
+    }
 }
 
 #[test]

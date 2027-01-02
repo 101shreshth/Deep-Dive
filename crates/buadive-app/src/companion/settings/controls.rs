@@ -316,7 +316,11 @@ pub(super) fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let other = section_card(tr(lang, "Voice and memory"), col().w_full().gap(10.)
             .children(cfg!(any(windows, target_os = "macos")).then(|| toggle_row(
                 tr(lang, "Hold to talk"),
-                tr(lang, "Hold the microphone shortcut to speak. Release to finish without stopping the task."),
+                tr(lang, if cfg!(windows) {
+                    "Hold the microphone shortcut while you speak, or tap it to keep listening until the next tap. Your task continues either way."
+                } else {
+                    "Hold the microphone shortcut to speak. Release to finish without stopping the task."
+                }),
                 s.cfg_snapshot.hotkeys.hold_to_talk,
                 "sw-hold-to-talk",
                 |s: &mut CompanionState| {

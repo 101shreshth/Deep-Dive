@@ -1125,6 +1125,43 @@ impl TraceStore {
         let _ = snapshot;
     }
 
+    /// What an open microphone heard was not meant for the app, so leave no record of it. `previous` is
+    /// the goal and the result of the command before it in the same conversation.
+    pub fn forget_last_command(&self, run_id: &str, previous: Option<(&str, &str)>) {
+        let (kept, pending_persist) = {
+            let mut guard = self.inner.write();
+            let Some(index) = guard.iter().rposition(|r| r.run_id == run_id) else { return };
+            let run = &mut guard[index];
+            let start = run.events.iter().rposition(|e| e.kind == TraceEventKind::RunStarted).unwrap_or(0);
+            run.events.truncate(start);
+            run.command_count = run.command_count.saturating_sub(1);
+            let kept = match previous.filter(|_| !run.events.is_empty()) {
+                Some((goal, summary)) => {
+                    run.goal = goal.to_owned();
+                    run.summary = Some(summary.to_owned());
+                    run.success = Some(true);
+                    Some(run.clone())
+                }
+                None => {
+                    guard.remove(index);
+                    None
+                }
+            };
+            let pending_persist = self.history_path.is_some().then(|| (
+                self.history_generation.fetch_add(1, Ordering::SeqCst) + 1,
+                guard.iter().map(PersistedRun::from_trace).collect::<Vec<_>>(),
+            ));
+            (kept, pending_persist)
+        };
+        if let Some((generation, runs)) = pending_persist {
+            self.persist_if_current(generation, &runs);
+        }
+        #[cfg(not(test))]
+        let _ = self.write_latest_trace(&kept.map(|run| run.to_markdown()).unwrap_or_default(), false);
+        #[cfg(test)]
+        let _ = kept;
+    }
+
     pub fn runs(&self) -> Vec<RunTrace> {
         self.inner.read().clone()
     }
@@ -1344,6 +1381,31 @@ fn trace_store_caps_events_and_appends_1k_tool_results() {
     assert_eq!(run.events.len(), MAX_EVENTS_PER_RUN);
     assert_eq!(run.dropped_events, event_count - MAX_EVENTS_PER_RUN);
     assert!(run.to_markdown().contains("Compacted Older Events"));
+}
+
+#[test]
+fn a_remark_for_someone_else_leaves_no_record() {
+    let dir = std::env::temp_dir().join(format!("buadive-aside-test-{}", Uuid::new_v4()));
+    let path = dir.join("recent-runs.json");
+    let store = TraceStore::with_history_path(&path);
+    let begin = |id: &str, goal: &str| store.push_event(id, TraceEvent::new(0, TraceEventKind::RunStarted, "Run started", goal));
+    let id = store.start_run(RunTrace::new("Open my calendar", "claude", "test", "low"));
+    begin(&id, "Open my calendar");
+    store.finish_run(&id, true, "Opened it");
+    store.resume(&id, "Are we still on for dinner?").unwrap();
+    begin(&id, "Are we still on for dinner?");
+    store.finish_run(&id, true, "");
+    store.forget_last_command(&id, Some(("Open my calendar", "Opened it")));
+    let run = store.get_run(&id).unwrap();
+    assert_eq!((run.goal.as_str(), run.summary.as_deref(), run.command_count()), ("Open my calendar", Some("Opened it"), 1));
+
+    let alone = store.start_run(RunTrace::new("See you at dinner", "claude", "test", "low"));
+    begin(&alone, "See you at dinner");
+    store.finish_run(&alone, true, "");
+    store.forget_last_command(&alone, None);
+    assert!(store.get_run(&alone).is_none());
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("dinner"));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

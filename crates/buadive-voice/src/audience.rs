@@ -173,6 +173,95 @@ fn imperative(line: &str) -> bool {
     .any(|prefix| line.starts_with(prefix))
 }
 
+/// A microphone left open on Windows heard something that plainly tells a computer what to do, so it
+/// can start before the sentence ends. Anything vaguer waits until the model has judged all of it.
+pub(crate) fn clear_request(raw: &str) -> bool {
+    named(raw) || buadive_core::app_command::parse(raw).is_some()
+        || matches!(crate::steerer::classify_speech_signal(raw), buadive_core::SteerSignal::Stop
+            | buadive_core::SteerSignal::Hold | buadive_core::SteerSignal::DirectLocal)
+        || (imperative(&words(raw)) && !reported(raw))
+}
+
+/// The same microphone heard a whole sentence. Only certain side talk is dropped here while the app is
+/// idle, because the model decides about the rest. During a task nobody can ask the model, so the words
+/// must sound like a request or a correction.
+pub(crate) fn accept_overheard(raw: &str, active: bool) -> bool {
+    if clear_request(raw) || buadive_core::to_english(raw).is_some() {
+        return true;
+    }
+    if reported(raw) {
+        return false;
+    }
+    let line = words(raw);
+    !active || instruction(&line) || hinglish_request(&line)
+        || ["the first ", "the second ", "the third ", "the last ", "the other ", "that one", "this one"]
+            .iter().any(|p| line.starts_with(p))
+}
+
+/// Called by name, also when the name was misheard.
+fn named(raw: &str) -> bool {
+    addressed(raw) || crate::steerer::hey_dive(raw).is_some() || {
+        let line = words(raw);
+        let line = ["hey ", "hi ", "hello ", "ok ", "okay "].iter().find_map(|p| line.strip_prefix(p)).unwrap_or(&line);
+        line == "deep dive" || line.starts_with("deep dive ")
+    }
+}
+
+/// Talk about other people, or to someone called by a family word. It can contain a valid command.
+fn reported(raw: &str) -> bool {
+    let line = words(raw);
+    let mut line = line.as_str();
+    while let Some(tail) = ["uh ", "um ", "yeah ", "well ", "so ", "like ", "and ", "but ", "then ", "okay ", "ok ", "haan ", "toh "]
+        .iter().find_map(|p| line.strip_prefix(p))
+    {
+        line = tail;
+    }
+    ["i was saying", "i told", "he said", "she said", "they said", "he told", "she told", "they told", "we were",
+        "i'm talking to", "i am talking to", "are you coming", "how was your", "see you", "i'll call", "call you back",
+        "nice to meet you", "talk to you", "pass me", "can you pass me", "can you hear me", "am i audible",
+        "mom", "mum", "dad", "honey", "babe", "mummy", "papa", "maa", "bhaiya", "didi",
+        "usne bola", "usne kaha", "unhone bola", "unhone kaha", "maine bola", "maine kaha"]
+        .iter().any(|p| line == *p || line.strip_prefix(p).is_some_and(|rest| rest.starts_with(' ')))
+}
+
+/// Romanised Hindi puts the verb last: "Chrome kholo", "volume thoda kam kar do".
+fn hinglish_request(line: &str) -> bool {
+    let mut tail = line;
+    while let Some(head) = ["na", "please", "yaar", "zara", "abhi", "jaldi"].iter()
+        .find_map(|w| tail.strip_suffix(w)?.strip_suffix(' '))
+    {
+        tail = head;
+    }
+    let last = tail.rsplit(' ').next().unwrap_or("");
+    let two = tail.rsplitn(3, ' ').take(2).collect::<Vec<_>>();
+    matches!(last, "kholo" | "kholna" | "kholdo" | "dikhao" | "dikhana" | "batao" | "batana" | "chalao" | "chalana" | "bajao"
+        | "likho" | "likhna" | "hatao" | "hatana" | "bhejo" | "bhejna" | "dhundo" | "dhoondo" | "banao" | "banana" | "lagao"
+        | "lagana" | "roko" | "ruko" | "padho" | "karo" | "karna" | "kardo" | "daalo" | "dalo" | "badlo" | "samjhao")
+        || (matches!(two.first(), Some(&("do" | "dena" | "de")))
+            && matches!(two.get(1), Some(&("khol" | "dikha" | "bata" | "chala" | "baja" | "likh" | "hata" | "bhej" | "dhund"
+                | "dhoond" | "bana" | "laga" | "rok" | "padh" | "kar" | "daal" | "dal" | "badal" | "samjha"))))
+}
+
+/// A whole answer or order made of words that are otherwise only filler. An open microphone also hears
+/// people agree with each other, so `addressed` is needed for the vaguer ones.
+pub(crate) fn short_answer(raw: &str, addressed: bool) -> bool {
+    let line = words(raw);
+    let line = line.strip_suffix(" please").unwrap_or(&line);
+    matches!(line, "yes" | "no" | "do it" | "do that" | "do this" | "yes do it" | "yes do that" | "no do that" | "do all"
+        | "this one" | "that one" | "no this one" | "no that one" | "haan" | "nahi")
+        || (addressed && matches!(line, "yeah" | "yep" | "yup" | "nah" | "okay" | "ok" | "alright" | "right" | "all right"
+            | "go" | "go on" | "all" | "both" | "all of it" | "how do i do this" | "how do i do that" | "how do you do this"))
+}
+
+/// The speaker paused in the middle of a sentence, so the rest of the request is still to come.
+pub(crate) fn unfinished(raw: &str) -> bool {
+    if raw.trim_end().ends_with(['?', '!']) { return false; }
+    let line = words(raw);
+    matches!(line.rsplit(' ').next().unwrap_or(""), "and" | "or" | "then" | "but" | "because" | "so" | "the" | "a" | "an" | "my"
+        | "to" | "of" | "for" | "with" | "from" | "into" | "about" | "called" | "named" | "uh" | "um"
+        | "aur" | "phir" | "fir" | "lekin" | "ki" | "ke" | "ka" | "ko" | "mein" | "se")
+}
+
 /// A clear imperative can stream the first planned action. Ambiguous speech
 /// waits for the full audience decision, even during a conversation.
 pub fn direct_request(raw: &str) -> bool {
@@ -414,6 +503,58 @@ pub fn side_conversation(raw: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_microphone_takes_requests_and_leaves_other_talk() {
+        // Plain requests start early. The model is not asked whether they are meant for it.
+        for text in ["Open my calendar", "Close this tab.", "Hey Dive, what is this?", "Hey Deep Dive, explain this page",
+            "Deep Dive, go back", "Hey, Dave, pause the music", "Stop.", "Wait.", "Search for flights to Goa"] {
+            assert!(clear_request(text), "{text}");
+            assert!(accept_overheard(text, true) && accept_overheard(text, false), "{text}");
+        }
+        // These are judged as a whole. Most of them are still requests, also during a task.
+        for text in ["Can you make it bigger?", "Actually, use the blue one", "No, the second tab", "The second one",
+            "Chrome kholo", "volume thoda kam kar do", "Isko band karo na", "mujhe kal ka mausam batao", "Alright, add a title"] {
+            assert!(!clear_request(text), "{text}");
+            assert!(accept_overheard(text, false), "{text}");
+        }
+        for text in ["Chrome kholo", "volume thoda kam kar do", "Isko band karo na", "The second one", "Actually, use the blue one"] {
+            assert!(accept_overheard(text, true), "{text}");
+        }
+        // The model decides about these while idle. During a task they must not disturb it.
+        for text in ["That was a lovely walk", "Yeah, that was a long day", "Are we still on for dinner?", "main kal aaunga", "Did you get my message?"] {
+            assert!(!clear_request(text), "{text}");
+            assert!(accept_overheard(text, false) && !accept_overheard(text, true), "{text}");
+        }
+        // Never a request, whatever else the sentence says.
+        for text in ["He said open the door", "I told them to close it", "Mom, open the door", "Can you hear me?",
+            "usne bola Chrome kholo", "Yeah so she said search for it"] {
+            assert!(!clear_request(text) && !accept_overheard(text, false) && !accept_overheard(text, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn short_answers_are_not_filler() {
+        for text in ["Yes.", "No", "Do it!", "Yes, do that.", "This one.", "Haan"] {
+            assert!(short_answer(text, false) && short_answer(text, true), "{text}");
+        }
+        for text in ["Okay.", "Yeah", "Right.", "How do I do this?"] {
+            assert!(short_answer(text, true) && !short_answer(text, false), "{text}");
+        }
+        for text in ["Uh, can you", "And you know", "I.", "Yo, uh, what...", "So like"] {
+            assert!(!short_answer(text, true), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_request_waits_for_the_end_of_the_sentence() {
+        for text in ["Move the first row and", "Write an email to", "Chrome kholo aur", "Search for, um"] {
+            assert!(unfinished(text), "{text}");
+        }
+        for text in ["Open my calendar.", "Chrome kholo", "What is this for?", "Close it", ""] {
+            assert!(!unfinished(text), "{text}");
+        }
+    }
 
     #[test]
     fn idle_sites_require_distinct_matching_updates_and_a_boundary() {

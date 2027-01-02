@@ -13,7 +13,7 @@ use crate::steerer::{classify_speech_signal, IncrementalWordSteerer, SteerDecisi
 use anyhow::{anyhow, Result};
 use buadive_core::{SteerEvent, SteerSignal, SteeringHub, VoiceConfig};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
@@ -40,6 +40,8 @@ pub struct VoiceUiState {
     /// When "Filter other voices" last ignored someone, and the words. Empty words came from standby,
     /// which shows none. Newer speech clears it.
     pub filtered: Option<(Instant, String)>,
+    /// When something an open microphone heard was last taken as not meant for Deep Dive, and the words.
+    pub aside: Option<(Instant, String)>,
     /// Only actual VAD frames refresh the indicator, never background RMS.
     pub last_voice_frame: Option<Instant>,
     pub rms_level: f32,
@@ -54,7 +56,8 @@ enum VoiceCmd {
     MonitorFeedback,
     StartListening,
     StopListening,
-    FinishListening,
+    /// The shortcut that opened the microphone for this turn was released.
+    FinishListening(u64),
     SetDevice(Option<String>),
     AcceptEveryone,
     Shutdown,
@@ -150,7 +153,38 @@ struct MuteState {
     /// The sentence being spoken, or 0. Whoever takes it decides its fate: the capture thread
     /// finishes it, or mute withdraws it. It can never be both sent and withdrawn.
     speaking: Arc<AtomicU64>,
+    /// Changes together with the listening flag, so a late key release can't close a newer press.
+    opening: Arc<Mutex<Opening>>,
 }
+
+/// Why the microphone is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum OpenFor {
+    /// Anything, until it is closed. Not everything it hears is meant for Deep Dive.
+    #[default]
+    Anything,
+    /// What is said while the shortcut is held.
+    Hold,
+    /// The request after "Hey Dive". Then it waits for "Hey Dive" again.
+    OneRequest,
+}
+
+#[derive(Default)]
+struct Opening {
+    turn: u64,
+    why: OpenFor,
+    /// The key is up, but the capture thread has not reached the end of the phrase yet.
+    closing: bool,
+    /// When the user or the app opened it. The first words after that are meant for Deep Dive.
+    at: Option<Instant>,
+}
+
+/// How long "Hey Dive" on its own waits for the request.
+const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// Someone who opens the microphone and speaks this soon is talking to Deep Dive.
+const JUST_OPENED: Duration = Duration::from_secs(6);
+/// People start speaking as they press the shortcut. Eight frames are about a quarter of a second.
+const PRESS_LEAD_FRAMES: usize = 8;
 
 impl MuteState {
     fn new(cfg: &VoiceConfig) -> Self {
@@ -176,6 +210,30 @@ impl MuteState {
 
     fn is_muted(&self) -> bool {
         self.muted.load(Ordering::SeqCst)
+    }
+
+    fn open_for(&self, listening: &AtomicBool, why: OpenFor) {
+        let mut opening = self.opening.lock();
+        *opening = Opening { turn: opening.turn + 1, why, closing: false, at: Some(Instant::now()) };
+        listening.store(true, Ordering::SeqCst);
+    }
+
+    /// The held phrase of this turn is over. A newer press keeps the microphone open.
+    fn close_turn(&self, listening: &AtomicBool, turn: u64) {
+        let opening = self.opening.lock();
+        if opening.turn == turn { listening.store(false, Ordering::SeqCst); }
+    }
+
+    /// Goes back to standby if the microphone was only open for one request.
+    fn end_request(&self, listening: &AtomicBool) -> bool {
+        let opening = self.opening.lock();
+        opening.why == OpenFor::OneRequest && listening.swap(false, Ordering::SeqCst)
+    }
+
+    /// Whether the user has just shown that they are talking to Deep Dive.
+    fn is_addressed(&self) -> bool {
+        let opening = self.opening.lock();
+        opening.why != OpenFor::Anything || opening.at.is_some_and(|at| at.elapsed() < JUST_OPENED)
     }
 
     fn hears(&self, utterance: u64) -> bool {
@@ -424,13 +482,15 @@ impl VoiceEngine {
         if self.is_muted() {
             return false;
         }
-        self.open();
+        let why = if self.is_listening() { self.mute.opening.lock().why } else { OpenFor::Anything };
+        self.open(why);
         true
     }
 
-    fn open(&self) {
+    fn open(&self, why: OpenFor) {
         self.speech_guard.cancel_on_barge_in();
-        self.listening_flag.store(true, Ordering::SeqCst);
+        self.ui_state.write().aside = None;
+        self.mute.open_for(&self.listening_flag, why);
         let _ = self.tx.send(VoiceCmd::StartListening);
     }
 
@@ -438,21 +498,36 @@ impl VoiceEngine {
     pub fn unmute(&self) {
         self.mute.held.store(false, Ordering::SeqCst);
         self.mute.muted.store(false, Ordering::SeqCst);
-        self.open();
+        self.open(OpenFor::Anything);
     }
 
-    /// The user is holding the shortcut. Releasing it restores mute.
-    pub fn hold_to_talk(&self) {
-        let muted = self.is_muted();
-        self.unmute();
+    /// The user is holding the shortcut. Releasing it restores mute. Returns whether the microphone
+    /// was already open, so a tap can close it.
+    pub fn hold_to_talk(&self) -> bool {
+        let was_open = self.is_listening() && !self.mute.opening.lock().closing;
+        let muted = self.is_muted() || self.mute.held.load(Ordering::SeqCst);
         self.mute.held.store(muted, Ordering::SeqCst);
+        self.mute.muted.store(false, Ordering::SeqCst);
+        self.open(OpenFor::Hold);
+        was_open
+    }
+
+    /// The shortcut was only tapped. Keep listening until it is pressed again.
+    pub fn keep_listening(&self) {
+        let mut opening = self.mute.opening.lock();
+        if opening.why == OpenFor::Hold { opening.why = OpenFor::Anything; }
     }
 
     /// Unlike cancellation, key release must pass the tail through normal
     /// transcription, speaker verification, echo and cancellation checks.
     pub fn finish_listening(&self) {
         self.mute.close();
-        let _ = self.tx.send(VoiceCmd::FinishListening);
+        let turn = {
+            let mut opening = self.mute.opening.lock();
+            opening.closing = true;
+            opening.turn
+        };
+        let _ = self.tx.send(VoiceCmd::FinishListening(turn));
     }
 
     /// Stop taking microphone input until the user unmutes: no wake word, no spoken confirmation
@@ -876,7 +951,8 @@ fn run_with_config(
             Ok(VoiceCmd::SetDevice(dev)) => {
                 selected_device = dev;
             }
-            Ok(VoiceCmd::StopListening | VoiceCmd::FinishListening) => {
+            Ok(stop @ (VoiceCmd::StopListening | VoiceCmd::FinishListening(_))) => {
+                if let VoiceCmd::FinishListening(turn) = stop { mute.close_turn(listening_flag, turn); }
                 #[cfg(target_os = "linux")]
                 { *user_activated = false; }
                 idle_since = Instant::now();
@@ -1107,6 +1183,21 @@ fn run_continuous_listening(
 
     let mut standby = !listening_flag.load(Ordering::SeqCst);
     let mut playback = false;
+    // Said while holding the shortcut, after "Hey Dive" or right after opening the microphone.
+    let mut for_us = false;
+    let mut woken_at = Instant::now();
+    macro_rules! clear_utterance { () => {{
+        stt.reset();
+        steerer.reset();
+        vad.reset_utterance();
+        utterance_pcm.clear();
+        utterance_onset_ms = None;
+        last_voiced_ms = None;
+        last_partial.clear();
+        stream_active = false;
+        speech_frames = 0;
+        quiet_frames = 0;
+    }}; }
     loop {
         let mut finish = false;
         let enrollment = ui.read().enrollment_started;
@@ -1128,10 +1219,12 @@ fn run_continuous_listening(
                     exit_reason = ListenExit::Shutdown;
                     listening_flag.store(false, Ordering::SeqCst);
                 }
-                VoiceCmd::FinishListening => {
-                    listening_flag.store(false, Ordering::SeqCst);
-                    ui.write().listening = false;
-                    finish = stream_active;
+                VoiceCmd::FinishListening(turn) => {
+                    // Something else has closed the microphone already.
+                    if !listening_flag.load(Ordering::SeqCst) { continue; }
+                    mute.close_turn(listening_flag, turn);
+                    ui.write().listening = listening_flag.load(Ordering::SeqCst);
+                    finish = true;
                     break;
                 }
                 VoiceCmd::StopListening => {
@@ -1149,8 +1242,21 @@ fn run_continuous_listening(
                 }
             }
         }
-        // Reopen on a manual mode change so an in-flight standby utterance and
-        // its pre-roll cannot become the first command of a new session.
+        // Opening the microphone again here would lose the first words after the press. What standby
+        // heard is dropped, except for the moment before the press.
+        if standby && !switch_now && (finish || listening_flag.load(Ordering::SeqCst)) {
+            mute.speaking.store(0, Ordering::SeqCst);
+            clear_utterance!();
+            ring.keep_last(PRESS_LEAD_FRAMES);
+            standby = false;
+            show_standby(ui, false);
+        }
+        if !standby && !finish && !stream_active && woken_at.elapsed() >= REQUEST_WAIT
+            && !confirm_intercept.load(Ordering::SeqCst) && mute.end_request(listening_flag)
+        {
+            standby = true;
+            show_standby(ui, true);
+        }
         if switch_now
             || (!finish && standby == listening_flag.load(Ordering::SeqCst))
             || (!finish && standby && !wake_enabled && !speech_guard.is_speaking())
@@ -1167,9 +1273,12 @@ fn run_continuous_listening(
             }
         }
 
-        // Pad the partial frame without taking any more microphone input.
+        // The last words before the release may still be waiting here while an earlier part is decoded.
         let chunk = if finish {
-            vec![0.0; 512usize.saturating_sub(acc.len())]
+            let mut rest = pcm_rx.try_iter().flatten().collect::<Vec<f32>>();
+            let pad = 512 - (acc.len() + rest.len()) % 512;
+            rest.resize(rest.len() + pad, 0.0);
+            rest
         } else {
             match pcm_rx.recv_timeout(Duration::from_millis(35)) {
                 Ok(c) => {
@@ -1218,6 +1327,7 @@ fn run_continuous_listening(
                     last_voiced_ms = Some(now_ms);
                     utterance_pcm.clear();
                     speech_epoch = hub.cancel_epoch();
+                    for_us = false;
                     #[cfg(target_os = "linux")]
                     {
                         active_at_onset = hub.task_active();
@@ -1289,7 +1399,9 @@ fn run_continuous_listening(
                         let mut state = ui.write();
                         state.partial_transcript = last_partial.clone();
                         state.filtered = None;
+                        state.aside = None;
                     }
+                    for_us |= mute.is_addressed();
 
                     let confirming = confirm_intercept.load(Ordering::Relaxed);
                     let stop = !confirming && is_immediate_stop(&last_partial);
@@ -1310,8 +1422,9 @@ fn run_continuous_listening(
                         utterance_onset_ms,
                         last_voiced_ms,
                     });
+                    // Words that may be for someone else wait for the whole sentence.
                     #[cfg(not(target_os = "linux"))]
-                    let steering = !blocked;
+                    let steering = !blocked && (!cfg!(windows) || for_us || crate::audience::clear_request(&last_partial));
 
                     // While the confirmation card is waiting for a spoken Yes/No, route speech
                     // exclusively to the confirm prompt without launching a separate agent task.
@@ -1527,12 +1640,9 @@ fn run_continuous_listening(
                         MonitorAction::Hide => { hub.send_app_commands(&[buadive_core::AppCommand::HideOutput]); }
                         MonitorAction::Wake(command) => {
                             standby = false;
-                            listening_flag.store(true, Ordering::SeqCst);
-                            {
-                                let mut state = ui.write();
-                                state.monitoring = false;
-                                state.listening = true;
-                            }
+                            woken_at = Instant::now();
+                            mute.open_for(listening_flag, OpenFor::OneRequest);
+                            show_standby(ui, false);
                             #[cfg(target_os = "linux")]
                             { *user_activated = true; }
                             hub.send(SteerEvent::prepare_session(""));
@@ -1545,8 +1655,14 @@ fn run_continuous_listening(
                 // An aside heard during that task must not become a new goal.
                 #[cfg(target_os = "linux")]
                 let in_audience = |text| crate::audience::accept_final(text, active_at_onset || hub.task_active());
-                #[cfg(not(target_os = "linux"))]
+                for_us |= finish || (!standby && mute.is_addressed());
+                #[cfg(windows)]
+                let in_audience = |text: &str| for_us || is_cancel_command(text) || crate::audience::short_answer(text, false)
+                    || crate::audience::accept_overheard(text, hub.task_active());
+                #[cfg(not(any(windows, target_os = "linux")))]
                 let in_audience = |_: &str| true;
+                // The microphone closes after one request, but not in the middle of a sentence.
+                let mut answered = false;
 
                 if confirm_intercept.load(Ordering::Relaxed) {
                     if !chosen_raw.is_empty() {
@@ -1558,8 +1674,11 @@ fn run_continuous_listening(
                         ui.write().partial_transcript.clear();
                     }
                 } else if cfg!(target_os = "linux") && is_cancel_command(&chosen_raw) {
+                    answered = true;
                     if speech_epoch == hub.cancel_epoch() { hub.request_cancel(); }
-                } else if !chosen_raw.is_empty() && !is_filler_noise(&chosen_raw) && in_audience(&chosen_raw) {
+                } else if !chosen_raw.is_empty() && in_audience(&chosen_raw)
+                    && (!is_filler_noise(&chosen_raw) || (cfg!(windows) && crate::audience::short_answer(&chosen_raw, for_us)))
+                {
                     let is_stop = !cfg!(target_os = "linux") && is_cancel_command(&chosen_raw);
                     let spk = speaker_verifier.verify(&utterance_pcm, is_stop);
                     let echo = is_playback_echo(&chosen_raw, is_stop);
@@ -1591,6 +1710,7 @@ fn run_continuous_listening(
                         }
                         st.partial_transcript.clear();
                     }
+                    answered = !echo && spk.should_accept_for_capture() && !crate::audience::unfinished(&chosen_raw);
                     if is_stop {
                         hub.request_cancel();
                     } else if echo || !spk.should_accept_for_capture() {
@@ -1623,13 +1743,17 @@ fn run_continuous_listening(
                             ev = ev.with_last_voiced_ms(lv);
                             ev.spoken_at = Some(session_clock + Duration::from_millis(lv));
                         }
+                        ev.overheard = cfg!(windows) && !for_us && !crate::audience::clear_request(&chosen);
                         #[cfg(target_os = "linux")]
                         partials.send_final(ev, speech_epoch);
                         #[cfg(not(target_os = "linux"))]
                         hub.send(ev);
                     }
                 } else if !cfg!(target_os = "linux") {
-                    ui.write().partial_transcript.clear();
+                    let mut st = ui.write();
+                    st.partial_transcript.clear();
+                    // Say so. The words were on screen, so silence would look like a fault.
+                    if !standby && !is_filler_noise(&chosen_raw) { st.aside = Some((Instant::now(), chosen_raw)); }
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -1637,30 +1761,103 @@ fn run_continuous_listening(
                     ui.write().partial_transcript.clear();
                 }
 
-                // Reset ONLY this utterance and STAY ALWAYS LISTENING!
-                stt.reset();
-                steerer.reset();
-                vad.reset_utterance();
-                utterance_pcm.clear();
-                utterance_onset_ms = None;
-                last_voiced_ms = None;
-                last_partial.clear();
-                stream_active = false;
-                speech_frames = 0;
-                quiet_frames = 0;
+                // Reset only this utterance and keep listening, unless the microphone was open for one request.
+                clear_utterance!();
+                if answered && mute.end_request(listening_flag) {
+                    standby = true;
+                    show_standby(ui, true);
+                }
             }
         }
-        if finish { break; }
+        // The shortcut may be down again already. Otherwise go on waiting for "Hey Dive".
+        if finish && !listening_flag.load(Ordering::SeqCst) {
+            if !wake_enabled || mute.is_muted() { break; }
+            clear_utterance!();
+            mute.speaking.store(0, Ordering::SeqCst);
+            standby = true;
+            show_standby(ui, true);
+        }
     }
 
     Ok(exit_reason)
+}
+
+#[test]
+fn a_finished_question_of_small_words_is_a_request() {
+    for text in ["What is this?", "What does this mean?", "Yes", "Do it"] {
+        assert_eq!(classify_speech_signal(text), SteerSignal::PrepareSession, "{text}");
+        let fin = IncrementalWordSteerer::new(3).finalize_utterance(text).unwrap();
+        assert_eq!(final_event(fin).signal, SteerSignal::Speech, "{text}");
+    }
+}
+
+#[test]
+fn a_late_release_cannot_close_a_newer_press() {
+    let (engine, rx) = engine_without_a_worker(SteeringHub::new());
+    engine.stop_listening();
+    while rx.try_recv().is_ok() {}
+    assert!(!engine.hold_to_talk());
+    engine.finish_listening();
+    // Pressed again before the capture thread got to the release.
+    assert!(!engine.hold_to_talk(), "the microphone is closing, so this is a new press");
+    let turns = rx.try_iter().filter_map(|c| match c { VoiceCmd::FinishListening(turn) => Some(turn), _ => None }).collect::<Vec<_>>();
+    engine.mute.close_turn(&engine.listening_flag, turns[0]);
+    assert!(engine.is_listening());
+    engine.finish_listening();
+    let Some(VoiceCmd::FinishListening(turn)) = rx.try_iter().last() else { panic!("no release") };
+    engine.mute.close_turn(&engine.listening_flag, turn);
+    assert!(!engine.is_listening() && engine.is_muted(), "releasing restores mute");
+}
+
+#[test]
+fn a_tap_keeps_the_microphone_open_and_remembers_mute() {
+    let (engine, _rx) = engine_without_a_worker(SteeringHub::new());
+    engine.mute.wake_word.store(true, Ordering::SeqCst);
+    engine.mute();
+    assert!(!engine.hold_to_talk());
+    engine.keep_listening();
+    assert!(engine.is_listening() && !engine.is_muted() && engine.mute.is_addressed(), "the first words belong to the tap");
+    engine.mute.opening.lock().at = Instant::now().checked_sub(JUST_OPENED);
+    assert!(!engine.mute.is_addressed());
+    assert!(!engine.mute.end_request(&engine.listening_flag), "only Hey Dive is for one request");
+    assert!(engine.hold_to_talk() && engine.mute.is_addressed());
+    engine.finish_listening();
+    assert!(engine.is_muted(), "it was muted before the tap");
+}
+
+#[test]
+fn hey_dive_opens_the_microphone_for_one_request() {
+    let (engine, _rx) = engine_without_a_worker(SteeringHub::new());
+    engine.mute.wake_word.store(true, Ordering::SeqCst);
+    engine.mute.open_for(&engine.listening_flag, OpenFor::OneRequest);
+    assert!(engine.mute.end_request(&engine.listening_flag) && !engine.is_listening() && !engine.is_muted());
+    // Pressing the shortcut in between makes it stay.
+    engine.mute.open_for(&engine.listening_flag, OpenFor::OneRequest);
+    engine.unmute();
+    assert!(!engine.mute.end_request(&engine.listening_flag) && engine.is_listening());
+}
+
+fn show_standby(ui: &RwLock<VoiceUiState>, standby: bool) {
+    let mut state = ui.write();
+    state.monitoring = standby;
+    state.listening = !standby;
+    if standby {
+        state.partial_transcript.clear();
+        state.rms_level = 0.0;
+        state.waveform.fill(0.0);
+    }
 }
 
 // Preserve the revision allocated before reset. An unchanged partial needs
 // one explicit end, so pending work can finish without scheduling it again.
 fn final_event(fin: crate::steerer::FinalizedSpeech) -> SteerEvent {
     if fin.text_changed {
-        let sig = classify_speech_signal(&fin.full);
+        // The filler check has passed, so this is a request, even if it consists of small words like
+        // "What is this?". The app takes a PrepareSession for the start of a sentence and drops it.
+        let sig = match classify_speech_signal(&fin.full) {
+            SteerSignal::PrepareSession => SteerSignal::Speech,
+            signal => signal,
+        };
         SteerEvent::voice_final(fin.full, fin.word_count)
             .with_revision(fin.revision)
             .with_signal(sig)

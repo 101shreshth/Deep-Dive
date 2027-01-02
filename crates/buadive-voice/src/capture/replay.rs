@@ -352,7 +352,8 @@ fn spoken_controls_loopback() -> Result<()> {
             &feedback,
         )?;
         println!("Tested {phrase:?} (playback={playback})");
-        assert_eq!(active.load(Ordering::SeqCst), wake, "{phrase}");
+        // A request ends the turn. "Hey Dive" on its own still waits for one.
+        assert_eq!(active.load(Ordering::SeqCst), wake && !task, "{phrase}");
         assert_eq!(feedback.is_speaking(), playback && !silence, "{phrase}");
         assert_eq!(
             commands.try_recv().ok(),
@@ -420,5 +421,197 @@ fn a_filtered_voice_is_reported_loopback() -> Result<()> {
         assert_eq!(active.load(Ordering::SeqCst), listening, "an ignored voice never opens the microphone");
     }
     assert_eq!(ui.read().last_heard.trim_end_matches('.').to_lowercase(), "open the settings page");
+    Ok(())
+}
+
+/// Plays sound in real time to a microphone that waits for "Hey Dive", while `hands` uses the shortcut.
+/// Like the worker, it opens the microphone again whenever the loop returns, which takes about 20 ms.
+fn with_shortcut(
+    stt: &mut TranscribeEngine, vad: &mut VadEngine, pcm: Vec<f32>, hands: impl FnOnce(&VoiceEngine) + Send,
+) -> Result<(Vec<String>, VoiceEngine)> {
+    let hub = SteeringHub::new();
+    let (engine, commands) = engine_without_a_worker(hub.clone());
+    engine.listening_flag.store(false, Ordering::SeqCst);
+    engine.mute.wake_word.store(true, Ordering::SeqCst);
+    let mut events = hub.subscribe();
+    let (tx, rx) = mpsc::channel();
+    stt.reset();
+    vad.reset();
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| -> Result<()> {
+        let begin = Instant::now();
+        let over = &over;
+        scope.spawn(move || {
+            for (i, block) in pcm.chunks(160).enumerate() {
+                std::thread::sleep((begin + Duration::from_millis(10 * i as u64)).saturating_duration_since(Instant::now()));
+                let _ = tx.send(block.to_vec());
+            }
+            over.store(true, Ordering::SeqCst);
+        });
+        let person = engine.clone();
+        scope.spawn(move || hands(&person));
+        while !over.load(Ordering::SeqCst) {
+            run_continuous_listening(
+                stt, &mut IncrementalWordSteerer::new(3), vad, &hub, &engine.ui_state, &engine.listening_flag,
+                &engine.mute, &engine.confirm_intercept, &engine.confirm_transcript, &commands, &mut None, true, &rx,
+                false, &engine.corrector, &mut SpeakerVerifier::new(false, 0.7, None), &engine.speech_guard,
+            )?;
+            engine.mute.withdraw(&hub);
+            stt.reset();
+            std::thread::sleep(Duration::from_millis(20));
+            while rx.try_recv().is_ok() {}
+        }
+        Ok(())
+    })?;
+    let mut heard = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.is_final { heard.push(event.text.to_lowercase()); }
+    }
+    Ok((heard, engine))
+}
+
+/// The words themselves, without the quiet around them.
+fn words_of(phrase: &str) -> Result<Vec<f32>> {
+    let pcm = audio(phrase)?;
+    let loud = |s: &f32| s.abs() > 0.02;
+    let (from, to) = (pcm.iter().position(loud).unwrap(), pcm.iter().rposition(loud).unwrap());
+    Ok(pcm[from..=to].to_vec())
+}
+
+fn quiet(ms: usize) -> Vec<f32> {
+    let mut pcm = vec![0.; ms * 16];
+    add_room_noise(&mut pcm);
+    pcm
+}
+
+fn wait_until(begin: Instant, ms: usize) {
+    std::thread::sleep((begin + Duration::from_millis(ms as u64)).saturating_duration_since(Instant::now()));
+}
+
+/// Reports how often a held phrase arrives whole, pressing and releasing as tightly as people do.
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn held_phrases_arrive_whole_loopback() -> Result<()> {
+    let cfg = voice();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    let phrase = "Open the settings page and change the colour to purple.";
+    let words = words_of(phrase)?;
+    let long = words.len() / 16;
+    let whole = |text: &String| text.starts_with("open the settings page") && text.trim_end_matches('.').ends_with("purple");
+    let (mut good, mut all) = (0, 0);
+    for (name, early) in [("as speaking starts", 0), ("a moment late", 120), ("a little late", 200)] {
+        for round in 0..2 {
+            let pcm = [quiet(700), words.clone(), quiet(2200)].concat();
+            let begin = Instant::now();
+            let (heard, engine) = with_shortcut(&mut stt, &mut vad, pcm, |person| {
+                wait_until(begin, 700 + early);
+                person.hold_to_talk();
+                wait_until(begin, 700 + long + 20);
+                person.finish_listening();
+            })?;
+            let ok = heard.len() == 1 && whole(&heard[0]) && !engine.is_listening();
+            (good, all) = (good + usize::from(ok), all + 1);
+            println!("[HOLD] pressed {name}, round {round}: {} {heard:?}", if ok { "whole" } else { "LOST" });
+        }
+    }
+    // Pressed again while the first phrase is still being decoded.
+    for gap in [60, 250] {
+        let second = words_of("Close the blue window.")?;
+        let pcm = [quiet(700), words.clone(), quiet(gap + 80), second.clone(), quiet(2200)].concat();
+        let begin = Instant::now();
+        let (heard, engine) = with_shortcut(&mut stt, &mut vad, pcm, |person| {
+            wait_until(begin, 650);
+            person.hold_to_talk();
+            wait_until(begin, 700 + long + 20);
+            person.finish_listening();
+            wait_until(begin, 700 + long + gap);
+            person.hold_to_talk();
+            wait_until(begin, 700 + long + gap + 80 + second.len() / 16 + 20);
+            person.finish_listening();
+        })?;
+        let said = heard.join(" ");
+        let ok = said.starts_with("open the settings") && said.contains("purple") && said.contains("close the blue window") && !engine.is_listening();
+        (good, all) = (good + usize::from(ok), all + 1);
+        println!("[HOLD] pressed again after {gap} ms: {} {heard:?}", if ok { "whole" } else { "LOST" });
+    }
+    println!("[HOLD] {good} of {all} arrived whole");
+    assert_eq!(good, all);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn a_tap_listens_until_the_next_tap_loopback() -> Result<()> {
+    let cfg = voice();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    let (one, two, three) = (words_of("Open the settings page.")?, words_of("Close the blue window.")?, words_of("Scroll to the bottom.")?);
+    let second_tap = 500 + one.len() / 16 + 1600 + two.len() / 16 + 1500;
+    let pcm = [quiet(500), one, quiet(1600), two, quiet(1900), three, quiet(1500)].concat();
+    let begin = Instant::now();
+    let (heard, engine) = with_shortcut(&mut stt, &mut vad, pcm, |person| {
+        wait_until(begin, 300);
+        assert!(!person.hold_to_talk());
+        person.keep_listening();
+        wait_until(begin, second_tap);
+        assert!(person.hold_to_talk(), "the second tap finds the microphone open");
+        person.finish_listening();
+    })?;
+    println!("[TAP] {heard:?}");
+    assert_eq!(heard.len(), 2, "{heard:?}");
+    assert!(heard[0].starts_with("open the settings") && heard[1].contains("window"));
+    assert!(!engine.is_listening() && !engine.is_muted() && engine.ui_state().monitoring);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn hey_dive_listens_for_one_request_loopback() -> Result<()> {
+    let cfg = voice();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    let say = |parts: &[(&str, usize)]| -> Result<Vec<f32>> {
+        let mut pcm = quiet(500);
+        for (phrase, after) in parts { pcm.extend(words_of(phrase)?); pcm.extend(quiet(*after)); }
+        Ok(pcm)
+    };
+    for (name, parts, want) in [
+        ("with a request", &[("Hey Dive, open the settings page.", 1600), ("Close the blue window.", 1600)][..], &["settings"][..]),
+        ("on its own", &[("Hey Dive.", 1600), ("Open the settings page.", 1600), ("Close the blue window.", 1600)], &["settings"]),
+        ("twice", &[("Hey Dive, open the settings page.", 1600), ("Hey Dive, close the blue window.", 1600)], &["settings", "window"]),
+        ("and nothing more", &[("Hey Dive.", 11500), ("Close the blue window.", 1600)], &[]),
+    ] {
+        let (heard, engine) = with_shortcut(&mut stt, &mut vad, say(parts)?, |_| {})?;
+        println!("[REQUEST] Hey Dive {name}: {heard:?}");
+        assert_eq!(heard.len(), want.len(), "{name}: {heard:?}");
+        assert!(heard.iter().zip(want).all(|(text, want)| text.contains(want)), "{name}: {heard:?}");
+        assert!(!engine.is_listening() && engine.ui_state().monitoring, "{name}");
+    }
+    Ok(())
+}
+
+/// Left open by a tap. The first words belong to the tap, so the remarks come later.
+#[test]
+#[ignore = "Requires installed local STT. No mic, speakers or network."]
+fn an_open_microphone_marks_what_may_be_for_others_loopback() -> Result<()> {
+    let cfg = voice();
+    let mut stt = TranscribeEngine::load_for_voice(&cfg)?;
+    let mut vad = VadEngine::load_or_fallback(Path::new(&cfg.vad_model_path), cfg.vad_silence_ms, 32);
+    for (phrase, active, sent, overheard) in [
+        ("Open the settings page.", false, true, false),
+        ("What is this?", false, true, true),
+        ("Are we still meeting for dinner tonight?", false, true, true),
+        ("Are we still meeting for dinner tonight?", true, false, false),
+        ("He said open the door.", false, false, false),
+    ] {
+        let hub = SteeringHub::new();
+        hub.set_task_active(active);
+        let (heard, _) = speak(&mut stt, &mut vad, &hub, phrase, |_, _| false)?;
+        let last = heard.iter().rev().find(|e| e.is_user_intent());
+        println!("[OPEN] {phrase:?} during a task={active}: {:?}", last.map(|e| (&e.text, e.overheard)));
+        assert_eq!(last.is_some(), sent, "{phrase}");
+        assert!(last.is_none_or(|e| e.is_final && e.overheard == overheard && e.signal != SteerSignal::PrepareSession), "{phrase}");
+    }
     Ok(())
 }
